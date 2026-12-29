@@ -21,6 +21,114 @@ async function readJson(response, step) {
   return response.json()
 }
 
+function faceInFileResults(body) {
+  const task = body.tasks.find(row => row.task === 'face.analysis')
+  const frames = (task?.jobs ?? []).flatMap(job => job.output?.detections ?? []).flatMap(track => track.frames ?? [])
+  const faces = frames.flatMap(frame => frame.person ? [{ ...frame.person, frameIndex: frame.frameIndex }] : [])
+  assert.equal(faces.length, 1, 'disposable file has one face observation')
+  return faces[0]
+}
+
+function waitForFileResults(page) {
+  return page.waitForResponse(response => /^\/api\/system\/ai\/files\/[0-9a-f-]+\/results$/i.test(new URL(response.url()).pathname) &&
+    response.request().method() === 'GET')
+}
+
+async function verifyIgnoreRestore(page) {
+  const name = 'people-ignore-roundtrip.png'
+  await page.goto(`${origin}/search?q=${encodeURIComponent(name)}`)
+  const file = page.locator(`button[title^="${name}"]`)
+  await file.waitFor()
+  await file.click()
+  await page.getByRole('button', { name: 'File details', exact: true }).click()
+  const details = page.getByRole('complementary', { name: 'File details', exact: true })
+  const initialResults = waitForFileResults(page)
+  await details.getByRole('button', { name: 'AI results', exact: true }).click()
+  const face = faceInFileResults(await readJson(await initialResults, 'initial disposable file results'))
+  assert.ok(face.id && face.personId && face.name === 'Ignore regression face', 'fixture starts assigned to its disposable person')
+  await details.getByRole('button', { name: /Face & object detection/ }).click()
+
+  const ignoreDialog = page.getByRole('dialog', { name: 'Ignore this face?', exact: true })
+  await Promise.all([
+    details.getByRole('button', { name: 'Ignore face', exact: true }).click(),
+    ignoreDialog.waitFor(),
+  ])
+  assert.match(await ignoreDialog.textContent(), /Only this face in the selected frame will be ignored/)
+  const ignoredResults = waitForFileResults(page)
+  const ignoreResponse = responseFor(page, `/people/faces/${face.id}/frame-action`, 'POST')
+  const [ignoredList, ignoredAction] = await Promise.all([
+    ignoredResults,
+    ignoreResponse,
+    ignoreDialog.getByRole('button', { name: 'Ignore face', exact: true }).click(),
+  ]).then(async ([list, action]) => [await readJson(list, 'ignored file results'), action])
+  const ignoreRequest = ignoredAction.request().postDataJSON()
+  assert.deepEqual(ignoreRequest, { revision: face.revision, frameIndex: face.frameIndex, action: { type: 'ignore' } })
+  assert.equal(ignoredAction.status(), 200)
+  const ignoredRevision = await ignoredAction.json()
+  assert.equal(ignoredRevision.revision, ignoreRequest.revision + 1)
+  const ignored = faceInFileResults(ignoredList)
+  assert.ok(ignored.ignored && ignored.personId === null && ignored.name === null, 'file results retain the ignored face without its old assignment')
+  await details.getByRole('img', { name: 'Ignored face', exact: true }).waitFor()
+  const restore = details.getByRole('button', { name: 'Restore', exact: true })
+  await restore.waitFor()
+
+  const frameRestoreDialog = page.getByRole('dialog', { name: 'Restore this face?', exact: true })
+  await Promise.all([restore.click(), frameRestoreDialog.waitFor()])
+  assert.match(await frameRestoreDialog.textContent(), /return to Unassigned.*previous assignment will not be restored/)
+  const restoredResults = waitForFileResults(page)
+  const restoreResponse = responseFor(page, `/people/faces/${face.id}/frame-action`, 'POST')
+  const [restoredList, restoredAction] = await Promise.all([
+    restoredResults,
+    restoreResponse,
+    frameRestoreDialog.getByRole('button', { name: 'Restore face', exact: true }).click(),
+  ]).then(async ([list, action]) => [await readJson(list, 'restored file results'), action])
+  const restoreRequest = restoredAction.request().postDataJSON()
+  assert.deepEqual(restoreRequest, { revision: ignoredRevision.revision, frameIndex: face.frameIndex, action: { type: 'restore' } })
+  assert.equal(restoredAction.status(), 200)
+  assert.equal((await restoredAction.json()).revision, restoreRequest.revision + 1)
+  const restored = faceInFileResults(restoredList)
+  assert.ok(!restored.ignored && restored.personId === null && restored.name === null, 'Restore returns the face to Unassigned')
+  await details.getByText('Unnamed face', { exact: true }).waitFor()
+  await details.getByRole('button', { name: 'Ignore face', exact: true }).waitFor()
+
+  await page.goto(`${origin}/people?view=unassigned&profileId=${face.profileId}`)
+  const faceCard = page.locator(`button[data-face="${face.id}"]`).locator('xpath=ancestor::article[1]')
+  await faceCard.waitFor()
+  await faceCard.getByRole('checkbox').check()
+  const ignoreFacesDialog = page.getByRole('dialog', { name: 'Ignore faces?', exact: true })
+  await page.getByRole('button', { name: 'Ignore faces', exact: true }).click()
+  await ignoreFacesDialog.waitFor()
+  assert.match(await ignoreFacesDialog.textContent(), /excluded from automatic grouping and matching/)
+  await confirmAction(page, ignoreFacesDialog, 'Ignore faces', { type: 'ignore', ids: [face.id] })
+  await faceCard.waitFor({ state: 'detached' })
+
+  const ignoredThumbnail = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === `/api/system/ai/people/faces/${face.id}/thumbnail` &&
+      url.searchParams.get('ignored') === '1' && response.request().method() === 'GET'
+  })
+  await page.getByRole('button', { name: 'Ignored', exact: true }).click()
+  assert.equal((await ignoredThumbnail).status(), 200, 'Ignored tab loads the ignored thumbnail variant')
+  const ignoredCard = page.locator(`button[data-face="${face.id}"]`).locator('xpath=ancestor::article[1]')
+  await ignoredCard.waitFor()
+  await ignoredCard.getByRole('checkbox').check()
+  const restoreDialog = page.getByRole('dialog', { name: 'Restore faces?', exact: true })
+  await page.getByRole('button', { name: 'Restore faces', exact: true }).click()
+  await restoreDialog.waitFor()
+  assert.match(await restoreDialog.textContent(), /Previous assignments won’t be restored/)
+  await confirmAction(page, restoreDialog, 'Restore faces', { type: 'restore', ids: [face.id] })
+  await ignoredCard.waitFor({ state: 'detached' })
+
+  const restoredThumbnail = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === `/api/system/ai/people/faces/${face.id}/thumbnail` &&
+      url.searchParams.get('ignored') === null && response.request().method() === 'GET'
+  })
+  await page.getByRole('button', { name: 'Unassigned', exact: true }).click()
+  assert.equal((await restoredThumbnail).status(), 200, 'restored face returns to the regular thumbnail path')
+  await page.locator(`button[data-face="${face.id}"]`).waitFor()
+}
+
 async function signIn(page) {
   await page.goto(`${origin}/login`)
   await page.getByLabel('Email', { exact: true }).fill('owner@example.invalid')
@@ -120,7 +228,7 @@ async function confirmAction(page, dialog, button, expected, revision) {
   assert.deepEqual(payload.action, expected)
   assert.ok(Number.isSafeInteger(payload.revision) && payload.revision >= 0)
   if (revision !== undefined) assert.equal(payload.revision, revision, 'confirmation uses the previewed revision')
-  assert.ok((await readJson(response, button)).revision > payload.revision)
+  assert.equal((await readJson(response, button)).revision, payload.revision + 1, 'one disposition advances revision once')
   await dialog.waitFor({ state: 'hidden' })
 }
 
@@ -179,8 +287,9 @@ try {
   await page.goto(`${origin}/people`)
   assert.equal(await openIdentity(page), identityId, 'a fresh read retains the original identity after relinking')
   await verifyAlbum(page, profiles)
+  await verifyIgnoreRestore(page)
   assert.deepEqual(errors, [])
-  console.log('OK: People browser identity, model groups, overlap provenance and exact unlink/relink preview')
+  console.log('OK: People browser identity, model groups, unlink/relink preview and Ignore/Restore')
 } finally {
   await browser.close()
 }

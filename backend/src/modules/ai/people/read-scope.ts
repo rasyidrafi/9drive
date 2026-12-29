@@ -14,6 +14,7 @@ export const fromObservations = Prisma.sql`
 
 export const observationClusterOn = Prisma.sql`c.user_id=a.user_id AND c.profile_id=a.profile_id AND c.id=a.cluster_id`
 export const observationCluster = Prisma.sql`JOIN ai_clusters c ON ${observationClusterOn}`
+export const activeObservation = Prisma.sql`NOT a.ignored`
 
 export const clusterIdentity = Prisma.sql`
   LEFT JOIN people_identities i ON i.user_id=c.user_id AND i.id=c.identity_id`
@@ -24,7 +25,7 @@ export function eligibleObservation() {
 
 export function observationScope({ userId, profileId }: ReadScope) {
   const profile = profileId === undefined ? Prisma.empty : Prisma.sql`AND a.profile_id=${profileId}`
-  return Prisma.sql`a.user_id=${userId} AND ${eligibleObservation()} ${profile}`
+  return Prisma.sql`a.user_id=${userId} AND s.available=TRUE AND ${eligibleObservation()} ${profile}`
 }
 
 export const observationOrder = Prisma.sql`f.gallery_at DESC, a.file_id, a.profile_id, a.slot, a.id`

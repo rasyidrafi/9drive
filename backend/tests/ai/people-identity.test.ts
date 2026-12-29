@@ -71,7 +71,11 @@ test('hidden faces require a visibility decision before unlink or reassignment',
   const after = changeLink(book, { clusterId: a, identity: null, revealHidden: true })
   assert.equal(after.people[a].hidden, false)
   const moved = applyAction(book, { action: { type: 'move', ids: [first], personId: b }, active: new Set([first, second]) })
-  assert.throws(() => assertNoHiddenReveal(book, moved), /Unhide/)
+  assert.throws(() => assertNoHiddenReveal({ before: book, after: moved }), /Unhide/)
+  const rejected = applyAction(book, { action: { type: 'reject', ids: [first], personId: a }, active: new Set([first, second]) })
+  assert.throws(() => assertNoHiddenReveal({ before: book, after: rejected }), /Unhide/)
+  const unassigned = applyAction(book, { action: { type: 'unassign', ids: [first] }, active: new Set([first, second]) })
+  assert.doesNotThrow(() => assertNoHiddenReveal({ before: book, after: unassigned, allowDetach: true }))
 })
 
 test('manual merge never merges two linked identities, even with the same name', () => {

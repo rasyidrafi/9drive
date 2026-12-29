@@ -64,6 +64,7 @@ type FixtureState = {
   sessionActive: boolean
   peopleEnabled: boolean
   indexing: boolean
+  ignored: boolean
   jobStatus: string
   resultAvailable: boolean
   resultId: string
@@ -194,10 +195,10 @@ let fixtureSourceVersion = ''
 function createPeopleThumbnailCache(options: { maxFlights?: number } = {}) {
   const cache = (productionCache as typeof CreateThumbnailCache)({ ...options, authorize: async () => undefined })
   type Arguments = Parameters<typeof cache.get>
-  type Identity = 'fileId' | 'profileId' | 'resultId' | 'scopeEpoch' | 'sourceVersion'
+  type Identity = 'fileId' | 'profileId' | 'resultId' | 'scopeEpoch' | 'sourceVersion' | 'ignored'
   return { ...cache, get: (key: Arguments[0], input: Omit<Arguments[1], Identity> & Partial<Pick<Arguments[1], Identity>>) =>
     cache.get(key, { fileId: key.fileId, profileId: faceProfileId, resultId: RESULT_ID, scopeEpoch: 0,
-      sourceVersion: fixtureSourceVersion, ...input }) }
+      sourceVersion: fixtureSourceVersion, ignored: false, ...input }) }
 }
 
 async function makeState(source: Buffer): Promise<FixtureState> {
@@ -214,6 +215,7 @@ async function makeState(source: Buffer): Promise<FixtureState> {
     sessionActive: true,
     peopleEnabled: true,
     indexing: true,
+    ignored: false,
     jobStatus: 'completed',
     resultAvailable: true,
     resultId: RESULT_ID,
@@ -253,7 +255,7 @@ function installStubs(state: FixtureState) {
     crops.set(cropKey(where), { ...stored, ...data })
     return { count: 1 }
   }
-  const deleteCrops = async ({ where }: any) => { crops.delete(cropKey(where)) }
+  const deleteCrops = async ({ where }: any) => { crops.delete(cropKey(where.userId_profileId_faceId ?? where)) }
   Reflect.set(prisma.aiPeopleThumbnail, 'findUnique', findCrop)
   Reflect.set(prisma.aiPeopleThumbnail, 'createMany', createCrops)
   Reflect.set(prisma.aiPeopleThumbnail, 'updateMany', updateCrops)
@@ -319,6 +321,7 @@ function installStubs(state: FixtureState) {
         if (slot < 0) return null
         return {
           id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
+          ignored: state.ignored,
           sampleIndex: state.sampleIndex ?? -1,
           frames: state.frameDigests?.map((_, index) => index) ?? [0],
         }
@@ -685,6 +688,27 @@ test('split video crops verify weak S3 content once and reuse the exact retained
   assert.equal(state.reads, 2)
   assert.equal(state.heads, 0)
   assert.equal(cropRenders, 1)
+
+  state.ignored = true
+  const ignoredCrop = await cache.getForFace({ ...args, ignored: true })
+  assert.deepEqual(ignoredCrop, crop, 'ignored split/video requests reuse the persistent exact-frame crop')
+  assert.deepEqual(await productionCache().getForFace({ ...args, ignored: true }), crop,
+    'the ignored crop remains available after a cache instance restart')
+  assert.equal(state.reads, 2)
+  assert.equal(cropRenders, 1)
+  await prisma.aiPeopleThumbnail.deleteMany({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  const coldIgnored = await productionCache().getForFace({ ...args, ignored: true, background: true })
+  assert.equal(await dominantColor(coldIgnored), 'blue')
+  const ignoredReads = state.reads
+  const ignoredRenders = cropRenders
+  assert.deepEqual(await productionCache().getForFace({ ...args, ignored: true }), coldIgnored,
+    'cold ignored split/video crops persist across cache restarts')
+  assert.equal(state.reads, ignoredReads)
+  assert.equal(cropRenders, ignoredRenders)
+  await assert.rejects(cache.getForFace(args), (error: any) => error.status === 404,
+    'normal requests cannot read an ignored observation')
 })
 
 test('verified per-frame crops remain transient and are not persisted', async () => {
@@ -1242,6 +1266,61 @@ test('HTTP route reads archived results independently of an unavailable worker o
   state.onRead = () => { state.resultId = 'replaced-result' }
   assert.equal((await getFace(FACE_ID_A)).status, 404)
   state.onRead = undefined
+})
+
+test('ignored thumbnail route requires the exact ignored state and rechecks it on persisted hits', async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state)
+  state.ignored = true
+  const { base } = await startPeopleServer(peopleConfig())
+  const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
+  const get = (url: string) => fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+  const ordinary = `${base}/${FACE_ID_A}/thumbnail`
+  const ignored = `${ordinary}?ignored=1`
+
+  assert.equal((await get(ordinary)).status, 404, 'the ordinary endpoint refuses ignored faces')
+  const cold = await get(ignored)
+  assert.equal(cold.status, 200)
+  const bytes = Buffer.from(await cold.arrayBuffer())
+  assert.equal(await dominantColor(bytes), 'green')
+  const reads = state.reads
+  const warm = await get(ignored)
+  assert.equal(warm.status, 200)
+  assert.deepEqual(Buffer.from(await warm.arrayBuffer()), bytes)
+  assert.equal(state.reads, reads, 'ignored crop is persisted for later visits')
+
+  state.ignored = false
+  assert.equal((await get(ignored)).status, 404, 'ignored route fails after Restore even for a persisted crop')
+  assert.equal((await get(ordinary)).status, 200, 'normal file and People thumbnails still use the stored crop')
+  assert.equal((await get(`${ordinary}?ignored=0`)).status, 400, 'only the explicit ignored=1 variant is accepted')
+  assert.equal((await get(`${ordinary}?ignored=1&ready=1`)).status, 400,
+    'ignored observations cannot use the active cover probe')
+
+  state.ignored = true
+  state.onRead = () => { state.ignored = false }
+  assert.equal((await get(`${base}/${FACE_ID_B}/thumbnail?ignored=1`)).status, 404,
+    'status changes during source reconstruction are caught before delivery or persistence')
+  state.onRead = undefined
+})
+
+test('ignored status is rechecked inside the locked persistent crop write', async () => {
+  const state = await makeState(await quadrantPng())
+  state.ignored = true
+  installStubs(state)
+  stubS3(state)
+  state.onTxFileLookup = () => { state.ignored = false }
+
+  await assert.rejects(
+    productionCache().getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, ignored: true }),
+    (error: any) => error.status === 404,
+  )
+  assert.equal(cropRenders, 1, 'status flips after the crop is generated')
+  const stored = await prisma.aiPeopleThumbnail.findUnique({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  assert.equal(stored, null, 'a stale ignored crop cannot be persisted after Restore')
 })
 
 test('ready-only route probes return 202 on misses and deliver warm canonical covers without cold work', async () => {

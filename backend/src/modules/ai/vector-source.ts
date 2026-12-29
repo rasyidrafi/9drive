@@ -1,7 +1,12 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { eligibleResultSql } from './media-task-policy.js'
-import type { Source } from './vector/types.js'
+import { vectorPointId } from './vector/points.js'
+import { MAX_EXCLUDED_POINT_IDS, type Space, type Source } from './vector/types.js'
+
+export const MAX_IGNORED_SCAN_COUNT = 20_000
+export const MAX_IGNORED_POINT_IDS = MAX_EXCLUDED_POINT_IDS + 1
+const MAX_IGNORED_RESULT_ID_LENGTH = 256
 
 export const eligible = Prisma.sql`
   FROM ai_results r
@@ -33,6 +38,44 @@ export async function loadSources(userId: string, resultIds: string[]): Promise<
            (SELECT e.collection FROM ai_vector_entries e WHERE ${matchesEntry}
              AND e.state = 'indexed' AND e.source_updated_at = r.completed_at) AS indexCollection
     ${eligible} AND r.user_id = ${userId} AND r.id IN (${Prisma.join(resultIds)})`
+}
+
+function validIgnoredPointScope(points: readonly { resultId: string; slot: number }[]) {
+  return points.length <= MAX_EXCLUDED_POINT_IDS && points.every(({ resultId, slot }) =>
+    typeof resultId === 'string' && resultId.length > 0 && resultId.length <= MAX_IGNORED_RESULT_ID_LENGTH &&
+    resultId.trim() === resultId && !/[\u0000-\u001f\u007f]/.test(resultId) &&
+    Number.isSafeInteger(slot) && slot >= 0)
+}
+
+export async function readIgnoredPointIds(
+  { userId, space, points }: {
+    userId: string
+    space: Space
+    points?: readonly { resultId: string; slot: number }[]
+  },
+  limit: number,
+): Promise<string[]> {
+  if (space.task !== 'face.analysis' || (points && points.length === 0)) return []
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_IGNORED_POINT_IDS)
+    throw new Error('Invalid ignored point limit')
+  if (points && !validIgnoredPointScope(points))
+    throw new Error('Invalid ignored point scope')
+
+  const pointScope = points === undefined
+    ? Prisma.empty
+    : Prisma.sql`AND (${Prisma.join(points.map(({ resultId, slot }) =>
+        Prisma.sql`(a.result_id = ${resultId} AND a.slot = ${slot})`), ' OR ')})`
+  const rows = await prisma.$queryRaw<{ resultId: string; slot: number }[]>`
+    SELECT a.result_id AS resultId, a.slot
+    FROM ai_people_faces a
+    JOIN (
+      SELECT r.id, r.user_id, r.profile_id ${eligible}
+        AND r.user_id = ${userId} AND r.profile_id = ${space.profileId}
+    ) current ON current.id = a.result_id AND current.user_id = a.user_id AND current.profile_id = a.profile_id
+    WHERE a.user_id = ${userId} AND a.profile_id = ${space.profileId}
+      AND a.sample_index = -1 AND a.ignored = TRUE ${pointScope}
+    ORDER BY a.result_id, a.slot LIMIT ${limit}`
+  return rows.slice(0, limit).map(({ resultId, slot }) => vectorPointId(resultId, slot))
 }
 
 export async function demandedProfiles() {

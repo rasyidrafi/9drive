@@ -28,6 +28,12 @@ export type Payload = {
 }
 export type Point = { id: string; payload: Payload; vector: number[] }
 export type Hit = Omit<Point, 'vector'> & { score: number }
+export type IgnoredPointScope = {
+  userId: string
+  space: Space
+  points?: readonly { resultId: string; slot: number }[]
+}
+export type IgnoredPointReader = (scope: IgnoredPointScope, limit: number) => Promise<string[]>
 export type IndexAddress = Pick<Payload, 'ownerId' | 'profileId' | 'resultId'> & { collection: string }
 export type ReplaceOptions = Omit<IndexAddress, 'collection'> & { space: Space; points: Point[] }
 export type SearchOptions = {
@@ -37,7 +43,10 @@ export type SearchOptions = {
   limit: number
   offset: number
   scoreThreshold?: number
+  excludedPointIds?: string[]
+  readIgnoredPointIds?: IgnoredPointReader
 }
+export const MAX_EXCLUDED_POINT_IDS = 256
 export type Store = {
   healthy(): Promise<boolean>
   inspect(space: Space): Promise<{ state: 'missing' | 'ready' | 'offline'; points: number | null }>

@@ -41,6 +41,7 @@ export function observe(space: Space, source: CurrentSource) {
       space: space.profileId,
       personId: null,
       confirmed: false,
+      ignored: false,
       rejected: [],
       suggestion: null,
       skipped: false,

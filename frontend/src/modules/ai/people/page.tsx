@@ -170,6 +170,7 @@ function PeopleViewTabs({ data, actions }: { data: PeopleCollections; actions: P
         <PeopleViewButton value="people" label="People" active={nav.view === 'people'} onSelect={actions.switchView} />
         <PeopleViewButton value="review" label={reviewLabel} active={nav.view === 'review'} onSelect={actions.switchView} />
         <PeopleViewButton value="unassigned" label="Unassigned" active={nav.view === 'unassigned'} onSelect={actions.switchView} />
+        <PeopleViewButton value="ignored" label="Ignored" active={nav.view === 'ignored'} onSelect={actions.switchView} />
       </div>
       <div className="people-tab-options">
         {nav.view === 'people' && <HiddenToggle hidden={nav.hidden} onToggle={nav.toggleHidden} />}

@@ -1,7 +1,7 @@
 import { access, conflict, locked, type Tx } from '../people-repository.js'
 import { type CardList, gridCardPage } from './card-page.js'
 import { facePage } from './face-page.js'
-import { fromObservations, observationCluster, observationScope, type ReadScope } from './read-scope.js'
+import { activeObservation, fromObservations, observationCluster, observationScope, type ReadScope } from './read-scope.js'
 import type { FaceList } from './views.js'
 import { hintVisibleCovers } from '../people-thumbnail-hints.js'
 
@@ -11,7 +11,7 @@ export async function liveIdentityCover(tx: Tx, { userId, identityId, faceId }: 
   userId: string; identityId: string; faceId: string
 }) {
   const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id ${fromObservations} ${observationCluster}
-    WHERE ${observationScope({ userId })} AND a.id=${faceId} AND c.identity_id=${identityId}`
+    WHERE ${observationScope({ userId })} AND ${activeObservation} AND a.id=${faceId} AND c.identity_id=${identityId}`
   return rows.length > 0
 }
 

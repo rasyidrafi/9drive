@@ -73,16 +73,35 @@ function thumbnailFrame(result: ThumbnailResult, { slot, frameIndex }: { slot: n
   return frame
 }
 
-type FaceRequest = { id: string; userId: string; frameIndex?: number; allowIgnored?: boolean }
+type FaceRequest = {
+  id: string
+  userId: string
+  frameIndex?: number
+  ignored?: boolean
+  allowIgnored?: boolean
+}
 
-async function loadCropFace(tx: Prisma.TransactionClient, { id, userId, frameIndex, allowIgnored = false }: FaceRequest) {
+function allowsFaceDisposition(
+  face: { ignored: boolean },
+  { ignored, allowIgnored = false }: Pick<FaceRequest, 'ignored' | 'allowIgnored'>,
+) {
+  return ignored === undefined ? !face.ignored || allowIgnored : face.ignored === ignored
+}
+
+function containsRequestedFrame(face: { frames: unknown }, frameIndex?: number) {
+  return frameIndex === undefined || (Array.isArray(face.frames) && face.frames.includes(frameIndex))
+}
+
+async function loadCropFace(tx: Prisma.TransactionClient, {
+  id, userId, frameIndex, ignored, allowIgnored = false,
+}: FaceRequest) {
   const owner = await access(tx, userId)
   if (!owner.enabled || !owner.indexing) throw missing()
   const face = await tx.aiPeopleFace.findFirst({
     where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true, sampleIndex: true, frames: true, ignored: true },
   })
-  if (!face || (face.ignored && !allowIgnored)) throw missing()
-  if (frameIndex !== undefined && (!Array.isArray(face.frames) || !face.frames.includes(frameIndex))) throw missing()
+  if (!face || !allowsFaceDisposition(face, { ignored, allowIgnored }) || !containsRequestedFrame(face, frameIndex))
+    throw missing()
   return face
 }
 
@@ -108,19 +127,22 @@ export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, reques
   if (!profile || profile.disposition === 'erasing') throw missing()
   if (!result || !isCurrentResult(result, { userId, face })) throw missing()
   return {
-    resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch,
+    resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch, ignored: face.ignored,
     sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...exactCrop(result, { ...face, frameIndex }),
   }
 }
 
-export function loadThumbnailSource({ id, userId, frameIndex }: { id: string; userId: string; frameIndex?: number }) {
-  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex }))
+export function loadThumbnailSource({ id, userId, frameIndex, ignored = false }: {
+  id: string; userId: string; frameIndex?: number; ignored?: boolean
+}) {
+  return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex, ignored }))
 }
 
 export type ThumbnailSource = Omit<Awaited<ReturnType<typeof loadThumbnailSource>>, 'requestedFrameIndex' | 'transient' | 'split'> & { requestedFrameIndex?: number; transient?: boolean; split?: boolean }
 
 export function sameThumbnailSource(left: ThumbnailSource, right: ThumbnailSource): boolean {
   return left.resultId === right.resultId && left.profileId === right.profileId && left.fileId === right.fileId &&
+    left.ignored === right.ignored &&
     left.scopeEpoch === right.scopeEpoch && left.sourceVersion === right.sourceVersion && left.version === right.version &&
     left.digest === right.digest && left.box.every((value, index) => value === right.box.at(index))
 }

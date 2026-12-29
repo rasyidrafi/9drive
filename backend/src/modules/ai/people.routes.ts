@@ -129,15 +129,18 @@ function thumbnailHandler() {
       if (!canSendThumbnail(res, abort.signal)) return
       const userId = authenticatedUser(req).id
       const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
-      const { frame, ready } = parse(z.strictObject({
+      const { frame, ready, ignored } = parse(z.strictObject({
         frame: z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.int().nonnegative()).optional(),
         ready: z.literal('1').optional(),
+        ignored: z.literal('1').optional(),
       }), req.query)
-      if (ready === '1' && frame !== undefined)
-        throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Ready-only probes require a canonical People cover.')
+      if (ready === '1' && (frame !== undefined || ignored === '1'))
+        throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Ready-only probes require an active canonical People cover.')
       const image = ready === '1'
         ? await peopleThumbnailCache.getReadyForFace({ userId, faceId: id, signal: abort.signal })
-        : await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal, frameIndex: frame })
+        : await peopleThumbnailCache.getForFace({
+          userId, faceId: id, signal: abort.signal, frameIndex: frame, ignored: ignored === '1',
+        })
       if (!canSendThumbnail(res, abort.signal)) return
       deliverPeopleThumbnail(res, image)
     } catch (error) {

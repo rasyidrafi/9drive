@@ -170,6 +170,7 @@ export function PeopleViewButton({ value, label, active, onSelect }: {
 export function PeopleLiveSummary({ data }: { data: PeopleCollections }) {
   const { nav, people } = data
   const text = nav.view === 'review' && nav.profileId !== undefined ? `${plural(data.faces.total, 'face')} in review` :
+    nav.view === 'ignored' ? (data.faces.total > 0 ? plural(data.faces.total, 'ignored face') : '') :
     peopleLiveSummary({ view: nav.view, total: people.total, hidden: nav.hidden, query: nav.deferredQuery, status: data.status.status, facesTotal: data.faces.total })
   return <p className="sr-only" aria-live="polite">{text}</p>
 }

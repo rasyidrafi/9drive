@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { Prisma } from '@prisma/client'
+import { Prisma, type AiPeopleFace } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { eligibleResultSql } from './media-task-policy.js'
@@ -56,6 +56,7 @@ type SourceRow = {
   deletedAt: Date | null
   date: Date
   saved: Date | null
+  available: number
   ready: number
 }
 
@@ -66,6 +67,7 @@ function loadSources(tx: Tx, { userId, profileId, resultIds, collection }: Scope
   return tx.$queryRaw<SourceRow[]>`
     SELECT r.id, r.file_id AS fileId, r.completed_at AS version,
       f.status, f.deleted_at AS deletedAt, f.gallery_at AS date, s.version AS saved,
+      IF(s.available=TRUE,1,0) AS available,
       IF(s.available=TRUE AND p.disposition='available' AND p.retain_index=TRUE AND e.state='indexed'
         AND e.source_updated_at=r.completed_at AND e.collection=${collection ?? null},1,0) AS ready
     FROM ai_results r JOIN files f ON f.id=r.file_id AND r.user_id=f.user_id
@@ -76,11 +78,14 @@ function loadSources(tx: Tx, { userId, profileId, resultIds, collection }: Scope
     ORDER BY r.id`
 }
 
-type SourceInventory = Omit<Inventory, 'book'> & { sources: Map<string, { live: boolean; ready: boolean }> }
+type SourceInventory = Omit<Inventory, 'book' | 'ignored'> & {
+  ignored: Set<string>
+  sources: Map<string, { live: boolean; available: boolean; ready: boolean }>
+}
 
 function recordCurrentSource(data: SourceInventory, { row, live }: { row: SourceRow; live: boolean }) {
   if (live) data.dates.set(row.fileId, row.date)
-  data.sources.set(row.id, { live, ready: !!Number(row.ready) })
+  data.sources.set(row.id, { live, available: !!Number(row.available), ready: !!Number(row.ready) })
 }
 
 function recordSource(data: SourceInventory, { row, matchConfigured }: { row: SourceRow; matchConfigured: boolean }) {
@@ -96,6 +101,7 @@ function recordSource(data: SourceInventory, { row, matchConfigured }: { row: So
 export type Inventory = {
   book: Book
   active: Set<string>
+  ignored?: Set<string>
   dates: Map<string, Date>
   need: string[]
   stale: string[]
@@ -112,6 +118,31 @@ function relevantPeople(faces: Face[]) {
   return [...ids]
 }
 
+function inventoryFaces(data: SourceInventory, rows: (AiPeopleFace & { rejections: { clusterId: string }[] })[]) {
+  const faces: Face[] = []
+  for (const row of rows) {
+    const source = data.sources.get(row.resultId)
+    if (!source) continue
+    if (source.live && source.available) {
+      if (row.ignored) data.ignored.add(row.id)
+      else data.active.add(row.id)
+    }
+    if (source.live && source.ready && !row.ignored && row.sampleIndex === -1) data.indexed.add(row.id)
+    faces.push(readFace(row))
+  }
+  return faces
+}
+
+function inventoryPeople(tx: Tx, { userId, profileId, resultIds, faces }: Scope & { resultIds?: string[]; faces: Face[] }) {
+  const ids = resultIds === undefined ? undefined : relevantPeople(faces)
+  if (ids?.length === 0) return []
+  return tx.aiCluster.findMany({
+    where: { userId, profileId, id: ids === undefined ? undefined : { in: ids } },
+    orderBy: { id: 'asc' },
+    include: { identity: true },
+  })
+}
+
 export async function inventory(
   tx: Tx,
   { userId, profileId, config, resultIds }: Scope & { config: PeopleConfig },
@@ -119,6 +150,7 @@ export async function inventory(
   const data: SourceInventory = {
     sources: new Map(),
     active: new Set(),
+    ignored: new Set(),
     dates: new Map(),
     need: [],
     stale: [],
@@ -134,19 +166,8 @@ export async function inventory(
     orderBy: [{ resultId: 'asc' }, { slot: 'asc' }],
     include: { rejections: { orderBy: { clusterId: 'asc' }, select: { clusterId: true } } },
   })
-  const faces = rows.flatMap((row) => {
-    const source = sources.get(row.resultId)
-    if (!source) return []
-    if (source.live && !row.ignored) data.active.add(row.id)
-    if (source.live && source.ready && !row.ignored && row.sampleIndex === -1) data.indexed.add(row.id)
-    return [readFace(row)]
-  })
-  const ids = resultIds === undefined ? undefined : relevantPeople(faces)
-  const people = ids?.length === 0 ? [] : await tx.aiCluster.findMany({
-    where: { userId, profileId, id: ids === undefined ? undefined : { in: ids } },
-    orderBy: { id: 'asc' },
-    include: { identity: true },
-  })
+  const faces = inventoryFaces(data, rows)
+  const people = await inventoryPeople(tx, { userId, profileId, resultIds, faces })
   return {
     ...result,
     book: {
@@ -243,6 +264,39 @@ async function saveRejections(tx: Tx, { userId, profileId, face, previous }: Sco
   if (added.length > 0) await tx.aiPeopleRejection.createMany({
     data: rejectionData({ userId, profileId }, { faceId: face.id, personIds: added }),
   })
+}
+
+export type DormantRejectionChange = { before: Face; after: Face }
+
+function sameFaceExceptRejections(left: Face, right: Face) {
+  const { rejected: _left, ...leftDecision } = left
+  const { rejected: _right, ...rightDecision } = right
+  return isDeepStrictEqual(leftDecision, rightDecision)
+}
+
+function validDormantRejectionChange(current: Face, { before, after }: DormantRejectionChange) {
+  return current.ignored === true && before.ignored === true && after.ignored === true &&
+    sameSource(before, current) && isDeepStrictEqual(current, before) && sameSource(before, after) &&
+    sameFaceExceptRejections(before, after)
+}
+
+export async function saveDormantRejections(tx: Tx, { userId, profileId, changes }: ScopeKey & {
+  changes: DormantRejectionChange[]
+}) {
+  if (!changes.length) return
+  const ids = changes.map(change => change.before.id)
+  if (new Set(ids).size !== ids.length) throw conflict()
+  const rows = await tx.aiPeopleFace.findMany({
+    where: { userId, profileId, id: { in: ids } },
+    include: { rejections: { orderBy: { clusterId: 'asc' }, select: { clusterId: true } } },
+  })
+  const current = new Map(rows.map(row => [row.id, readFace(row)]))
+  if (current.size !== changes.length) throw conflict()
+  for (const change of changes) {
+    const face = current.get(change.before.id)
+    if (face === undefined || !validDormantRejectionChange(face, change)) throw conflict()
+    await saveRejections(tx, { userId, profileId, face: change.after, previous: change.before })
+  }
 }
 
 async function saveFace(tx: Tx, { userId, profileId, face, previous, people }: ScopeKey & {

@@ -4,7 +4,7 @@ import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import { cn } from '@/lib/utils'
 import { faceThumbnailPath } from './api'
 
-type ThumbnailProps = { id: string; alt: string; className?: string; frameIndex?: number }
+type ThumbnailProps = { id: string; alt: string; className?: string; frameIndex?: number; ignored?: boolean }
 
 const listeners = new Set<() => void>()
 let generation = 0
@@ -21,11 +21,11 @@ export function refreshPeopleThumbnails() {
   for (const listener of listeners) listener()
 }
 
-export default function Thumbnail({ id, alt, className, frameIndex }: ThumbnailProps) {
+export default function Thumbnail({ id, alt, className, frameIndex, ignored }: ThumbnailProps) {
   const revision = useSyncExternalStore(subscribe, snapshot, snapshot)
   return (
     <span className={cn('relative block overflow-hidden bg-inset', className)} aria-hidden={alt === '' || undefined}>
-      <PrivateThumbnail key={revision} path={faceThumbnailPath({ id, frameIndex })} alt={alt} acquire={acquirePeopleThumbnail} fallback={
+      <PrivateThumbnail key={revision} path={faceThumbnailPath({ id, frameIndex, ignored })} alt={alt} acquire={acquirePeopleThumbnail} fallback={
         <span role="img" aria-label={alt} className="flex size-full items-center justify-center text-dim">
           <span aria-hidden="true">Face unavailable</span>
         </span>

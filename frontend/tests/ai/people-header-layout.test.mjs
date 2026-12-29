@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, act, createElement, createRoot, renderToStaticMarkup, MemoryRouter
+let dom, vite, act, createElement, createRoot, renderToStaticMarkup, createMemoryRouter, RouterProvider
 beforeAll(async () => {
   process.env.NODE_ENV = 'development'
   dom = new JSDOM('<div id="root"></div>', { url: 'https://example.test/people' })
@@ -26,7 +27,7 @@ beforeAll(async () => {
   ;({ act, createElement } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   ;({ renderToStaticMarkup } = await import('react-dom/server'))
-  ;({ MemoryRouter } = await import('react-router'))
+  ;({ createMemoryRouter, RouterProvider } = await import('react-router'))
   vite = await createServer({
     configFile: false,
     envFile: false,
@@ -48,9 +49,10 @@ const baseStatus = {
   history: [{ kind: 'rename', createdAt: '2026-06-01T00:00:00Z' }], mergeQuestions: [],
 }
 
-function mockPeopleFetch(status = baseStatus, detailFaces = []) {
+function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0, listedFaces = []) {
   const searches = []
   const requests = []
+  const faceRequests = []
   spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
     const url = String(input)
     requests.push(url)
@@ -65,14 +67,20 @@ function mockPeopleFetch(status = baseStatus, detailFaces = []) {
     if (url.includes('/availability')) return Response.json({ available: true })
     if (url.includes('/preview-token')) return Response.json({ path: '/preview' })
     if (url.includes('/faces')) {
-      const person = url.includes('personId=')
+      const parsed = new URL(url, 'https://example.test')
+      const person = parsed.searchParams.has('personId')
       const files = [...new Set(detailFaces.map(face => face.fileId))].map(id => ({ id, name: `${id}.jpg`, mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: '2026-01-01T00:00:00Z' }))
-      const frames = url.includes('frames=1')
-      return Response.json({ items: person ? detailFaces : [], files: person ? files : [], total: person ? (frames ? detailFaces.length : files.length) : 0, frameTotal: detailFaces.length, revision: 3, person: person ? ada : null })
+      const frames = parsed.searchParams.get('frames') === '1'
+      const view = parsed.searchParams.get('view')
+      const offset = Number(parsed.searchParams.get('offset') ?? 0)
+      faceRequests.push({ view, profileId: parsed.searchParams.get('profileId'), offset, frames })
+      const items = person ? detailFaces : view === 'ignored' ? listedFaces : []
+      const total = person ? (frames ? detailFaces.length : files.length) : view === 'ignored' ? Math.max(ignoredTotal, listedFaces.length) : 0
+      return Response.json({ items, ...(person ? { files } : {}), total, frameTotal: detailFaces.length, revision: 3, person: person ? ada : null })
     }
     return Response.json({ items: [ada], total: 1, revision: 3 })
   })
-  return { searches, requests }
+  return { searches, requests, faceRequests }
 }
 
 async function renderPage(path = '/people') {
@@ -80,12 +88,17 @@ async function renderPage(path = '/people') {
   const host = dom.window.document.createElement('div')
   dom.window.document.body.append(host)
   const root = createRoot(host)
+  const router = createMemoryRouter([{
+    path: '*',
+    element: createElement(PeoplePage),
+  }], { initialEntries: [path] })
   onTestFinished(async () => {
     await act(async () => root.unmount())
+    router.dispose()
     host.remove()
   })
-  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [path] }, createElement(PeoplePage))))
-  return { root, window: dom.window, document: dom.window.document }
+  await act(async () => root.render(createElement(RouterProvider, { router })))
+  return { root, router, window: dom.window, document: dom.window.document }
 }
 
 const clickButton = async (document, label) => {
@@ -102,7 +115,7 @@ async function waitFor(predicate, message) {
   assert.fail(message)
 }
 
-test('header search, refresh and tab bar keep one stable geometry across People, Review and Unassigned', async () => {
+test('header search, refresh and tab bar keep one stable geometry across all four views', async () => {
   const { searches } = mockPeopleFetch()
   const { window, document } = await renderPage()
 
@@ -138,7 +151,7 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   assert.doesNotMatch(document.body.textContent, /People history|Undo latest change/)
 
   const tabLabels = () => [...tabBar.querySelectorAll('.people-tabs button')].map((button) => button.textContent)
-  assert.deepEqual(tabLabels(), ['People', 'Review (4)', 'Unassigned'])
+  assert.deepEqual(tabLabels(), ['People', 'Review (4)', 'Unassigned', 'Ignored'])
   assert.ok(tabBar.querySelector('.people-tab-options button[aria-label], .people-tab-options button'))
   assert.equal(tabBar.querySelector('.people-tab-options button').textContent, 'Hidden people')
 
@@ -156,10 +169,11 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   await clickButton(document, 'Review (4)')
   assert.ok(document.querySelector('header.folio-hero') === header, 'header stays mounted')
   assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
+  assert.doesNotMatch(document.body.textContent, /Select a face to compare suggested albums/)
   assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
   assert.ok(header.querySelector('.people-header-actions > button[aria-label="Refresh people"]'))
   assert.ok(header.querySelector('.people-header-actions'))
-  assert.deepEqual([...tabBar.querySelectorAll('.people-tabs button')].map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'false'])
+  assert.deepEqual([...tabBar.querySelectorAll('.people-tabs button')].map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'false', 'false'])
   assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Review (4)')
   assert.ok(tabBar.querySelector('.people-tab-options button') === null, 'hidden toggle is People-only')
 
@@ -167,9 +181,19 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   assert.ok(document.querySelector('header.folio-hero') === header, 'header stays mounted')
   assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
   assert.ok(document.querySelector('.people-search') === null, 'search is hidden')
+  assert.doesNotMatch(document.body.textContent, /These faces haven’t been assigned to a person yet/)
   assert.ok(header.querySelector('.people-header-actions > button[aria-label="Refresh people"]'))
   assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Unassigned')
   assert.equal(searches.length, searchesBeforeFaceTabs, 'face tabs do not issue name searches')
+
+  await clickButton(document, 'Ignored')
+  assert.ok(document.querySelector('header.folio-hero') === header, 'header stays mounted')
+  assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
+  assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Ignored')
+  assert.deepEqual([...tabBar.querySelectorAll('.people-tabs button')].map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false', 'true'])
+  assert.ok(tabBar.querySelector('.people-tab-options button') === null, 'hidden toggle is People-only')
+  assert.ok(header.querySelector('.people-header-actions > button[aria-label="Refresh people"]'))
+  assert.equal(searches.length, searchesBeforeFaceTabs, 'ignored faces do not issue name searches')
 
   await clickButton(document, 'People')
   assert.ok(header.nextElementSibling === tabBar, 'tab bar stays directly below header')
@@ -181,6 +205,74 @@ test('header search, refresh and tab bar keep one stable geometry across People,
   await act(async () => clearButton.click())
   assert.equal(restoredSearch.value, '')
   assert.ok(document.activeElement === restoredSearch, 'focus returns to search')
+})
+
+test('ignored view keeps its model filter, paginates, refreshes and follows browser history', async () => {
+  const { faceRequests } = mockPeopleFetch(baseStatus, [], 81)
+  const { document, router } = await renderPage('/people?view=ignored&profileId=model-a')
+  await waitFor(() => faceRequests.some(request => request.view === 'ignored' && request.profileId === 'model-a'),
+    'ignored list requests the selected face model')
+
+  const tabBar = document.querySelector('.people-tab-bar')
+  assert.equal(tabBar.querySelector('.people-tabs button[aria-current="page"]').textContent, 'Ignored')
+  await waitFor(() => document.querySelectorAll('[aria-label="Face model filters"] select').length === 1,
+    'model filter appears after profiles load')
+  const selects = document.querySelectorAll('[aria-label="Face model filters"] select')
+  const modelSelect = selects[0]
+  assert.equal(modelSelect.value, 'model-a')
+  const setSelectValue = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set
+  await act(async () => {
+    setSelectValue.call(modelSelect, 'model-s')
+    modelSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  await waitFor(() => faceRequests.some(request => request.view === 'ignored' && request.profileId === 'model-s'),
+    'changing model filters reloads ignored faces')
+  assert.equal(router.state.location.search, '?view=ignored&profileId=model-s')
+
+  await clickButton(document, 'Next')
+  await waitFor(() => faceRequests.some(request => request.view === 'ignored' && request.profileId === 'model-s' && request.offset === 40),
+    'ignored list requests the next page')
+  const beforeRefresh = faceRequests.filter(request => request.view === 'ignored').length
+  await act(async () => document.querySelector('button[aria-label="Refresh people"]').click())
+  await waitFor(() => faceRequests.filter(request => request.view === 'ignored').length > beforeRefresh,
+    'refresh reloads the ignored list')
+
+  await clickButton(document, 'Unassigned')
+  assert.equal(router.state.location.search, '?view=unassigned&profileId=model-s')
+  await clickButton(document, 'Ignored')
+  assert.equal(router.state.location.search, '?view=ignored&profileId=model-s')
+  await act(async () => { await router.navigate(-1) })
+  assert.equal(router.state.location.search, '?view=unassigned&profileId=model-s')
+  await act(async () => { await router.navigate(-1) })
+  assert.equal(router.state.location.search, '?view=ignored&profileId=model-s')
+  await act(async () => { await router.navigate(-1) })
+  assert.equal(router.state.location.search, '?view=ignored&profileId=model-a')
+  assert.equal(document.querySelectorAll('[aria-label="Face model filters"] select')[0].value, 'model-a')
+})
+
+test('ignored selection offers restore and clears when navigation changes the view scope', async () => {
+  const ignored = { id: 'ignored-face', fileId: 'ignored-file', profileId: 'model-a', personId: null, confirmed: false,
+    suggestion: null, alternative: null, skipped: false, ignored: true, date: '2026-01-01T00:00:00Z', slot: 0 }
+  mockPeopleFetch(baseStatus, [], 1, [ignored])
+  const { document } = await renderPage('/people?view=ignored')
+  await waitFor(() => document.querySelector('[data-face="ignored-face"]') !== null,
+    'ignored face appears in the grid')
+  const selection = document.querySelector('[aria-label="Face selection"]')
+  const grid = document.querySelector('[aria-label="Ignored faces"]')
+  assert.ok(selection?.classList.contains('people-face-selection'))
+  const styles = await readFile(fileURLToPath(new URL('../../src/modules/ai/people/people.css', import.meta.url)), 'utf8')
+  assert.match(styles, /\.folio-selection\.people-face-selection\s*\{[^}]*margin-block-end:\s*16px/s)
+  assert.ok(grid && selection.nextElementSibling === grid, 'selection bar directly precedes the face grid')
+  assert.match(document.body.textContent, /These faces are excluded from automatic grouping and matching/)
+
+  const checkbox = document.querySelector('input[aria-label^="Select face"]')
+  await act(async () => checkbox.click())
+  assert.match(document.body.textContent, /1 face selected/)
+  assert.ok([...document.querySelectorAll('button')].some(button => button.textContent.includes('Restore faces')))
+
+  await clickButton(document, 'Unassigned')
+  assert.doesNotMatch(document.body.textContent, /1 face selected/)
+  assert.ok(![...document.querySelectorAll('button')].some(button => button.textContent.includes('Restore faces')))
 })
 
 test('person detail uses folder-style navigation and an album header', async () => {
@@ -233,6 +325,10 @@ test('person detail defaults to media and frame selection does not prevent openi
   await clickButton(document, 'Face frames (3)')
   const grid = document.querySelector('[aria-label="Face frames"]')
   assert.ok(grid)
+  const selection = document.querySelector('[aria-label="Face frame selection"]')
+  assert.ok(selection?.classList.contains('people-face-selection'))
+  assert.ok(grid.classList.contains('people-face-frame-grid'))
+  assert.ok(selection.nextElementSibling === grid, 'selection bar directly precedes the frame grid')
   assert.deepEqual([...grid.querySelectorAll('[data-frame]')].map(button => button.dataset.frame), ['face-1', 'face-2', 'face-3'])
   assert.equal(grid.querySelectorAll('input[type="checkbox"]').length, 3)
   assert.match(grid.querySelector('input').getAttribute('aria-label'), /Select face frame in file-1.jpg/)
@@ -266,7 +362,7 @@ test('people loading skeleton reserves matching header and tab bar geometry', as
   assert.match(html, /class="people-tab-bar"/)
   assert.match(html, /class="people-tabs"/)
   assert.match(html, /class="people-tab-options"/)
-  assert.equal(html.match(/h-\[42px\]/g)?.length, 3)
+  assert.equal(html.match(/h-\[42px\]/g)?.length, 4)
 })
 
 afterEach(() => mock.restore())

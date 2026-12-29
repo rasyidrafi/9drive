@@ -64,7 +64,7 @@ function idParam(params: URLSearchParams, key: string) {
 
 function readPeopleNavigation(params: URLSearchParams) {
   const tab = params.get('view')
-  const view: MainView = tab === 'review' || tab === 'unassigned' ? tab : 'people'
+  const view: MainView = tab === 'review' || tab === 'unassigned' || tab === 'ignored' ? tab : 'people'
   const hidden = params.get('hidden') === '1'
   const profileId = idParam(params, 'profileId') ?? undefined
   const mode: PeopleMode = params.get('mode') === 'byProfile' && profileId !== undefined ? 'byProfile' : 'unified'

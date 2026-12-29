@@ -115,6 +115,24 @@ test('exact search uses owner and profile filters, bounded paging and a threshol
   })
 })
 
+test('search applies a bounded point-id exclusion before Qdrant ranking', async () => {
+  const excludedPointIds = ['point-ignored-slot-0', 'point-ignored-slot-3']
+  const calls = transport(() => Response.json({ result: [] }))
+  await createStore(base).search({ ...search, excludedPointIds })
+  assert.deepEqual(calls[0].body, {
+    vector: search.vector,
+    filter: { must: [owner, profile], must_not: [{ has_id: excludedPointIds }] },
+    limit: search.limit, offset: search.offset, params: { exact: true }, with_payload: true, with_vector: false,
+  })
+
+  const store = createStore(base)
+  for (const invalid of [
+    Array.from({ length: 257 }, (_, index) => `point-${index}`),
+    ['duplicate', 'duplicate'], [''], ['x'.repeat(257)],
+  ]) await assert.rejects(store.search({ ...search, excludedPointIds: invalid }))
+  assert.equal(calls.length, 1)
+})
+
 test('search rejects cross-scope responses and invalid arguments', async () => {
   const [point] = derivePoints(imageSpace, sourceFor(imageSpace))
   const calls = transport(() => Response.json({ result: [{ ...point, score: 1, payload: { ...point.payload, profileId: 'foreign' } }] }))

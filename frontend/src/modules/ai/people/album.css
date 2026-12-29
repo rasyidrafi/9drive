@@ -1,4 +1,4 @@
-.album-days { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; padding-block-start: 16px; container-type: inline-size; }
+.album-days { display: grid; grid-template-columns: minmax(0, 1fr); padding-block-start: 16px; container-type: inline-size; }
 .album-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(144px, 25cqw, 216px)), 1fr)); gap: 8px; align-items: start; }
 /* DESIGN: Small implicit rows pack aspect-ratio tiles without stretching single items or reordering them. */
 .album-days[data-masonry=true] .album-grid { grid-auto-rows: 8px; row-gap: 0; }

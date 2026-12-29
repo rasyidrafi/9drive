@@ -29,7 +29,8 @@ export function personData(person: Person) {
 
 export function faceDecision(face: Face) {
   const { personId, confirmed, core, suggestion, alternative, skipped } = face
-  return { clusterId: personId, confirmed, core: !!core, suggestion, alternative: alternative ?? null, skipped }
+  return { clusterId: personId, confirmed, core: !!core, suggestion, alternative: alternative ?? null, skipped,
+    ignored: !!face.ignored }
 }
 
 export function faceData(userId: string, face: Face): Prisma.AiPeopleFaceCreateManyInput {

@@ -20,7 +20,7 @@ function validReference(
   book: Book,
   { face, id }: { face: Face; id: string | null | undefined },
 ): boolean {
-  if (id == null || face.rejected.includes(id) || !getPerson(book.people, id)) return false
+  if (face.ignored || id == null || face.rejected.includes(id) || !getPerson(book.people, id)) return false
   return !hasConflict(
     face,
     Object.values(book.faces).filter((ref) => ref.space === face.space && ref.personId === id),
@@ -120,6 +120,7 @@ function createPerson(book: Book, members: readonly Face[]): Book {
 
 function isUnassigned(face: Face): boolean {
   return (
+    !face.ignored &&
     face.personId === null &&
     !face.skipped &&
     !face.confirmed &&
@@ -300,7 +301,7 @@ function review(book: Book, { face, scores }: { face: Face; scores: PersonScore[
 
 function scopedMatch(book: Book, input: MatchInput): Book {
   const original = getFace(book.faces, input.target)
-  if (!original) return book
+  if (!original || original.ignored) return book
   const cleaned = cleanReferences(book, original)
   const face = getFace(cleaned.faces, input.target)
   if (!face || face.skipped || isAnchor(face)) return cleaned
@@ -325,6 +326,6 @@ function scopedMatch(book: Book, input: MatchInput): Book {
 export function match(book: Book, input: MatchInput): Book {
   const target = getFace(book.faces, input.target)
   if (!target || !peoplePolicyVersion(target.space) ||
-    Object.values(book.faces).some(face => face.space !== target.space)) return book
+    Object.values(book.faces).some(face => !face.ignored && face.space !== target.space)) return book
   return withPeoplePolicy(target.space, () => scopedMatch(book, input))
 }

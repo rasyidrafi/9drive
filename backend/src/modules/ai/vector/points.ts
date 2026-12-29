@@ -36,7 +36,7 @@ export function findSpace(spaces: Space[], source: Profile & { profileId: string
   )
 }
 
-function pointId(resultId: string, slot: number): string {
+export function vectorPointId(resultId: string, slot: number): string {
   const hex = sha256(JSON.stringify(['nine-vector-point', resultId, slot]))
   // DESIGN: RFC 9562 UUIDv8 uses custom SHA-256 bits with explicit version and variant bits.
   const variant = (
@@ -92,7 +92,7 @@ export function derivePoints(space: Space, source: Source): Point[] {
       : (JSON.parse(json) as { faces: { vector: number[] }[] }).faces.map((face) => face.vector)
 
   return vectors.map((vector, slot) => ({
-    id: pointId(resultId, slot),
+    id: vectorPointId(resultId, slot),
     payload: { ownerId, profileId, resultId, fileId, slot, fingerprint },
     vector: normalize(vector, dimension),
   }))

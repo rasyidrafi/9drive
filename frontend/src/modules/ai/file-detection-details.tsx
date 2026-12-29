@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { EyeOff } from 'lucide-react'
 import { useTimedDetections, type TimedBox } from '@/components/drive/timed-detections'
 import type { ImageTaskProps } from '@/lib/detail-box'
-import { AssignFaceDialog, IgnoreFaceDialog, saveFrameEdit, type FrameTarget } from './file-frame-actions'
+import { AssignFaceDialog, IgnoreFaceDialog, RestoreFaceDialog, type FrameTarget } from './file-frame-actions'
 import type { DetectionFrame, DetectionGroup } from './file-image-task-state'
 import Thumbnail from './people/thumbnail'
 
@@ -31,7 +31,8 @@ function frameLabel({ frameIndex, timestampMs }: DetectionFrame) {
 
 function overlayBox(row: Row): TimedBox {
   const { frame, isFace, label } = row
-  return { label: isFace ? frame.person?.name ?? label : label, isFace, box: frame.box, score: frame.score, timestampMs: frame.timestampMs }
+  const faceLabel = frame.person?.ignored ? 'Ignored face' : frame.person?.name ?? label
+  return { label: isFace ? faceLabel : label, isFace, box: frame.box, score: frame.score, timestampMs: frame.timestampMs }
 }
 
 function DetectionBoxLink({ onClick, label, children }: { onClick: () => void; label: string; children: string }) {
@@ -89,25 +90,46 @@ function FaceActions({ target, actions, caption, row }: { target?: FrameTarget; 
   </div>
 }
 
+function faceName(person: DetectionFrame['person'], fallback: string): string {
+  if (person?.ignored) return 'Ignored face'
+  return person?.name ?? fallback
+}
+
+function faceCaption({ person, frame, timed }: { person: DetectionFrame['person']; frame: DetectionFrame; timed: boolean }): string {
+  const label = faceName(person, 'Face')
+  return timed ? `${label} at ${frameLabel(frame)}` : label
+}
+
+function faceNameClass(person: DetectionFrame['person']): string {
+  return person?.name != null ? 'font-medium' : 'text-dim'
+}
+
+function faceFrameTarget(person: DetectionFrame['person'], frameIndex: number): FrameTarget | undefined {
+  if (!person) return undefined
+  return { ...person, frameIndex }
+}
+
+function FaceRow({ row, timed, actions }: { row: Row; timed: boolean; actions: RowActions }) {
+  const { person, frameIndex } = row.frame
+  const name = faceName(person, 'Unnamed face')
+  const caption = faceCaption({ person, frame: row.frame, timed })
+  return <li key={row.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5">
+    <FaceCrop person={person} frameIndex={frameIndex} name={name} />
+    <div className="min-w-0 break-words text-left">
+      {timed && <p className="text-dim">{frameLabel(row.frame)}</p>}
+      <p className={faceNameClass(person)}>{name}</p>
+    </div>
+    <FaceActions target={faceFrameTarget(person, frameIndex)} actions={actions} caption={caption} row={row} />
+  </li>
+}
+
 function Faces({ rows, timed, actions }: { rows: Row[]; timed: boolean; actions: RowActions }) {
   if (!rows.length) return null
   return <div>
     <p>Face{timed && <span className="text-dim">{description(frameCount(rows))}</span>}</p>
     <details open>
       <summary className="cursor-pointer pb-1 text-dim">View frame details</summary>
-      <ol className="space-y-1.5">{rows.map(row => {
-        const { person, frameIndex } = row.frame
-        const name = person?.name ?? 'Unnamed face'
-        const caption = `${person?.name ?? 'Face'}${timed ? ` at ${frameLabel(row.frame)}` : ''}`
-        return <li key={row.id} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5">
-          <FaceCrop person={person} frameIndex={frameIndex} name={name} />
-          <div className="min-w-0 break-words text-left">
-            {timed && <p className="text-dim">{frameLabel(row.frame)}</p>}
-            <p className={person?.name != null ? 'font-medium' : 'text-dim'}>{name}</p>
-          </div>
-          <FaceActions target={person && { ...person, frameIndex }} actions={actions} caption={caption} row={row} />
-        </li>
-      })}</ol>
+      <ol className="space-y-1.5">{rows.map(row => <FaceRow key={row.id} row={row} timed={timed} actions={actions} />)}</ol>
     </details>
   </div>
 }
@@ -119,16 +141,18 @@ function useDetectionOverlay({ rows, showing, onBoxes, activate, lowOpen }: {
   const [selected, setSelected] = useState<Row | null>(null)
   const markers = useMemo(() => [...rows.faces, ...rows.objects, ...(lowOpen ? rows.low : [])]
     .filter(row => !row.frame.person?.ignored).sort((left, right) => left.frame.timestampMs - right.frame.timestampMs).map(overlayBox), [rows, lowOpen])
+  const visibleRows = [...rows.faces, ...rows.objects, ...(lowOpen ? rows.low : [])]
+  const currentSelection = selected ? visibleRows.find(row => row.id === selected.id) : undefined
   useEffect(() => {
     if (!showing || !playable) return
     setMarkers(markers)
     return () => setMarkers([])
   }, [markers, playable, setMarkers, showing])
   useEffect(() => {
-    if (!showing || playable || !selected || !onBoxes) return
-    onBoxes([overlayBox(selected)])
+    if (!showing || playable || !currentSelection || currentSelection.frame.person?.ignored || !onBoxes) return
+    onBoxes([overlayBox(currentSelection)])
     return () => onBoxes([])
-  }, [onBoxes, playable, selected, showing])
+  }, [currentSelection, onBoxes, playable, showing])
   const select: Show = row => {
     activate()
     if (playable) show(overlayBox(row), { isolate: true })
@@ -141,30 +165,20 @@ export function DetectionDetails({ groups, multiFrame, showing, onBoxes, activat
   groups: DetectionGroup[]; multiFrame: boolean; showing: boolean; onBoxes?: ImageTaskProps['onBoxes']; activate: () => void; onChange: () => void; refreshing: boolean
 }) {
   const [lowOpen, setLowOpen] = useState(false)
-  const [modal, setModal] = useState<{ mode: 'ignore' | 'assign'; target: FrameTarget } | null>(null)
-  const [restoring, setRestoring] = useState(false)
-  const [restoreFailed, setRestoreFailed] = useState(false)
+  const [modal, setModal] = useState<{ mode: 'ignore' | 'restore' | 'assign'; target: FrameTarget } | null>(null)
   const rows = useMemo(() => detectionRows(groups), [groups])
   const { playable, select } = useDetectionOverlay({ rows, showing, onBoxes, activate, lowOpen })
   const timed = playable || multiFrame
   const close = () => setModal(null)
   const done = () => { close(); onChange() }
-  async function restore(target: FrameTarget) {
-    setRestoring(true)
-    setRestoreFailed(false)
-    try { await saveFrameEdit(target, { type: 'restore' }); done() }
-    catch { setRestoreFailed(true) }
-    finally { setRestoring(false) }
-  }
   function edit(target: FrameTarget, mode: EditMode) {
-    if (mode === 'restore') void restore(target)
-    else setModal({ mode, target })
+    setModal({ mode, target })
   }
   return <>
-    <Faces rows={rows.faces} timed={timed} actions={{ show: select, edit, busy: restoring || refreshing }} />
+    <Faces rows={rows.faces} timed={timed} actions={{ show: select, edit, busy: refreshing }} />
     <Objects rows={rows} timed={timed} lowOpen={lowOpen} setLowOpen={setLowOpen} show={select} />
-    {restoreFailed && <p role="alert" className="text-xs text-danger">Couldn’t restore this face. Refresh the results and try again.</p>}
     {modal?.mode === 'assign' && <AssignFaceDialog target={modal.target} onClose={close} onDone={done} />}
     {modal?.mode === 'ignore' && <IgnoreFaceDialog target={modal.target} onClose={close} onDone={done} />}
+    {modal?.mode === 'restore' && <RestoreFaceDialog target={modal.target} onClose={close} onDone={done} />}
   </>
 }

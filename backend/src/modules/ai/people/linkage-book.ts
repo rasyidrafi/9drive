@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { groupingContract } from '../people-remote-contract.js'
 import { centroid, dot, entry, LINKAGE_THRESHOLD, type Join, type LinkageRequest } from './linkage.js'
-import { coVisible } from './match-evidence.js'
+import { coVisible, getFace } from './match-evidence.js'
 import { isIndependent, quality, representatives } from './representatives.js'
 import { peoplePolicy } from './policy.js'
 import type { Book, Face, Person } from './types.js'
@@ -16,7 +16,8 @@ type Plan = { groups: Group[]; request: LinkageRequest }
 
 function groupsFor(book: Book) {
   const groups: Group[] = []
-  const faces = Object.values(book.faces).sort((first, other) => first.id.localeCompare(other.id))
+  const faces = Object.values(book.faces).filter(face => face.ignored !== true)
+    .sort((first, other) => first.id.localeCompare(other.id))
   for (const person of Object.values(book.people)) {
     if (person.hidden) continue
     const members = faces.filter(face => face.personId === person.id)
@@ -30,8 +31,22 @@ function groupsFor(book: Book) {
   return groups
 }
 
+export function linkageWork(book: Book, batchIds: readonly string[]): string[] | undefined {
+  const targets = groupsFor(book).filter(group => group.person === undefined)
+    .flatMap(group => group.members.map(face => face.id))
+  const eligible = new Set(targets)
+  const hasExcludedTarget = batchIds.some(id => {
+    const face = getFace(book.faces, id)
+    return face !== undefined && face.ignored !== true && face.sampleIndex === undefined &&
+      face.personId === null && !eligible.has(id)
+  })
+  if (hasExcludedTarget || !batchIds.some(id => eligible.has(id))) return
+  return targets
+}
+
 function conflicts(first: Group, other: Group) {
-  return first.members.some(left => other.members.some(right => coVisible(left, right)))
+  return first.members.some(left => left.ignored !== true && other.members.some(right =>
+    right.ignored !== true && coVisible(left, right)))
 }
 
 function cannotLink(groups: Group[]) {
@@ -61,7 +76,8 @@ export function linkagePlan(book: Book, { profileId, vectors }: { profileId: str
 
 type Cluster = Group & { center: Float64Array }
 function assertJoin(first: Cluster, other: Cluster) {
-  if ((first.person && other.person) || conflicts(first, other)) throw new Error('Forbidden linkage')
+  if ([...first.members, ...other.members].some(face => face.ignored === true) ||
+      (first.person && other.person) || conflicts(first, other)) throw new Error('Forbidden linkage')
 }
 
 function replay({ groups, request }: Plan, joins: Join[]) {
@@ -116,6 +132,9 @@ function suggest(book: Book, { group, known }: { group: Cluster; known: Cluster[
 }
 
 export function applyLinkage(before: Book, { plan, joins }: { plan: Plan; joins: Join[] }): Book {
+  if (plan.groups.some(group => group.members.some(face => before.faces[face.id].ignored === true))) {
+    throw new Error('Ignored face in linkage plan')
+  }
   const book = { people: { ...before.people }, faces: { ...before.faces } }
   const known: Cluster[] = [], pending: Cluster[] = []
   for (const group of replay(plan, joins)) {

@@ -37,7 +37,7 @@ function fixture(options: Options = {}) {
   const faces = options.detached ? [sourceFace] : [sourceFace, targetFace]
   const sources = faces.filter(face => !options.unavailableSource || face.clusterId !== clusterId).map(face => ({
     id: face.resultId, fileId: face.fileId, status: 'active', date: new Date(0), version: new Date(0), saved: new Date(0),
-    ready: 0, deletedAt: null,
+    available: 1, ready: 0, deletedAt: null,
   }))
   const tx = {
     user: { findFirst: async () => ({ aiPeopleState: { enabled: true, revision }, aiVectorPolicy: { face: options.indexing ?? true } }) },
@@ -57,9 +57,9 @@ function fixture(options: Options = {}) {
       return faces
     } },
     $queryRaw: async (head: TemplateStringsArray, ...values: unknown[]) => {
-      const sql = head.join('?')
-      if (!sql.includes('WITH link_files AS')) return sources
-      queries.push({ sql, values: Prisma.sql(head, ...values).values })
+      const query = Prisma.sql(head, ...values)
+      if (!head.join('?').includes('WITH link_files AS')) return sources
+      queries.push({ sql: query.sql, values: query.values })
       return [options.detached ? { sourceFiles: 3n, targetFiles: 0n, overlap: 0n, uniqueFiles: 3n } : impact]
     },
   } as unknown as Tx
@@ -70,6 +70,7 @@ test('link preview returns numeric counts of distinct live files, not observatio
   const { tx, queries } = fixture()
   assert.deepEqual(await previewLink(tx, request), { revision, sourceFiles: 3, targetFiles: 2, overlap: 1, uniqueFiles: 4, conflict: false })
   assert.equal(queries.length, 1)
+  assert.match(queries[0].sql, /NOT a\.ignored/)
   assert.match(queries[0].sql, /GROUP BY a.file_id/)
   assert.match(queries[0].sql, /COUNT\(IF\(source_member AND target_member,1,NULL\)\)/)
   assert.ok(queries[0].values.includes(userId))

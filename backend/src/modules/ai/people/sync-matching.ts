@@ -1,6 +1,11 @@
 import type { Hit, Point } from '../vector/types.js'
 import { searchEvidence } from '../vector-search.js'
-import { loadSources, type CurrentSource } from '../vector-source.js'
+import {
+  loadSources,
+  MAX_IGNORED_POINT_IDS,
+  readIgnoredPointIds,
+  type CurrentSource,
+} from '../vector-source.js'
 import type { PeopleConfig } from './config.js'
 import { cosine, diverseEvidence, reciprocalEndpoints } from './retrieval-evidence.js'
 import {
@@ -45,9 +50,12 @@ type Dependencies = {
   readFileFaces: typeof readFileFaces
   readResultFaces: typeof readResultFaces
   loadSources: typeof loadSources
+  readIgnoredPointIds: typeof readIgnoredPointIds
 }
 
-const dependencies = { isIndexCurrent, readAnchors, readDecisionSet, readFileFaces, readResultFaces, loadSources }
+const dependencies = {
+  isIndexCurrent, readAnchors, readDecisionSet, readFileFaces, readResultFaces, loadSources, readIgnoredPointIds,
+}
 
 function samePoint(hit: Hit, point: Point) {
   return hit.id === point.id && hit.payload.ownerId === point.payload.ownerId &&
@@ -75,21 +83,66 @@ export function canonicalFaces(source: CurrentSource, { scope, rows }: {
   return entries
 }
 
+type IgnoredValidation = { points: Map<string, Point>; faces: Map<string, Face> }
+type Validation = { pointIds?: ReadonlySet<string>; faceIds?: ReadonlySet<string> }
+
+function emptyIgnoredValidation(): IgnoredValidation {
+  return { points: new Map(), faces: new Map() }
+}
+
+function mergeIgnoredValidation(target: IgnoredValidation, source: IgnoredValidation) {
+  for (const [id, point] of source.points) target.points.set(id, point)
+  for (const [id, face] of source.faces) target.faces.set(id, face)
+}
+
+function hasValidation({ pointIds, faceIds }: Validation) {
+  return (pointIds?.size ?? 0) > 0 || (faceIds?.size ?? 0) > 0
+}
+
+function cacheCanonicalEntry({ canonical, ignored, entry, validation }: {
+  canonical: Map<string, Canonical>; ignored: IgnoredValidation; entry: Canonical; validation: Validation
+}) {
+  if (entry.face.ignored) {
+    if (validation.pointIds?.has(entry.point.id) === true) ignored.points.set(entry.point.id, entry.point)
+    if (validation.faceIds?.has(entry.face.id) === true) ignored.faces.set(entry.face.id, entry.face)
+    return
+  }
+  if (!canonical.has(entry.point.id) && canonical.size >= MAX_CACHED_OBSERVATIONS) throw new EvidenceLimit()
+  canonical.set(entry.point.id, entry)
+}
+
+function cacheCanonicalEntries({ canonical, ignored, entries, validation }: {
+  canonical: Map<string, Canonical>; ignored: IgnoredValidation; entries: Canonical[]; validation: Validation
+}) {
+  for (const entry of entries) cacheCanonicalEntry({ canonical, ignored, entry, validation })
+}
+
 function canonicalReader(scope: RetrievalScope, deps: Dependencies) {
   const loaded = new Set<string>()
   const canonical = new Map<string, Canonical>()
   let decisionSet: ReturnType<typeof readDecisionSet> | undefined
 
-  async function loadBatch(resultIds: string[]) {
+  async function loadBatch(resultIds: string[], validation: Validation): Promise<IgnoredValidation> {
     const rows = await deps.readResultFaces(scope, resultIds)
     const byId = new Map(rows.map((face) => [face.id, face]))
+    const ignored = emptyIgnoredValidation()
     for (const source of await deps.loadSources(scope.userId, resultIds)) {
       if (!belongsToScope(source, scope) || !resultIds.includes(source.id)) continue
-      for (const entry of canonicalFaces(source, { scope, rows: byId })) {
-        if (canonical.size >= MAX_CACHED_OBSERVATIONS) throw new EvidenceLimit()
-        canonical.set(entry.point.id, entry)
-      }
+      cacheCanonicalEntries({
+        canonical, ignored, entries: canonicalFaces(source, { scope, rows: byId }), validation,
+      })
     }
+    return ignored
+  }
+
+  async function loadBatches(resultIds: string[], validation: Validation) {
+    const ignored = emptyIgnoredValidation()
+    for (let offset = 0; offset < resultIds.length; offset += RESULT_BATCH_SIZE) {
+      const batch = resultIds.slice(offset, offset + RESULT_BATCH_SIZE)
+      mergeIgnoredValidation(ignored, await loadBatch(batch, validation))
+      for (const id of batch) loaded.add(id)
+    }
+    return ignored
   }
 
   return {
@@ -97,19 +150,28 @@ function canonicalReader(scope: RetrievalScope, deps: Dependencies) {
     references: () => decisionSet ??= deps.readDecisionSet(scope, {
       identities: MAX_IDENTITIES, observations: MAX_UNGROUPED_EVIDENCE,
     }),
-    async load(ids: Iterable<string>) {
-      const missing = [...new Set(ids)].filter((id) => !loaded.has(id))
-      for (let offset = 0; offset < missing.length; offset += RESULT_BATCH_SIZE) {
-        const batch = missing.slice(offset, offset + RESULT_BATCH_SIZE)
-        await loadBatch(batch)
-        for (const id of batch) loaded.add(id)
+    async load(ids: Iterable<string>, validation: Validation = {}): Promise<IgnoredValidation> {
+      const unique = [...new Set(ids)]
+      const cached = unique.filter((id) => loaded.has(id))
+      const missing = unique.filter((id) => !loaded.has(id))
+      const result = await loadBatches(missing, validation)
+      if (hasValidation(validation) && cached.length > 0) {
+        mergeIgnoredValidation(result, await loadBatches(cached, validation))
       }
+      return result
     },
   }
 }
 
 type Reader = ReturnType<typeof canonicalReader>
-type Expansion = { deps: Dependencies; scope: RetrievalScope; reader: Reader; config: PeopleConfig; origin: Canonical }
+type Expansion = {
+  deps: Dependencies
+  scope: RetrievalScope
+  reader: Reader
+  config: PeopleConfig
+  origin: Canonical
+  excludedPointIds: string[]
+}
 
 async function decisionNeighbors(reader: Reader, origin: Canonical) {
   const references = await reader.references()
@@ -118,7 +180,7 @@ async function decisionNeighbors(reader: Reader, origin: Canonical) {
   const byFace = new Map([...reader.canonical.values()].map(ref => [ref.face.id, ref]))
   const entries = []
   for (const face of references) {
-    if (face.id === origin.face.id || !hasVectorEvidence(face)) continue
+    if (face.ignored || face.id === origin.face.id || !hasVectorEvidence(face)) continue
     const ref = byFace.get(face.id)
     if (!ref) return { entries: [], complete: false }
     const score = cosine(origin.point.vector, ref.point.vector)
@@ -128,33 +190,58 @@ async function decisionNeighbors(reader: Reader, origin: Canonical) {
   return { entries, complete: true }
 }
 
-async function neighbors(reader: Reader, { scope, config, origin }: {
-  scope: RetrievalScope; config: PeopleConfig; origin: Canonical
+function appendNeighbor({ entries, reader, origin, hit, ignoredPoints }: {
+  entries: Array<Canonical & { score: number }>
+  reader: Reader
+  origin: Canonical
+  hit: Hit
+  ignoredPoints: ReadonlyMap<string, Point>
 }) {
-  const page = await searchEvidence(config.store, {
-    space: scope.space, ownerId: scope.userId, vector: origin.point.vector, floor: evidenceFloor(),
-  })
-  if (page.saturated) return await decisionNeighbors(reader, origin)
-  await reader.load(page.hits.map((hit) => hit.payload.resultId))
-  const entries = []
-  // WHY: The endpoint itself must be in the current index, even for an otherwise empty search.
-  let complete = page.complete && page.hits.some((hit) => samePoint(hit, origin.point))
-  for (const hit of page.hits) {
-    const ref = reader.canonical.get(hit.id)
-    if (!ref || !samePoint(hit, ref.point)) {
-      complete = false
-      continue
-    }
-    if (!hasVectorEvidence(ref.face)) continue
-    const score = cosine(origin.point.vector, ref.point.vector)
-    if (score !== null && score >= evidenceFloor() && ref.face.id !== origin.face.id) entries.push({ ...ref, score })
+  const ref = reader.canonical.get(hit.id)
+  if (!ref) {
+    const ignored = ignoredPoints.get(hit.id)
+    return ignored !== undefined && samePoint(hit, ignored)
   }
+  if (!samePoint(hit, ref.point)) return false
+  if (!hasVectorEvidence(ref.face)) return true
+  const score = cosine(origin.point.vector, ref.point.vector)
+  if (score !== null && score >= evidenceFloor() && ref.face.id !== origin.face.id) entries.push({ ...ref, score })
+  return true
+}
+
+function collectNeighbors({ reader, origin, hits, ignoredPoints, complete }: {
+  reader: Reader
+  origin: Canonical
+  hits: Hit[]
+  ignoredPoints: ReadonlyMap<string, Point>
+  complete: boolean
+}) {
+  const entries: Array<Canonical & { score: number }> = []
+  for (const hit of hits) complete = appendNeighbor({ entries, reader, origin, hit, ignoredPoints }) && complete
   entries.sort((left, right) => right.score - left.score || left.face.id.localeCompare(right.face.id))
   return { entries, complete }
 }
 
+async function neighbors(reader: Reader, { deps, scope, config, origin, excludedPointIds }: {
+  deps: Dependencies; scope: RetrievalScope; config: PeopleConfig; origin: Canonical; excludedPointIds: string[]
+}) {
+  const page = await searchEvidence(config.store, {
+    space: scope.space, ownerId: scope.userId, vector: origin.point.vector, floor: evidenceFloor(),
+    excludedPointIds,
+    readIgnoredPointIds: deps.readIgnoredPointIds,
+  })
+  if (page.saturated) return await decisionNeighbors(reader, origin)
+  const ignored = await reader.load(page.hits.map((hit) => hit.payload.resultId), {
+    pointIds: new Set(page.hits.map((hit) => hit.id)),
+  })
+  // WHY: The endpoint itself must be in the current index, even for an otherwise empty search.
+  const complete = page.complete && page.hits.some((hit) => samePoint(hit, origin.point))
+  return collectNeighbors({ reader, origin, hits: page.hits, ignoredPoints: ignored.points, complete })
+}
+
 function include(result: Retrieval, refs: Iterable<Canonical>) {
   for (const { face, point } of refs) {
+    if (!hasVectorEvidence(face)) continue
     result.resultIds.push(face.resultId)
     result.candidates.add(face.id)
     result.vectors.set(face.id, point.vector)
@@ -201,6 +288,7 @@ async function includeConflicts(result: Retrieval, { deps, scope, endpoints }: {
   })
   if (rows.length > MAX_CONFLICT_ROWS) result.complete = false
   for (const row of rows.slice(0, MAX_CONFLICT_ROWS)) {
+    if (row.ignored) continue
     if (row.space !== scope.space.profileId) result.complete = false
     else result.resultIds.push(row.resultId)
   }
@@ -209,6 +297,21 @@ async function includeConflicts(result: Retrieval, { deps, scope, endpoints }: {
 type Batch = { scope: RetrievalScope; reader: Reader }
 
 export function createRetriever(deps: Dependencies, batch?: Batch) {
+  let ignoredPointIds: { key: string; value: Promise<string[]> } | undefined
+
+  function exclusionsFor(scope: RetrievalScope) {
+    const key = JSON.stringify([
+      scope.userId, scope.space.profileId, scope.space.collection, scope.scopeEpoch, scope.revision,
+    ])
+    if (!ignoredPointIds || ignoredPointIds.key !== key) {
+      ignoredPointIds = {
+        key,
+        value: deps.readIgnoredPointIds({ userId: scope.userId, space: scope.space }, MAX_IGNORED_POINT_IDS),
+      }
+    }
+    return ignoredPointIds.value
+  }
+
   function readerFor(scope: RetrievalScope) {
     if (!batch || batch.scope.userId !== scope.userId || batch.scope.space.profileId !== scope.space.profileId ||
       batch.scope.space.collection !== scope.space.collection || batch.scope.scopeEpoch !== scope.scopeEpoch ||
@@ -226,9 +329,16 @@ export function createRetriever(deps: Dependencies, batch?: Batch) {
     const scope: RetrievalScope = context
     const reader = readerFor(scope)
     try {
-      await reader.load([target.resultId])
+      const ignored = await reader.load([target.resultId], { faceIds: new Set([target.id]) })
       const origin = [...reader.canonical.values()].find(({ face }) => face.id === target.id)
-      if (origin && hasVectorEvidence(origin.face)) await expand(result, { deps, scope, reader, config, origin })
+      if (ignored.faces.has(target.id)) {
+        result.complete = true
+        result.resultIds = []
+      }
+      else if (origin && hasVectorEvidence(origin.face)) {
+        const excludedPointIds = await exclusionsFor(scope)
+        await expand(result, { deps, scope, reader, config, origin, excludedPointIds })
+      }
       else result.retry = true
     } catch (error) {
       result.retry = !(error instanceof EvidenceLimit)
@@ -266,7 +376,7 @@ async function expand(result: Retrieval, expansion: Expansion) {
 }
 
 // WHY: A proposal needs competing-identity searches from both albums, not just a bridge in the first search.
-async function expandMergeLinks(result: Retrieval, { scope, reader, config, origin, deps }: Expansion) {
+async function expandMergeLinks(result: Retrieval, { scope, reader, config, origin, deps, excludedPointIds }: Expansion) {
   const own = origin.face.personId
   if (!result.complete || own === null) return
   const refs = [...reader.canonical.values()].filter(({ face }) => result.candidates.has(face.id) && isAnchor(face))
@@ -282,14 +392,14 @@ async function expandMergeLinks(result: Retrieval, { scope, reader, config, orig
   if (left.length < 2 || right.length < 2) return
   const selected = new Set([...left, ...right])
   const endpoints = refs.filter(({ face }) => selected.has(face) && face.id !== origin.face.id)
-  const reciprocal = await searchEndpoints(result, { endpoints, reader, scope, config })
+  const reciprocal = await searchEndpoints(result, { deps, endpoints, reader, scope, config, excludedPointIds })
   if (!reciprocal.complete) return
   await includeReferences(result, { scope, reader, deps, faces: reciprocal.faces })
   result.mergePeers.add(other)
 }
 
-async function expandNeighbors(result: Retrieval, { deps, scope, reader, config, origin }: Expansion) {
-  const first = await neighbors(reader, { scope, config, origin })
+async function expandNeighbors(result: Retrieval, { deps, scope, reader, config, origin, excludedPointIds }: Expansion) {
+  const first = await neighbors(reader, { deps, scope, config, origin, excludedPointIds })
   const selected = diverseEvidence(first.entries, origin.face)
   result.complete &&= first.complete
   const relevant = [origin.face, ...selected.map(({ face }) => face)]
@@ -300,7 +410,7 @@ async function expandNeighbors(result: Retrieval, { deps, scope, reader, config,
   const closeProvisional = isCoreCandidate(seed) ? provisional.filter((ref) => meetsCreationFloor(origin, ref)) : []
   const planned = [...closeProvisional, ...partners].slice(0, MAX_RECIPROCAL_ENDPOINTS)
   if (!result.complete) return
-  const reciprocal = await searchEndpoints(result, { endpoints: planned, reader, scope, config })
+  const reciprocal = await searchEndpoints(result, { deps, endpoints: planned, reader, scope, config, excludedPointIds })
   result.expanded = new Set(planned.map(({ face }) => face.id))
   result.complete = reciprocal.complete
   if (!reciprocal.complete) return
@@ -311,12 +421,12 @@ async function expandNeighbors(result: Retrieval, { deps, scope, reader, config,
     result.expanded.has(ref.face.id) || !meetsCreationFloor(origin, ref))
 }
 
-async function searchEndpoints(result: Retrieval, { endpoints, reader, scope, config }: {
-  endpoints: Canonical[]; reader: Reader; scope: RetrievalScope; config: PeopleConfig
+async function searchEndpoints(result: Retrieval, { deps, endpoints, reader, scope, config, excludedPointIds }: {
+  deps: Dependencies; endpoints: Canonical[]; reader: Reader; scope: RetrievalScope; config: PeopleConfig; excludedPointIds: string[]
 }) {
   const related: Face[] = []
   for (const endpoint of endpoints) {
-    const next = await neighbors(reader, { scope, config, origin: endpoint })
+    const next = await neighbors(reader, { deps, scope, config, origin: endpoint, excludedPointIds })
     const evidence = diverseEvidence(next.entries, endpoint.face)
     include(result, evidence)
     related.push(...evidence.map(({ face }) => face))

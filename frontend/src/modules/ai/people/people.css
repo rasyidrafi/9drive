@@ -43,6 +43,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  min-width: 0;
   gap: clamp(14px, 2vw, 30px);
 }
 
@@ -79,6 +80,13 @@
   margin-left: auto;
 }
 
+.folio-selection.people-face-selection {
+  gap: 8px 12px;
+  margin-block-end: 16px;
+}
+
+.folio-files.people-face-frame-grid { margin-block-start: 0; }
+
 @media (max-width: 760px) {
   .people-header-actions {
     flex-wrap: wrap;
@@ -93,7 +101,16 @@
   }
 
   .people-tab-bar { min-height: 38px; }
-  .people-tabs { width: 100%; flex-wrap: nowrap; gap: 14px; overflow-x: auto; padding-bottom: 1px; }
-  .people-tabs button { flex: 0 0 auto; height: 38px; }
+  .people-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+    gap: 14px;
+    overflow-x: auto;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+  }
+  .people-tabs::-webkit-scrollbar { display: none; }
+  .people-tabs button { flex: 0 0 auto; height: 38px; scroll-snap-align: start; }
   .people-tab-options { width: 100%; }
 }

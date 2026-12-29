@@ -1,39 +1,21 @@
-import { useId, useState } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
 import { personLabel, type Action, type Face, type Person, type Run } from './api'
-import { ActionDialog, NameField } from './person-dialogs'
-import { PersonChooser, type CurrentPerson } from './person-chooser'
+import { ActionDialog } from './person-dialogs'
+import { FaceAssignmentDialog, type FaceAssignmentDestination } from './face-assignment-dialog'
 import { plural, sameSelectedPerson } from './people-format'
 import type { FaceDialogProps, FaceMode } from './people-types'
 import Thumbnail from './thumbnail'
 
+export { buildDestinationAction } from './face-assignment-dialog'
+export type Destination = Exclude<FaceAssignmentDestination, 'ignore'>
+
 type SharedDialog = { description: string; run: Run; busy: boolean; onClose: () => void }
-export type Destination = 'unassigned' | 'existing' | 'new'
 
 function movingDecision(faces: readonly Face[], target: Person): boolean {
   return faces.some((face) => face.personId !== null && face.personId !== target.id)
 }
-function destinationChoice(mode: FaceMode, destination: Destination | null): Destination | null {
-  if (mode === 'move') return 'existing'
-  if (mode === 'create') return 'new'
-  return mode === 'split' ? destination : null
-}
-
-export function buildDestinationAction({ choice, ids, target, newPerson }: {
-  choice: Destination | null; ids: string[]; target: Person | null; newPerson: string
-}): Action | null {
-  if (choice === 'unassigned') return { type: 'split', ids }
-  if (choice === 'new') return { type: 'create', ids, ...(newPerson !== '' ? { name: newPerson } : {}) }
-  if (choice === 'existing' && target !== null) return { type: 'move', ids, personId: target.id }
-  return null
-}
-
-function destinationNameFor({ choice, target, newPerson }: {
-  choice: Destination | null; target: Person | null; newPerson: string
-}): string | null {
-  if (choice === 'new') return newPerson !== '' ? newPerson : 'a new unnamed person'
-  return target === null ? null : personLabel(target)
-}
-
 function excludedPeople({ faces, mode, candidate }: {
   faces: readonly Face[]; mode: FaceMode; candidate: Person | null
 }): string[] {
@@ -41,23 +23,6 @@ function excludedPeople({ faces, mode, candidate }: {
   const excluded = mode === 'move' && sourceId !== null && faces.every((face) => face.personId === sourceId) ? [sourceId] : []
   if (mode === 'move' && candidate !== null) excluded.push(candidate.id)
   return excluded
-}
-
-function destinationImpact({ choice, target, grouped, name }: {
-  choice: Destination | null; target: Person | null; grouped: boolean; name: string | null
-}): string | undefined {
-  const otherFaces = 'Other faces in the same photos won’t move.'
-  if (choice === 'unassigned') return `The selected faces will leave their current group and won’t be automatically matched back to it. ${otherFaces}`
-  if (name === null) return undefined
-  const hidden = choice === 'existing' && target !== null && target.hidden ? ' That person will stay hidden.' : ''
-  const regrouped = grouped ? ' Faces moved from another group will be rejected for their previous group.' : ''
-  return `The selected faces will be confirmed for ${name}.${hidden}${regrouped} ${otherFaces}`
-}
-
-function destinationSubmit(choice: Destination | null): string {
-  if (choice === 'new') return 'Create person'
-  if (choice === 'existing') return 'Move faces'
-  return choice === 'unassigned' ? 'Unassign faces' : 'Split faces'
 }
 
 function decisionImpact({ confirm, label, moving }: { confirm: boolean; label: string; moving: boolean }): string {
@@ -95,61 +60,101 @@ function CoverFaceAction({ selectedPerson, ids, description, run, busy, onClose 
   </ActionDialog>
 }
 
-export function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName, source, allowUnassign = true }: {
-  source?: CurrentPerson; allowUnassign?: boolean
-  mode: FaceMode; choice: Destination | null; target: Person | null; name: string; excluded: string[]
-  profileId: string
-  onDestination: (value: Destination) => void; onTarget: (person: Person | null) => void; onName: (value: string) => void
+type DispositionMode = Extract<FaceMode, 'ignore' | 'restore' | 'resume'>
+
+function dispositionTitle(mode: DispositionMode) {
+  if (mode === 'ignore') return 'Ignore faces?'
+  if (mode === 'restore') return 'Restore faces?'
+  return 'Resume matching?'
+}
+
+function dispositionSubmit(mode: DispositionMode) {
+  if (mode === 'ignore') return 'Ignore faces'
+  if (mode === 'restore') return 'Restore faces'
+  return 'Resume matching'
+}
+
+function dispositionImpact(mode: DispositionMode) {
+  if (mode === 'ignore') return 'These faces will be removed from their current people and excluded from automatic grouping and matching. You can restore them later from the Ignored tab. Other faces and original files won’t change.'
+  if (mode === 'restore') return 'These faces will return to Unassigned and may be grouped automatically when matching evidence is available. Previous assignments won’t be restored.'
+  return 'These faces will be considered for matching again when evidence is available.'
+}
+
+function selectionDescription(faces: readonly Face[]) {
+  const count = plural(faces.length, 'face')
+  const files = new Set(faces.map(face => face.fileId)).size
+  const frames = faces.reduce((total, face) => total + (face.frameCount ?? 1), 0)
+  const frameNote = frames > faces.length ? `, including ${plural(frames, 'sampled frame')}` : ''
+  return `${count} selected across ${plural(files, 'file')}${frameNote}.`
+}
+
+function FaceDispositionDialog({ faces, mode, run, busy, onClose }: {
+  faces: Face[]; mode: DispositionMode; run: Run; busy: boolean; onClose: () => void
 }) {
-  const destinationId = useId()
-  const radios = [['unassigned', 'Unassigned'], ['existing', 'Existing person'], ['new', 'New person']] as const
+  const action: Action = { type: mode, ids: faces.map(face => face.id) }
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const inFlight = useRef(false)
+  const close = () => { if (!inFlight.current) onClose() }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy || inFlight.current) return
+    inFlight.current = true
+    setSaving(true)
+    setFailed(false)
+    let ok = false
+    try { ok = await run(action) } catch { ok = false }
+    inFlight.current = false
+    setSaving(false)
+    if (ok) onClose()
+    else setFailed(true)
+  }
+
   return (
-    <>
-      {mode === 'split' && (
-        <fieldset className="flex flex-wrap gap-2">
-          <legend className="mb-1 text-sm font-semibold">Destination</legend>
-          {radios.filter(([value]) => allowUnassign || value !== 'unassigned').map(([value, label]) => (
-            <label key={value} className="flex min-h-10 items-center gap-2 rounded-[10px] border border-line px-2 text-sm has-checked:bg-selected">
-              <input type="radio" name={destinationId} checked={choice === value} onChange={() => onDestination(value)} className="accent-primary" />
-              {label}
-            </label>
-          ))}
+    <Dialog open busy={saving} title={dispositionTitle(mode)} description={selectionDescription(faces)} onClose={close}>
+      <form onSubmit={event => { void submit(event) }}>
+        <fieldset disabled={busy || saving} className="grid min-w-0 gap-3">
+          <p className="rounded-[10px] bg-inset p-3 text-sm break-words">{dispositionImpact(mode)}</p>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+            <Button type="submit" variant={mode === 'ignore' ? 'danger' : 'default'} loading={saving}>{dispositionSubmit(mode)}</Button>
+          </div>
         </fieldset>
-      )}
-      {choice === 'existing' && <PersonChooser source={source} exclude={excluded} selected={target} onSelect={onTarget} profileId={profileId} />}
-      {choice === 'new' && <NameField value={name} onChange={onName} optional />}
-    </>
+        {failed && <p role="alert" className="mt-2 text-sm text-danger">Couldn’t save this change. Check the current details before trying again.</p>}
+      </form>
+    </Dialog>
   )
 }
 
-function DestinationAction({ faces, candidate, ids, grouped, mode, description, run, busy, onClose, source }: {
+function FaceDispositionAction({ faces, mode, run, busy, onClose }: SharedDialog & { faces: Face[]; mode: DispositionMode }) {
+  const targets = mode === 'resume' ? faces.filter(face => face.skipped) : faces
+  if (targets.length === 0) return null
+  return <FaceDispositionDialog faces={targets} mode={mode} run={run} busy={busy} onClose={onClose} />
+}
+
+function DestinationAction({ faces, candidate, grouped, mode, description, run, busy, onClose, source, onIgnore }: {
   source?: Person
-  faces: Face[]; candidate: Person | null; ids: string[]; grouped: boolean
+  faces: Face[]; candidate: Person | null; grouped: boolean
   mode: FaceMode; description: string; run: Run; busy: boolean; onClose: () => void
+  onIgnore: () => void
 }) {
-  const [target, setTarget] = useState<Person | null>(null)
-  const [name, setName] = useState('')
-  const [destination, setDestination] = useState<Destination | null>(source ? 'existing' : null)
-  const profileId = faces[0].profileId
-  const choice = destinationChoice(mode, destination)
-  const newPerson = name.trim()
-  const action = buildDestinationAction({ choice, ids, target, newPerson })
-  const nameText = destinationNameFor({ choice, target, newPerson })
+  const first = faces.at(0)
+  if (first === undefined) return null
+  const profileId = first.profileId
   const excluded = excludedPeople({ faces, mode, candidate })
-  const impact = destinationImpact({ choice, target, grouped, name: nameText })
   const splitTitle = grouped ? 'Split faces' : 'Move / create faces'
-  const submit = choice === null ? splitTitle : destinationSubmit(choice)
   const title = mode === 'create' ? 'Create person' : mode === 'move' ? 'Move faces' : splitTitle
-  const chooseDestination = (value: Destination) => { setDestination(value); setTarget(null) }
-  return (
-    <ActionDialog title={title} description={description} run={run} busy={busy} onClose={onClose} submit={submit} action={action} impact={impact}>
-      <DestinationChooser mode={mode} choice={choice} target={target} name={name} excluded={excluded} profileId={profileId} source={source} allowUnassign={grouped}
-        onDestination={chooseDestination} onTarget={setTarget} onName={setName} />
-    </ActionDialog>
-  )
+  const initialChoice = mode === 'move' ? 'existing' : mode === 'create' ? 'new' : source ? 'existing' : null
+  return <FaceAssignmentDialog ids={faces.map(face => face.id)} assigned={faces.map(face => face.personId !== null)} profileId={profileId}
+    description={description} onClose={onClose} onIgnore={onIgnore} onSubmit={action => run(action)} busy={busy}
+    source={source} excluded={excluded} initialChoice={initialChoice} grouped={grouped} title={title}
+    emptySubmitLabel={splitTitle} />
 }
 
-function FaceAction({ faces, person, candidate, mode, run, busy, onClose, description }: FaceDialogProps & { description: string }) {
+type FaceCoreMode = Exclude<FaceMode, 'ignore' | 'restore' | 'resume'>
+
+function FaceCoreAction({ faces, person, candidate, mode, run, busy, onClose, description, onIgnore }: Omit<FaceDialogProps, 'mode'> & { mode: FaceCoreMode; description: string; onIgnore: () => void }) {
   const ids = faces.map((face) => face.id)
   const selectedPerson = sameSelectedPerson(faces, person)
   const grouped = faces.some((face) => face.personId !== null)
@@ -165,13 +170,24 @@ function FaceAction({ faces, person, candidate, mode, run, busy, onClose, descri
     case 'move':
     case 'split':
     case 'create':
-      return <DestinationAction faces={faces} candidate={candidate} ids={ids} grouped={grouped} mode={mode} source={mode === 'split' ? selectedPerson ?? undefined : undefined} {...shared} />
+      return <DestinationAction faces={faces} candidate={candidate} grouped={grouped} mode={mode} source={mode === 'split' ? selectedPerson ?? undefined : undefined} onIgnore={onIgnore} {...shared} />
   }
+}
+
+function isDispositionMode(mode: FaceMode): mode is DispositionMode {
+  return mode === 'ignore' || mode === 'restore' || mode === 'resume'
+}
+
+function FaceActionFlow({ mode, ...props }: FaceDialogProps & { description: string }) {
+  const [currentMode, setCurrentMode] = useState(mode)
+  if (isDispositionMode(currentMode)) return <FaceDispositionAction {...props} mode={currentMode} />
+  return <FaceCoreAction {...props} mode={currentMode} onIgnore={() => setCurrentMode('ignore')} />
 }
 
 export function FaceActionWithDescription(props: FaceDialogProps) {
   const count = plural(props.faces.length, 'face')
   const photoCount = new Set(props.faces.map((face) => face.fileId)).size
   const description = `${count} selected across ${plural(photoCount, 'photo')}.`
-  return <FaceAction {...props} description={description} />
+  const key = JSON.stringify([props.mode, props.faces.map(face => face.id)])
+  return <FaceActionFlow key={key} {...props} description={description} />
 }

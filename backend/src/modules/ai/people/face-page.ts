@@ -5,12 +5,14 @@ import { missing, type Tx } from '../people-repository.js'
 import { albumCard, choiceCards } from './card-page.js'
 import type { PeopleCard } from './identity-contract.js'
 import {
-  type Album, albumTarget, clusterIdentity, fromObservations,
+  activeObservation, type Album, albumTarget, clusterIdentity, fromObservations,
   observationCluster, observationClusterOn, observationOrder, observationScope, type Page, type ReadScope,
 } from './read-scope.js'
 import type { FaceList, ReadFace } from './views.js'
 
-type FaceRow = Omit<ReadFace, 'core'> & { fileIndex?: number; timestampMs?: number }
+type FaceRow = Omit<ReadFace, 'core' | 'frameCount' | 'ignored'> & {
+  ignored: boolean | number; frameCount: bigint | number; fileIndex?: number; timestampMs?: number
+}
 type AlbumRow = Omit<FaceRow, 'fileIndex' | 'timestampMs'> & {
   fileIndex?: bigint; frameIndex?: string | null; frameDigests?: unknown
   fileName: string; fileMimeType: string; fileCreatedAt: Date; fileCapturedAt: Date | null; fileGalleryAt: Date
@@ -20,7 +22,7 @@ type AlbumRow = Omit<FaceRow, 'fileIndex' | 'timestampMs'> & {
   fileThumbnailOverrideVersion: string | null; fileThumbnailOverrideSource: string | null; fileCompressedVersion: string | null
   fileStarred: boolean | number; fileMediaWidth: number | null; fileMediaHeight: number | null
 }
-type Queue = 'review' | 'unassigned'
+type Queue = 'review' | 'unassigned' | 'ignored'
 type Choice = 'suggestion' | 'alternative'
 
 function albumFile(row: AlbumRow) {
@@ -42,13 +44,14 @@ function choiceColumn(choice: Choice) {
 
 function allowedChoice(choice: Choice) {
   const column = choiceColumn(choice)
-  return Prisma.sql`${column} IS NOT NULL AND ${column}<>'' AND NOT a.confirmed AND NOT a.skipped
+  return Prisma.sql`${column} IS NOT NULL AND ${column}<>'' AND NOT a.confirmed AND NOT a.skipped AND NOT a.ignored
     AND NOT EXISTS (SELECT 1 FROM ai_people_rejections v WHERE v.face_id=a.id
       AND v.user_id=a.user_id AND v.profile_id=a.profile_id AND v.cluster_id=${column})`
 }
 
 const faceFields = Prisma.sql`a.id, a.file_id AS fileId, a.profile_id AS profileId,
-  a.slot, a.cluster_id AS personId, a.confirmed, a.skipped`
+  a.slot, CASE WHEN a.ignored THEN NULL ELSE a.cluster_id END AS personId, a.confirmed, a.skipped, a.ignored,
+  GREATEST(COALESCE(JSON_LENGTH(a.frames),0),1) AS frameCount`
 
 function faceColumns() {
   return Prisma.sql`${faceFields}, f.gallery_at AS date,
@@ -60,8 +63,8 @@ function reviewQuery(scope: ReadScope) {
   // WHY: DISTINCT prevents MySQL from merging the eligibility and candidate joins into the Review query block.
   const prefix = Prisma.sql`WITH live_observations AS (
     SELECT DISTINCT a.user_id, a.profile_id, a.id, a.file_id, f.gallery_at,
-      a.slot, a.cluster_id, a.confirmed, a.skipped, a.suggestion, a.alternative
-    ${fromObservations} WHERE ${observationScope(scope)}
+      a.slot, a.cluster_id, a.confirmed, a.skipped, a.ignored, a.frames, a.suggestion, a.alternative
+    ${fromObservations} WHERE ${observationScope(scope)} AND ${activeObservation}
   ), visible_candidates AS (
     SELECT DISTINCT a.user_id, a.profile_id, a.cluster_id
     FROM live_observations a ${observationCluster} ${clusterIdentity}
@@ -77,7 +80,7 @@ function reviewQuery(scope: ReadScope) {
       AND sr.face_id=a.id AND sr.cluster_id=a.suggestion
     LEFT JOIN ai_people_rejections ar ON ar.user_id=a.user_id AND ar.profile_id=a.profile_id
       AND ar.face_id=a.id AND ar.cluster_id=a.alternative
-    WHERE COALESCE(i.hidden,FALSE)=FALSE AND NOT a.confirmed AND NOT a.skipped
+    WHERE COALESCE(i.hidden,FALSE)=FALSE AND ${activeObservation} AND NOT a.confirmed AND NOT a.skipped
       AND a.suggestion<>'' AND a.alternative<>'' AND sr.face_id IS NULL AND ar.face_id IS NULL`
   return {
     prefix, source, columns: Prisma.sql`${faceFields}, a.gallery_at AS date, a.suggestion, a.alternative`,
@@ -87,10 +90,15 @@ function reviewQuery(scope: ReadScope) {
 
 function queueQuery(options: ReadScope & { view: Queue }) {
   if (options.view === 'review') return reviewQuery(options)
+  if (options.view === 'ignored') return {
+    prefix: Prisma.empty, columns: faceColumns(), order: observationOrder,
+    source: Prisma.sql`${fromObservations}
+      WHERE ${observationScope(options)} AND a.ignored`,
+  }
   return {
     prefix: Prisma.empty, columns: faceColumns(), order: observationOrder,
     source: Prisma.sql`${fromObservations}
-      WHERE ${observationScope(options)} AND NOT a.ignored AND (a.cluster_id IS NULL OR a.cluster_id='')`,
+      WHERE ${observationScope(options)} AND ${activeObservation} AND (a.cluster_id IS NULL OR a.cluster_id='')`,
   }
 }
 
@@ -106,7 +114,7 @@ async function queuePage(tx: Tx, options: ReadScope & Page & { view: Queue }) {
 
 function albumScope(options: ReadScope & { album: Album }) {
   return Prisma.sql`${fromObservations} ${observationCluster}
-    WHERE ${observationScope(options)} AND ${albumTarget(options.album)}`
+    WHERE ${observationScope(options)} AND ${activeObservation} AND ${albumTarget(options.album)}`
 }
 
 function frameTimestamp({ frameIndex, frameDigests }: { frameIndex: string | null | undefined; frameDigests: unknown }) {
@@ -148,13 +156,14 @@ async function albumPage(tx: Tx, options: ReadScope & Page & { album: Album; fra
       f.compressedVersion AS fileCompressedVersion, f.starred AS fileStarred,
       f.media_width AS fileMediaWidth, f.media_height AS fileMediaHeight ${extraColumns} ${fromObservations} ${observationCluster}
     ${pageJoin}
-    WHERE ${observationScope(options)} AND ${albumTarget(options.album)}
+    WHERE ${observationScope(options)} AND ${activeObservation} AND ${albumTarget(options.album)}
     ORDER BY ${observationOrder}`
   const files = new Map<string, ReturnType<typeof albumFile>>()
   for (const row of albumRows) if (!files.has(row.fileId)) files.set(row.fileId, albumFile(row))
   const rows = albumRows.map(row => {
     const { id, fileId, profileId, date, slot, personId, confirmed, skipped, suggestion, alternative, fileIndex } = row
-    const face = { id, fileId, profileId, date, slot, personId, confirmed, skipped, suggestion, alternative }
+    const face = { id, fileId, profileId, date, slot, personId, confirmed, skipped,
+      ignored: Boolean(row.ignored), frameCount: Number(row.frameCount), suggestion, alternative }
     if (fileIndex === undefined) return face
     const timestampMs = frameTimestamp({ frameIndex: row.frameIndex, frameDigests: row.frameDigests })
     return { ...face, fileIndex: Number(fileIndex), ...(timestampMs === undefined ? {} : { timestampMs }) }
@@ -176,7 +185,8 @@ async function hydrateChoices(tx: Tx, options: ReadScope & { rows: FaceRow[] }) 
   }
   const choices = await choiceCards(tx, { ...options, ids: [...ids] })
   return options.rows.map(({ suggestion, alternative, ...face }) => ({
-    ...face, confirmed: Boolean(face.confirmed), skipped: Boolean(face.skipped),
+    ...face, confirmed: Boolean(face.confirmed), skipped: Boolean(face.skipped), ignored: Boolean(face.ignored),
+    frameCount: Number(face.frameCount),
     suggestion: visibleChoice({ choices, id: suggestion, profileId: face.profileId }),
     alternative: visibleChoice({ choices, id: alternative, profileId: face.profileId }),
   }))
@@ -184,7 +194,7 @@ async function hydrateChoices(tx: Tx, options: ReadScope & { rows: FaceRow[] }) 
 
 export async function facePage(tx: Tx, options: ReadScope & FaceList) {
   const { view, personId: id } = options
-  if (view === 'review' || view === 'unassigned') {
+  if (view === 'review' || view === 'unassigned' || view === 'ignored') {
     const { rows, ...page } = await queuePage(tx, { ...options, view })
     return { ...page, items: await hydrateChoices(tx, { ...options, rows }) }
   }

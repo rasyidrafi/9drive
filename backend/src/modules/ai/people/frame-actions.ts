@@ -3,9 +3,14 @@ import type { AiPeopleFace } from '@prisma/client'
 import { conflict, digest, locked, missing, writer, type Tx } from '../people-repository.js'
 import { parseFaceFrame } from '../people-crop-identity.js'
 import { loadThumbnailSourceTx } from '../people-thumbnail-access.js'
+import { recordOperation } from './operations.js'
+import { readFace } from './storage-rows.js'
 import type { PeopleConfig } from './config.js'
+import { applyFaceDisposition, transitionFaces } from './face-disposition.js'
 import { revision } from './identity-contract.js'
 import { editPeople } from './identity-edits.js'
+import { scheduleDisposition } from './work.js'
+import type { Book, Face } from './types.js'
 
 const maxPersonNameLength = 191
 
@@ -20,6 +25,43 @@ export const frameFaceAction = z.strictObject({
 
 type Operation = z.infer<typeof frameFaceAction>
 type FrameRow = AiPeopleFace
+type FrameDispositionAction = { type: 'ignore' | 'restore' | 'unassign' }
+type FrameBoundaryAction = { type: 'ignore' | 'restore' }
+
+async function snapshotFace(tx: Tx, row: FrameRow): Promise<Face> {
+  const rejections = await tx.aiPeopleRejection.findMany({
+    where: { userId: row.userId, profileId: row.profileId, faceId: row.id },
+    select: { clusterId: true },
+  })
+  return readFace({ ...row, rejections })
+}
+
+async function recordDispositionBoundary(tx: Tx, { userId, revision, row, action, before }: {
+  userId: string
+  revision: number
+  row: FrameRow
+  action: FrameBoundaryAction
+  before: Face
+}) {
+  const after = { ...before, rejected: [...before.rejected] }
+  applyFaceDisposition(after, action.type)
+  const beforeBook: Book = { people: {}, faces: { [before.id]: before } }
+  const afterBook: Book = { people: {}, faces: { [after.id]: after } }
+  await recordOperation(tx, { userId, profileId: row.profileId, revision, kind: action.type, before: beforeBook, after: afterBook })
+}
+
+async function applyFrameDisposition(tx: Tx, { userId, revision, row, action }: {
+  userId: string
+  revision: number
+  row: FrameRow
+  action: FrameDispositionAction
+}) {
+  const before = action.type === 'ignore' || action.type === 'restore' ? await snapshotFace(tx, row) : null
+  await transitionFaces(tx, { userId, profileId: row.profileId, ids: [row.id], action: action.type })
+  if (before !== null && (action.type === 'ignore' || action.type === 'restore')) {
+    await recordDispositionBoundary(tx, { userId, revision, row, action: { type: action.type }, before })
+  }
+}
 
 function indices(value: AiPeopleFace['frames']): number[] {
   return Array.isArray(value) ? value.filter((index): index is number => typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) : []
@@ -44,6 +86,7 @@ async function materialize(tx: Tx, { row, split }: { row: FrameRow; split: Retur
   const child = await tx.aiPeopleFace.create({ data: {
     id, userId, profileId, resultId, fileId, slot, evidenceKey, sampleIndex: split.sampleIndex,
     frames: split.child, clusterId: row.clusterId, confirmed: row.confirmed, skipped: row.skipped,
+    ignored: row.ignored,
     // WHY: The embedding belongs to the original representative, not the other frames.
     core: false, quality: 0, suggestion: row.suggestion, alternative: row.alternative,
   } })
@@ -53,24 +96,13 @@ async function materialize(tx: Tx, { row, split }: { row: FrameRow; split: Retur
   return { selected: split.selectedChild ? child : row, childId: child.id }
 }
 
-async function unassignFrame(tx: Tx, { row, ignored }: { row: FrameRow; ignored: boolean }) {
-  const { userId, profileId, id, clusterId } = row
-  if (clusterId !== null) {
-    await tx.aiPeopleRejection.createMany({ data: [{ userId, profileId, clusterId, faceId: id }], skipDuplicates: true })
-    await tx.peopleIdentity.updateMany({ where: { userId, coverId: id }, data: { coverId: null } })
-  }
-  await tx.aiPeopleFace.update({ where: { id, userId }, data: {
-    clusterId: null, confirmed: false, core: false, suggestion: null, alternative: null, ignored, skipped: ignored,
-  } })
-  await tx.aiPeopleWork.deleteMany({ where: { userId, profileId, faceId: id } })
-}
-
 async function editableFrame(tx: Tx, { userId, id, frameIndex, action }: Pick<Operation, 'frameIndex' | 'action'> & { userId: string; id: string }) {
   const row = await tx.aiPeopleFace.findFirst({ where: { userId, id }, include: {
     cluster: { select: { identity: { select: { hidden: true } } } },
     source: { select: { result: { select: { result: true, frameDigests: true } } } },
   } })
-  if (!row || row.cluster?.identity?.hidden || row.ignored !== (action.type === 'restore')) throw missing()
+  const canDetachHidden = action.type === 'ignore' || action.type === 'unassign'
+  if (!row || (row.cluster?.identity?.hidden && !canDetachHidden) || row.ignored !== (action.type === 'restore')) throw missing()
   const { fileId } = row
   const files = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM files WHERE id=${fileId} AND user_id=${userId} FOR UPDATE`
   if (!files.length) throw missing()
@@ -94,7 +126,12 @@ export async function editFrameFace(tx: Tx, { userId, id, frameIndex, revision, 
       if (!target || target.identity?.hidden) throw conflict()
     }
     await editPeople(tx, { userId, config, revision: revision + 1, action: { ...action, ids: [row.id] } })
-  } else await unassignFrame(tx, { row, ignored: action.type === 'ignore' })
+  } else {
+    await applyFrameDisposition(tx, { userId, revision: revision + 1, row, action })
+    if (action.type !== 'ignore') {
+      await scheduleDisposition(tx, { userId, profileId: row.profileId, revision: revision + 1, ids: [row.id] })
+    }
+  }
   await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 } } })
   return cropToPrepare({ action, selectedId: row.id, childId })
 }

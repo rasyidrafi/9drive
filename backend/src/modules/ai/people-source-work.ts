@@ -43,13 +43,24 @@ export async function reconcileAvailability(snapshot: WorkSnapshot) {
   return true
 }
 
+export function publishedIgnoredOnlyResultSql() {
+  return Prisma.sql`(s.result_id IS NOT NULL AND s.version=r.completed_at
+    AND EXISTS (SELECT 1 FROM ai_people_faces ignored_face
+      WHERE ignored_face.user_id=r.user_id AND ignored_face.profile_id=r.profile_id AND ignored_face.result_id=r.id
+        AND ignored_face.sample_index=-1 AND ignored_face.ignored=TRUE)
+    AND NOT EXISTS (SELECT 1 FROM ai_people_faces active_face
+      WHERE active_face.user_id=r.user_id AND active_face.profile_id=r.profile_id AND active_face.result_id=r.id
+        AND active_face.sample_index=-1 AND active_face.ignored=FALSE))`
+}
+
 function currentResults({ userId, profileId }: ScopeKey) {
   return Prisma.sql`FROM ai_results r JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
     JOIN ai_owner_profiles p ON p.user_id=r.user_id AND p.profile_id=r.profile_id
       AND p.disposition='available' AND p.retain_index=TRUE
     LEFT JOIN ai_people_sources s ON s.user_id=r.user_id AND s.profile_id=r.profile_id AND s.result_id=r.id AND s.file_id=r.file_id
     LEFT JOIN ai_vector_entries e ON e.user_id=r.user_id AND e.profile_id=r.profile_id AND e.result_id=r.id
-    WHERE r.user_id=${userId} AND r.profile_id=${profileId} AND r.task='face.analysis' AND ${eligibleResultSql()}`
+    WHERE r.user_id=${userId} AND r.profile_id=${profileId} AND r.task='face.analysis' AND ${eligibleResultSql()}
+      AND NOT ${publishedIgnoredOnlyResultSql()}`
 }
 
 const missing = Prisma.sql`(s.result_id IS NULL OR s.version<>r.completed_at)`

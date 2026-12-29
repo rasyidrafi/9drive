@@ -149,11 +149,14 @@ test('in-flight joining predicate accepts only exact People face thumbnail paths
   assert.equal(isFaceThumbnailPath(facePath('face/1')), true)
   for (const id of ['face-1', 'face/1', 'id with spaces', 'caf\u00e9?#']) {
     assert.equal(isFaceThumbnailPath(faceThumbnailPath({ id })), true, id)
+    assert.equal(isFaceThumbnailPath(faceThumbnailPath({ id, ignored: true })), true, `${id} ignored`)
   }
   for (const bad of [
     '/system/ai/people/faces//thumbnail',
     '/system/ai/people/faces/a/b/thumbnail',
     `${facePath('a')}?v=1`,
+    `${facePath('a')}?ignored=0`,
+    `${facePath('a')}?ignored=1&extra=1`,
     `${facePath('a')}#x`,
     '/system/ai/people/faces/a/thumbnail/extra',
     '/system/ai/people/faces?offset=0',
@@ -162,6 +165,27 @@ test('in-flight joining predicate accepts only exact People face thumbnail paths
   ]) {
     assert.equal(isFaceThumbnailPath(bad), false, bad)
   }
+})
+
+test('normal and ignored face thumbnail variants keep separate in-flight cache entries', async () => {
+  const cache = await peopleCache(() => 'session-one')
+  const normalPath = facePath('face-variant')
+  const ignoredPath = `${normalPath}?ignored=1`
+  const normal = cache.acquire(normalPath, 'visible')
+  const ignored = cache.acquire(ignoredPath, 'visible')
+  const ignoredJoin = cache.acquire(ignoredPath, 'visible')
+  assert.equal(jobs().length, 2)
+  assert.equal(jobs()[0].path, normalPath)
+  assert.equal(jobs()[1].path, ignoredPath)
+  await deferredJob(jobs()[0])
+  await deferredJob(jobs()[1], new Blob(['ignored-crop'], { type: 'image/webp' }))
+  assert.equal(typeof (await normal.ready), 'string')
+  assert.equal(typeof (await ignored.ready), 'string')
+  assert.equal(typeof (await ignoredJoin.ready), 'string')
+  normal.release()
+  ignored.release()
+  ignoredJoin.release()
+  cache.clear()
 })
 
 test('only canonical People covers ask the scheduler for a ready-only probe', async () => {
@@ -178,14 +202,17 @@ test('only canonical People covers ask the scheduler for a ready-only probe', as
   })
   const canonical = facePath('a'.repeat(64))
   const cover = cache.acquire(canonical, 'visible')
+  const ignored = cache.acquire(`${canonical}?ignored=1`, 'visible')
   const frame = cache.acquire(`${canonical}?frame=4`, 'visible')
   const malformed = cache.acquire(facePath('face-9'), 'visible')
   assert.deepEqual(requests.map(({ path, readyOnly }) => ({ path, readyOnly })), [
     { path: canonical, readyOnly: true },
+    { path: `${canonical}?ignored=1`, readyOnly: false },
     { path: `${canonical}?frame=4`, readyOnly: false },
     { path: facePath('face-9'), readyOnly: false },
   ])
   cover.release()
+  ignored.release()
   frame.release()
   malformed.release()
   cache.clear()
@@ -446,6 +473,16 @@ test('session watcher, library invalidation and People thumbnails wire joining w
   assert.equal(jobs().length, 3, 'already ready tile entry is not joined by another consumer')
   lease.release()
   await act(async () => { root.render(createElement('div')) })
+
+  const ignoredTile = createElement(Thumbnail, { id: 'face-9', alt: 'Ignored face thumbnail', ignored: true })
+  await act(async () => { root.render(ignoredTile) })
+  assert.equal(jobs().at(-1).path, `${facePath('face-9')}?ignored=1`)
+  await act(async () => {
+    jobs().at(-1).resolve(new Blob(['ignored-crop'], { type: 'image/webp' }))
+    await nextTurn()
+  })
+  assert.equal(host.querySelector('img')?.alt, 'Ignored face thumbnail')
+  await act(async () => { root.render(null) })
 
   const claims = Buffer.from(JSON.stringify({ sub: 'owner', exp: Date.now() / 1000 + 300 })).toString('base64url')
   auth.setAuthSession({ accessToken: `test.${claims}.test`, sessionId: 'active', user: { id: 'owner', role: 'admin' } })

@@ -55,13 +55,14 @@ function currentSessionId(): string | null {
 
 function faceIdentity(path: string): EntryIdentity | null {
   // WHY: Observation IDs include the result fingerprint, source revision and detection slot.
-  if (!isFaceThumbnailPath(path)) return null
-  const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
-  return /^[a-f0-9]{64}$/.test(id) ? { fileId: id, version: id } : null
+  const face = faceThumbnailVariant(path)
+  if (face === null || !/^[a-f0-9]{64}$/.test(face.id)) return null
+  return { fileId: face.id, version: face.ignored ? `${face.id}:ignored` : face.id }
 }
 
 function isCanonicalFaceThumbnailPath(path: string): boolean {
-  return faceIdentity(path) !== null
+  const face = faceThumbnailVariant(path)
+  return face !== null && !face.ignored && /^[a-f0-9]{64}$/.test(face.id)
 }
 
 function identity(path: string, endpoint: 'thumbnail' | 'medium'): EntryIdentity | null {
@@ -282,10 +283,28 @@ const FACE_PREFIX = import.meta.env.MODE === 'ai' ? '/system/ai/people/faces/' :
 const THUMBNAIL_SUFFIX = '/thumbnail'
 
 export function isFaceThumbnailPath(path: string): boolean {
-  if (!FACE_PREFIX || !path.startsWith(FACE_PREFIX) || path.includes('?') || path.includes('#')) return false
-  if (!path.endsWith(THUMBNAIL_SUFFIX)) return false
-  const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
-  return id !== '' && !id.includes('/')
+  return faceThumbnailVariant(path) !== null
+}
+
+function faceThumbnailVariant(path: string): { id: string; ignored: boolean } | null {
+  if (!FACE_PREFIX || path.includes('#')) return null
+  const queryStart = path.indexOf('?')
+  const pathname = queryStart === -1 ? path : path.slice(0, queryStart)
+  const id = faceThumbnailId(pathname)
+  if (id === null) return null
+  const query = queryStart === -1 ? null : path.slice(queryStart + 1)
+  if (!isSupportedFaceThumbnailQuery(query)) return null
+  return { id, ignored: query === 'ignored=1' }
+}
+
+function faceThumbnailId(pathname: string): string | null {
+  if (!pathname.startsWith(FACE_PREFIX) || !pathname.endsWith(THUMBNAIL_SUFFIX)) return null
+  const id = pathname.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
+  return id !== '' && !id.includes('/') ? id : null
+}
+
+function isSupportedFaceThumbnailQuery(query: string | null): boolean {
+  return query === null || query === 'ignored=1'
 }
 
 const FACE_CACHE_MIB = 16

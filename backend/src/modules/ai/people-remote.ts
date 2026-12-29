@@ -146,7 +146,7 @@ function projectBook(book: Book, input: GroupingEvidence): GroupingRequest['book
   }
   const people = Object.entries(book.people).filter(([id]) => candidates.has(id))
   const faces = Object.entries(book.faces).filter(([, face]) =>
-    (face.personId !== null && candidates.has(face.personId)) ||
+    (face.ignored !== true && face.personId !== null && candidates.has(face.personId)) ||
     (hasVectorEvidence(face) && input.active.has(face.id) && face.rejected.some(id => candidates.has(id))))
   return {
     people: Object.fromEntries(people.map(([id, person]) => [id, projectPerson(person, candidates)])),

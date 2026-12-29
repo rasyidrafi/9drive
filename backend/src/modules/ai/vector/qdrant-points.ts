@@ -1,4 +1,13 @@
-import type { Hit, IndexAddress, Payload, Point, ReplaceOptions, SearchOptions, Space } from './types.js'
+import {
+  MAX_EXCLUDED_POINT_IDS,
+  type Hit,
+  type IndexAddress,
+  type Payload,
+  type Point,
+  type ReplaceOptions,
+  type SearchOptions,
+  type Space,
+} from './types.js'
 
 const MAX_DIMENSION = 16_384
 const MAX_POINTS = 16
@@ -203,6 +212,18 @@ function readSearchThreshold(scoreThreshold: SearchOptions['scoreThreshold']) {
   return scoreThreshold
 }
 
+function readExcludedPointIds(value: unknown): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > MAX_EXCLUDED_POINT_IDS) fail('Invalid excluded point IDs')
+  const ids = new Set<string>()
+  for (const candidate of value as unknown[]) {
+    const id = readBoundedString(candidate)
+    if (id === null || ids.has(id)) fail('Invalid excluded point IDs')
+    ids.add(id)
+  }
+  return [...ids]
+}
+
 function validateSearch(input: SearchOptions) {
   const space = validateSpace(input.space)
   const ownerId = readBoundedString(input.ownerId) ?? fail('Invalid owner ID')
@@ -213,16 +234,27 @@ function validateSearch(input: SearchOptions) {
     fail('Invalid search limit')
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_SEARCH_OFFSET)
     fail('Invalid search offset')
-  return { space, ownerId, vector, limit, offset, scoreThreshold: readSearchThreshold(input.scoreThreshold) }
+  return {
+    space,
+    ownerId,
+    vector,
+    limit,
+    offset,
+    scoreThreshold: readSearchThreshold(input.scoreThreshold),
+    excludedPointIds: readExcludedPointIds(input.excludedPointIds),
+  }
 }
 
 export async function searchPoints(request: Request, input: SearchOptions) {
-  const { space, ownerId, vector, limit, offset, scoreThreshold } = validateSearch(input)
+  const { space, ownerId, vector, limit, offset, scoreThreshold, excludedPointIds } = validateSearch(input)
   const data = await request(`${collectionPath(space)}/points/search`, {
     method: 'POST',
     body: {
       vector,
-      filter: { must: [condition('ownerId', ownerId), condition('profileId', space.profileId)] },
+      filter: {
+        must: [condition('ownerId', ownerId), condition('profileId', space.profileId)],
+        ...(excludedPointIds.length ? { must_not: [{ has_id: excludedPointIds }] } : {}),
+      },
       limit,
       offset,
       ...(scoreThreshold === undefined ? {} : { score_threshold: scoreThreshold }),

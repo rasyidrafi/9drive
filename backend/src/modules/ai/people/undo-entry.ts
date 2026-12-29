@@ -47,7 +47,12 @@ const undoEntry = z.strictObject({
 const operation = z.strictObject({
   before: undoEntry,
   after: undoEntry,
-  merge: z.strictObject({ sourceId: undoPersonId, personId: undoPersonId, targetMembers: z.array(undoFaceId) }).optional(),
+  merge: z.strictObject({
+    sourceId: undoPersonId,
+    personId: undoPersonId,
+    targetMembers: z.array(undoFaceId),
+    dormantRejections: z.array(undoFaceId).optional(),
+  }).optional(),
   profileId: z.string().optional(),
   profileIds: z.array(z.string()).optional(),
   activeFaceIds: z.array(undoFaceId).optional(),

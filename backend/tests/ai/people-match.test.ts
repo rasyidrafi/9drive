@@ -4,7 +4,7 @@ import { getProfile, loadProfileCatalog, profileId } from '../../src/modules/ai/
 import { faceProfileId, faceVector } from './face-fixture.js'
 import type { MatchInput } from '../../src/modules/ai/people/match-evidence.js'
 import { match } from '../../src/modules/ai/people/match.js'
-import { proposeMerge } from '../../src/modules/ai/people/auto-merge.js'
+import { autoMerge, proposeMerge } from '../../src/modules/ai/people/auto-merge.js'
 import { peoplePolicy, withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import { representatives } from '../../src/modules/ai/people/representatives.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
@@ -157,6 +157,26 @@ test('manual decisions and exclusions win; inherited dictionary entries are not 
   assert.equal(match(manual, input('t', { t: 90, a: 0, b: 0 })), manual)
 })
 
+test('ignored faces do not provide negative evidence, block visible matches, or receive stale matching edits', () => {
+  const anchors = [
+    face('a', { personId: 'p', core: true }),
+    face('b', { personId: 'p', core: true }),
+  ]
+  const ignoredMember = face('ignored-member', { ignored: true, personId: 'p', fileId: 'video', frames: [0] })
+  const ignoredNegative = face('ignored-negative', { ignored: true, rejected: ['p'] })
+  const ignoredForeign = face('ignored-foreign', { ignored: true, space: 'other' })
+  const target = face('t', { fileId: 'video', frames: [0] })
+  const data = book([target, ...anchors, ignoredMember, ignoredNegative, ignoredForeign], [person('p')])
+  const out = match(data, input('t', { t: 0, a: 12, b: 15, 'ignored-negative': 0 }))
+  assert.equal(out.faces.t?.personId, 'p')
+
+  const ignoredTarget = face('ignored-target', {
+    ignored: true, confirmed: true, core: true, personId: 'p', suggestion: 'missing',
+  })
+  const stale = book([ignoredTarget, ...anchors], [person('p')])
+  assert.equal(match(stale, input('ignored-target', { 'ignored-target': 0, a: 0, b: 0 })), stale)
+})
+
 test('representatives prefer confirmed independent sources and reject mixed profiles', () => withPeoplePolicy(faceProfileId, () => {
   const confirmed = face('confirmed', { confirmed: true, personId: 'p', quality: 0.5, evidenceKey: 'burst' })
   const core = face('core', { core: true, personId: 'p', quality: 1, evidenceKey: 'burst' })
@@ -226,4 +246,32 @@ test('even very strong local merge evidence needs review when identity links dif
   assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, person('q')]), mergeInput)?.needsReview, true)
   assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, { ...person('q'), identityId: 'different' }]), mergeInput)?.needsReview, true)
   assert.equal(proposeMerge(book(faces, [{ ...person('p'), identityId: identity }, { ...person('q'), identityId: identity }]), mergeInput)?.needsReview, false)
+})
+
+test('ignored members do not alter automatic merge evidence or same-file conflict checks', () => {
+  const people = [person('p'), person('q')]
+  const faces = ['a', 'b', 'c', 'd'].map((id, index) => face(id, { personId: index < 2 ? 'p' : 'q', core: true }))
+  const mergeInput = { target: 'p', active: new Set(faces.map(row => row.id)), complete: true,
+    vectors: new Map(faces.map(row => [row.id, direction(0)])) }
+  const baseline = proposeMerge(book(faces, people), mergeInput)
+  const ignored = face('ignored', { ignored: true, personId: 'q', core: true, fileId: 'a' })
+  const ignoredForeign = face('ignored-foreign', { ignored: true, personId: 'other', space: 'other' })
+  const withIgnored = proposeMerge(book([...faces, ignored, ignoredForeign], people), {
+    ...mergeInput,
+    active: new Set([...mergeInput.active, ignored.id, ignoredForeign.id]),
+    vectors: new Map([...mergeInput.vectors, [ignored.id, direction(0)] as const,
+      [ignoredForeign.id, direction(0)] as const]),
+  })
+  assert.deepEqual(withIgnored, baseline)
+
+  const merged = autoMerge(book([...faces, ignored, ignoredForeign], people), {
+    ...mergeInput,
+    active: new Set([...mergeInput.active, ignored.id, ignoredForeign.id]),
+    vectors: new Map([...mergeInput.vectors, [ignored.id, direction(0)] as const,
+      [ignoredForeign.id, direction(0)] as const]),
+  })
+  assert.ok(merged)
+  assert.equal(merged.book.faces.ignored?.ignored, true)
+  assert.equal(merged.book.faces.ignored?.personId, null)
+  assert.equal(merged.book.faces.ignored?.core, false)
 })

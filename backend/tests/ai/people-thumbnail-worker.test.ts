@@ -63,6 +63,7 @@ test('failed crops back off across repeated sweeps and become eligible again', a
     assert.deepEqual(await prepareThumbnails(config, ''), {
       after: 'retry-face', full: false, failed: true,
     })
+    assert.equal(faceQueries.at(-1)?.where.ignored, false, 'background sweeps never include ignored faces')
     assert.deepEqual(await prepareThumbnails(config, ''), {
       after: 'retry-face', full: false, failed: false,
     })

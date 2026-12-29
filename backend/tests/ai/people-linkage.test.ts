@@ -6,7 +6,8 @@ import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import { execute } from '../../src/modules/ai/people-remote-engine.js'
 import { linkage, parseLinkage, type Join } from '../../src/modules/ai/people/linkage.js'
-import { applyLinkage, linkagePlan } from '../../src/modules/ai/people/linkage-book.js'
+import { applyLinkage, linkagePlan, linkageWork } from '../../src/modules/ai/people/linkage-book.js'
+import { representatives } from '../../src/modules/ai/people/representatives.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 import { faceProfileId, faceVector } from './face-fixture.js'
 
@@ -29,7 +30,7 @@ function sample(angles: number[], edit?: (book: Book) => void) {
   const plan = withPeoplePolicy(faceProfileId, () => linkagePlan(book, { profileId: faceProfileId, vectors }))
   const { request } = plan
   const apply = (joins: Join[] = linkage(request, signal)) => withPeoplePolicy(faceProfileId, () => applyLinkage(book, { plan, joins }))
-  return { request, apply }
+  return { request, apply, book }
 }
 
 test('threshold is cosine 0.42 and linkage averages every cross-pair, not just the closest member', () => {
@@ -50,6 +51,48 @@ test('co-visible conflicts propagate across merges; one video never seeds an ide
   assert.notEqual(after.faces.row0.personId, after.faces.row2.personId)
   const video = sample([0, 1], ({ faces }) => { faces.row1.fileId = faces.row0.fileId; faces.row1.frames = [1] })
   assert.equal(Object.keys(video.apply().people).length, 0)
+})
+
+test('ignored faces cannot seed linkage or create co-visibility constraints', () => {
+  const { request, apply } = sample([0, 4, 8], ({ people, faces }) => {
+    people.known = { id: 'known', name: null, hidden: false, coverId: null }
+    faces.row0.personId = 'known'
+    faces.row0.confirmed = true
+    faces.row1.personId = 'known'
+    faces.row1.ignored = true
+    faces.row1.fileId = faces.row2.fileId
+  })
+  assert.equal(request.nodes.length, 2)
+  assert.deepEqual(request.blocked, [])
+  const result = apply()
+  assert.equal(result.faces.row2.personId, 'known')
+  assert.equal(result.faces.row1.ignored, true)
+})
+
+test('a linkage plan captured before Ignore cannot apply after its face is ignored', () => {
+  const { book, apply } = sample([0, 5, 10])
+  book.faces.row1.ignored = true
+  assert.throws(() => apply(), /Ignored face in linkage plan/)
+})
+
+test('rejection-bearing targets fall through to matching and are not claimed by linkage', () => {
+  const { book } = sample([0, 5, 10], ({ people, faces }) => {
+    people.rejectedPerson = { id: 'rejectedPerson', name: null, hidden: false, coverId: null }
+    faces.row0.rejected = ['rejectedPerson']
+  })
+  const work = (ids: string[]) => withPeoplePolicy(faceProfileId, () => linkageWork(book, ids))
+  assert.equal(work(['row0']), undefined)
+  assert.equal(work(['row0', 'row1']), undefined)
+  assert.deepEqual(work(['row1']), ['row1', 'row2'])
+})
+
+test('ignored faces do not poison representative space checks or provide evidence', () => {
+  const positive: Face = { id: 'positive', fileId: 'file-positive', resultId: 'result-positive', slot: 0,
+    space: faceProfileId, personId: 'known', confirmed: true, rejected: [], suggestion: null, skipped: false }
+  const ignored: Face = { ...positive, id: 'ignored', space: 'different-profile', personId: null,
+    confirmed: false, ignored: true, rejected: ['known'] }
+  const result = withPeoplePolicy(faceProfileId, () => representatives([positive, ignored], 'known'))
+  assert.deepEqual(result, { positive: [positive], negative: [] })
 })
 
 test('preserve corrections and never bridge two existing albums', () => {

@@ -42,12 +42,13 @@ const face = { id: 'face', fileId: 'file', profileId: 'model-a', personId: null,
 
 test('review shows two named options with separate confirmation and rejection, plus correction and dismissal', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
-  const html = renderToStaticMarkup(createElement(FaceControls, { faces: [face], person: null, busy: false, run: async () => true }))
+  const html = renderToStaticMarkup(createElement(FaceControls, { context: 'review', faces: [face], person: null, busy: false, run: async () => true }))
   for (const label of ['Confirm suggested person: Ada', 'Reject suggested person: Ada', 'Confirm alternative person: Grace', 'Reject alternative person: Grace']) {
     assert.ok(html.includes(`aria-label="${label}"`), label)
   }
   assert.match(html, /Choose another person/)
   assert.match(html, /Dismiss suggestion/)
+  assert.match(html, /Ignore faces/)
 })
 
 function reviewDom() {
@@ -100,8 +101,8 @@ test('frame assignment and split pin the current cluster and disable moving back
     await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)) })
     const radios = window.document.querySelectorAll('dialog input[type="radio"]')
     assert.equal(radios[1].checked, true)
-    const [first, second] = [...radios].slice(3)
-    assert.equal(radios.length, 5)
+    const [first, second] = [...radios].slice(4)
+    assert.equal(radios.length, 6)
     assert.equal(first.closest('label').textContent.includes(label), true)
     assert.equal(first.checked, true)
     assert.equal(submit().disabled, true)
@@ -113,20 +114,82 @@ test('frame assignment and split pin the current cluster and disable moving back
   await act(async () => root.render(createElement(AssignFaceDialog, { target: { ...face, personId: main.id, name: main.name, frameIndex: 1 }, onClose() {}, onDone() {} })))
   await verify('Ada')
   list.mockResolvedValue({ items: [alternative], total: 3, revision: 1 })
-  await act(async () => root.render(createElement(FaceControls, { compact: true, person: source, faces: [{ ...face, personId: source.id }], busy: false, run: async () => true })))
+  await act(async () => root.render(createElement(FaceControls, { context: 'person', compact: true, person: source, faces: [{ ...face, personId: source.id }], busy: false, run: async () => true })))
   await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent === 'Split / move').click())
   await verify('Unnamed person')
 })
 
-test('unassigned uses the compact selection bar with only existing and new destinations', async () => {
+test('file-frame Unassigned submits unassign and Ignore opens the existing confirmation first', async () => {
+  const { AssignFaceDialog } = await vite.ssrLoadModule('/src/modules/ai/file-frame-actions.tsx')
+  const { window, root } = reviewDom()
+  const requests = []
+  globalThis.fetch = async (path, options) => {
+    requests.push({ path: String(path), body: JSON.parse(options.body) })
+    return Response.json({ revision: 2 })
+  }
+  let done = 0
+  const target = { ...face, personId: main.id, name: main.name, frameIndex: 3, revision: 1 }
+  await act(async () => root.render(createElement(AssignFaceDialog, { target, onClose() {}, onDone() { done++ } })))
+  const unassign = [...window.document.querySelectorAll('dialog input[type="radio"]')]
+    .find(input => input.closest('label').textContent.includes('Unassigned'))
+  assert.ok(unassign)
+  await act(async () => unassign.click())
+  await act(async () => window.document.querySelector('dialog button[type="submit"]').click())
+  assert.deepEqual(requests, [{
+    path: 'http://localhost:4000/system/ai/people/faces/face/frame-action',
+    body: { revision: 1, frameIndex: 3, action: { type: 'unassign' } },
+  }])
+  assert.equal(done, 1)
+
+  requests.length = 0
+  done = 0
+  await act(async () => root.render(createElement(AssignFaceDialog, { target, onClose() {}, onDone() { done++ } })))
+  const ignore = [...window.document.querySelectorAll('dialog input[type="radio"]')]
+    .find(input => input.closest('label').textContent.trim() === 'Ignore')
+  assert.ok(ignore)
+  await act(async () => ignore.click())
+  assert.equal(requests.length, 0)
+  await act(async () => window.document.querySelector('dialog button[type="submit"]').click())
+  assert.equal(window.document.querySelectorAll('dialog').length, 1)
+  assert.match(window.document.querySelector('dialog').textContent, /Only this face in the selected frame will be ignored/)
+  assert.equal(requests.length, 0)
+  await act(async () => [...window.document.querySelectorAll('dialog button')].find(button => button.textContent === 'Ignore face').click())
+  assert.deepEqual(requests, [{
+    path: 'http://localhost:4000/system/ai/people/faces/face/frame-action',
+    body: { revision: 1, frameIndex: 3, action: { type: 'ignore' } },
+  }])
+  assert.equal(done, 1)
+})
+
+test('Review Move and Create dialogs share the destination row and keep the suggested person excluded from Move', async () => {
+  const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  const list = spyOn(peopleApi, 'listPeople').mockResolvedValue({ items: [main, alternative], total: 2, revision: 1 })
+  await act(async () => root.render(createElement(FaceControls, { context: 'review', faces: [face], person: null, busy: false, run: async () => true })))
+  await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Choose another person').click())
+  await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)) })
+  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
+  assert.match(window.document.querySelector('dialog').textContent, /Grace/)
+  assert.doesNotMatch(window.document.querySelector('dialog').textContent, /Ada/)
+  await act(async () => [...window.document.querySelectorAll('dialog button')].find(button => button.textContent.trim() === 'Cancel').click())
+  await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Create person').click())
+  const destinationLabels = [...window.document.querySelectorAll('dialog form > fieldset > fieldset label')]
+  assert.deepEqual(destinationLabels.map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
+  assert.equal(window.document.querySelector('dialog input[type="radio"]').checked, false)
+  assert.equal([...window.document.querySelectorAll('dialog input[type="radio"]')][1].checked, true)
+  assert.ok(window.document.querySelector('dialog input[type="search"]') === null)
+})
+
+test('unassigned uses the compact selection bar with the eligible destination row', async () => {
   const { FaceSelectionBar } = await vite.ssrLoadModule('/src/modules/ai/people/people-face-parts.tsx')
   const { window, root } = reviewDom()
-  const data = { derived: { chosenFaces: [face] }, faces: { faces: [face] }, selection: { selectedIds: new Set([face.id]) } }
+  const data = { nav: { frameMode: false }, derived: { chosenFaces: [face] }, faces: { faces: [face] }, selection: { selectedIds: new Set([face.id]) } }
   await act(async () => root.render(createElement(FaceSelectionBar, { data, person: null, busy: false, controlsBusy: false, run: async () => true })))
   const buttons = [...window.document.querySelectorAll('.folio-selection button')]
-  assert.deepEqual(buttons.map(button => button.textContent), ['Move / create faces', 'Clear'])
+  assert.deepEqual(buttons.map(button => button.textContent.trim()), ['Move / create faces', 'Ignore faces', 'Clear'])
   await act(async () => buttons[0].click())
-  assert.deepEqual([...window.document.querySelectorAll('dialog label')].map(label => label.textContent), ['Existing person', 'New person'])
+  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
 })
 
 test('confirming or rejecting the alternative sends its ID, not the primary suggestion', async () => {
@@ -134,7 +197,7 @@ test('confirming or rejecting the alternative sends its ID, not the primary sugg
   const { window, root } = reviewDom()
   const actions = []
   const run = async (action) => { actions.push(action); return true }
-  await act(async () => root.render(createElement(FaceControls, { faces: [face], person: null, busy: false, run })))
+  await act(async () => root.render(createElement(FaceControls, { context: 'review', faces: [face], person: null, busy: false, run })))
   for (const label of ['Confirm', 'Reject']) {
     await act(async () => window.document.querySelector(`button[aria-label="${label} alternative person: Grace"]`).click())
     await act(async () => window.document.querySelector('dialog button[type="submit"]').click())
@@ -395,7 +458,7 @@ test('people and face pagination reads the latest revision and clamps after a re
 test('face controls refuse edits spanning model scopes', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
   const html = renderToStaticMarkup(createElement(FaceControls, {
-    faces: [face, { ...face, id: 'other-face', profileId: 'model-s' }], person: null, busy: false, run: async () => true,
+    context: 'review', faces: [face, { ...face, id: 'other-face', profileId: 'model-s' }], person: null, busy: false, run: async () => true,
   }))
   assert.match(html, /Select faces from one model/)
   assert.doesNotMatch(html, /<button/)
@@ -404,7 +467,7 @@ test('face controls refuse edits spanning model scopes', async () => {
 test('face controls enforce the 100-face action boundary', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
   const faces = Array.from({ length: 101 }, (_, index) => ({ ...face, id: `face-${index}`, personId: main.id }))
-  const props = { person: main, busy: false, run: async () => true }
+  const props = { context: 'person', person: main, busy: false, run: async () => true }
   const allowed = renderToStaticMarkup(createElement(FaceControls, { ...props, faces: faces.slice(0, 100) }))
   const blocked = renderToStaticMarkup(createElement(FaceControls, { ...props, faces }))
   assert.match(allowed, /<button/)
@@ -433,7 +496,7 @@ test('naming offers an explicit link only to a visible identity from another mod
   assert.match(window.document.querySelector('dialog').textContent, /same name without being linked/)
   await click('Link to an existing person')
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
-  const options = window.document.querySelectorAll('fieldset[disabled] input[type=radio], fieldset legend.sr-only + div input[type=radio]')
+  const options = window.document.querySelectorAll('dialog fieldset > div.max-h-48 input[type=radio]')
   assert.equal(options.length, 1)
   assert.equal(writes.length, 0)
   await act(async () => options[0].click())
@@ -694,10 +757,7 @@ test('person album deduplicates files across model groups and checks availabilit
   const photos = [...window.document.querySelectorAll('button[data-photo]')]
   assert.deepEqual(photos.map(button => button.getAttribute('aria-label')), files.map(file => `View ${file.name}`))
   assert.ok(photos.every(button => button.querySelector('.file-thumbnail')), 'each tile uses the full-file Gallery thumbnail')
-  for (let index = 0; index < photos.length; index++) {
-    const expectedDay = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date(files[index].createdAt))
-    assert.equal(photos[index].closest('section').querySelector('h2').textContent, expectedDay)
-  }
+  assert.ok(window.document.querySelector('.album-days > section') === null)
   const tile = photos[0]
   assert.ok(tile, 'the first full-file thumbnail opens the viewer')
   await act(async () => tile.click())

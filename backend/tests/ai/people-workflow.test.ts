@@ -8,6 +8,7 @@ import { digest, type Tx } from '../../src/modules/ai/people-repository.js'
 import { hasIncompleteIndex } from '../../src/modules/ai/people-source-work.js'
 import { decisionKey } from '../../src/modules/ai/people/work.js'
 import { operationEntry, undoOperation } from '../../src/modules/ai/people/history.js'
+import { assertNoHiddenReveal } from '../../src/modules/ai/people/identity.js'
 import { faceGrant, faceProfileId, faceVector } from './face-fixture.js'
 import type { Book, Face } from '../../src/modules/ai/people/types.js'
 import { views } from '../../src/modules/ai/people/views.js'
@@ -97,6 +98,34 @@ test('Andi and Budi: eight bulk corrections change held-out synthetic decisions,
   assert.ok(ids.every(id => undone.faces[id].personId === andi && !undone.faces[id].confirmed))
   delete after.faces[ids[0]]
   assert.ok(!undoOperation(after, { active, entry: inverseEdit }).faces[ids[0]])
+})
+
+test('restore returns an ignored observation to unassigned and an old undo cannot reactivate an ignore', () => {
+  const ignored = { ...photo(7), ignored: true }
+  const book: Book = { people: {}, faces: { [ignored.id]: ignored } }
+  const restored = applyAction(book, { action: { type: 'restore', ids: [ignored.id] }, active: new Set(),
+    ignored: new Set([ignored.id]) })
+  assert.equal(restored.faces[ignored.id].personId, null)
+  assert.equal(restored.faces[ignored.id].ignored, false)
+  assert.equal(restored.faces[ignored.id].rejected.length, 0)
+
+  const active = photo(8)
+  const initial: Book = { people: {}, faces: { [active.id]: active } }
+  const afterIgnore = applyAction(initial, { action: { type: 'ignore', ids: [active.id] }, active: new Set([active.id]) })
+  const operation = { ...operationEntry(initial, { after: afterIgnore }), activeFaceIds: [active.id] }
+  assert.throws(() => undoOperation(afterIgnore, { active: new Set(), entry: operation }), /Ignore and Restore changes cannot be undone/)
+})
+
+test('a rejected hidden-person face stays protected while explicit unassign is allowed', () => {
+  const personId = randomUUID()
+  const face = { ...photo(9), personId, confirmed: true }
+  const book: Book = { people: { [personId]: { id: personId, name: null, hidden: true, coverId: null } }, faces: { [face.id]: face } }
+  const active = new Set([face.id])
+  const rejected = applyAction(book, { action: { type: 'reject', ids: [face.id], personId }, active })
+  assert.throws(() => assertNoHiddenReveal({ before: book, after: rejected }), /Unhide the identity/)
+
+  const unassigned = applyAction(book, { action: { type: 'unassign', ids: [face.id] }, active })
+  assertNoHiddenReveal({ before: book, after: unassigned, allowDetach: true })
 })
 
 test('Trash excludes manual covers and suggestions immediately and never leaks hidden groups in review', () => {

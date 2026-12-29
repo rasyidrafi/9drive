@@ -3,7 +3,7 @@ import type { Tx } from '../people-repository.js'
 import type { PeopleCard } from './identity-contract.js'
 import {
   type Album, albumTarget, clusterIdentity, fromObservations, observationCluster,
-  observationScope, type Page, type ReadScope,
+  activeObservation, observationScope, type Page, type ReadScope,
 } from './read-scope.js'
 
 export type CardList = Page & { hidden: boolean; query: string; mode: 'unified' | 'byProfile' }
@@ -44,7 +44,7 @@ function cardMembers(scope: ReadScope & { selector: CardSelector }) {
       IF(${identity}, FALSE, c.provisional) AS provisional, i.cover_id AS manual_id,
       a.id AS face_id, a.file_id, a.profile_id, a.cluster_id, a.slot, a.confirmed, a.core, f.gallery_at
     ${fromObservations} ${observationCluster} ${clusterIdentity}
-    WHERE ${observationScope(scope)} AND ${cardFilter(selector)}`
+    WHERE ${observationScope(scope)} AND ${activeObservation} AND ${cardFilter(selector)}`
 }
 
 type CardRow = Omit<PeopleCard, 'photoCount' | 'profileIds' | 'clusterIds'> & {

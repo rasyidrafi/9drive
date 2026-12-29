@@ -1,5 +1,6 @@
 import { ActionError } from './action-error.js'
 import { clearReview, isSeparated, normalizeSuggestion } from './feedback.js'
+import { applyFaceDisposition, type FaceDispositionAction } from './face-disposition.js'
 import type { Book, Face, Person } from './types.js'
 
 function rejectedOf(face: Face): string[] {
@@ -19,6 +20,7 @@ export class ActionBook {
   constructor(
     book: Book,
     private readonly active: ReadonlySet<string>,
+    private readonly ignored: ReadonlySet<string> = new Set(),
   ) {
     this.people = new Map(Object.entries(book.people))
     this.faces = new Map(Object.entries(book.faces))
@@ -38,7 +40,7 @@ export class ActionBook {
   assertEligible(id: string): Face {
     const face = this.faces.get(id)
     if (face === undefined) throw new ActionError('Face not found.')
-    if (!this.active.has(id)) throw new ActionError('Face is not active.')
+    if (!this.active.has(id) || this.ignored.has(id) || face.ignored === true) throw new ActionError('Face is not active.')
     return face
   }
 
@@ -46,6 +48,30 @@ export class ActionBook {
     const unique = [...new Set(ids)]
     for (const id of unique) this.assertEligible(id)
     return unique
+  }
+
+  ignoredIds(ids: string[]): string[] {
+    const unique = [...new Set(ids)]
+    for (const id of unique) {
+      const face = this.getFace(id)
+      if (!this.ignored.has(id) || face.ignored !== true) throw new ActionError('Face is not ignored.')
+    }
+    return unique
+  }
+
+  disposition(ids: string[], action: FaceDispositionAction) {
+    const targets = action === 'restore' ? this.ignoredIds(ids) : this.eligibleIds(ids)
+    for (const id of targets) {
+      const face = this.mutableFace(id)
+      if (action === 'unassign' && face.personId === null) throw new ActionError('Face is not assigned.')
+      if (action === 'resume' && !face.skipped) throw new ActionError('Face is not dismissed.')
+      const previousPersonId = applyFaceDisposition(face, action)
+      if (previousPersonId !== null) this.repairDetachedCover(previousPersonId, id)
+    }
+  }
+
+  dismiss(ids: string[]) {
+    for (const id of ids) clearReview(this.mutableFace(id))
   }
 
   assertConfirmable(ids: string[], personId: string) {
@@ -164,6 +190,27 @@ function referencesMerge(face: Face, { personId, sourceId }: Merge): boolean {
     face.alternative === sourceId || face.alternative === personId
 }
 
+function belongsToMerge(id: string | null | undefined, { personId, sourceId }: Merge) {
+  return id === personId || id === sourceId
+}
+
+function repairIgnoredMerge(book: ActionBook, { face, merge }: { face: Face; merge: Merge }) {
+  const { personId, sourceId } = merge
+  const touchesMergedPerson = belongsToMerge(face.personId, merge)
+  const referencesMergedPerson = rejectedOf(face).includes(sourceId) || belongsToMerge(face.suggestion, merge) ||
+    belongsToMerge(face.alternative, merge)
+  if (!touchesMergedPerson && !referencesMergedPerson) return
+  const mutable = book.mutableFace(face.id)
+  if (touchesMergedPerson) {
+    mutable.personId = null
+    mutable.confirmed = false
+    if (mutable.core !== undefined) mutable.core = false
+  }
+  mutable.rejected = [...new Set(mutable.rejected.map(id => id === sourceId ? personId : id))]
+  if (belongsToMerge(mutable.suggestion, merge)) mutable.suggestion = null
+  if (belongsToMerge(mutable.alternative, merge)) mutable.alternative = null
+}
+
 function assertMergeAllowed(book: ActionBook, merge: Merge) {
   const { personId, sourceId } = merge
   const source = book.assertPerson(sourceId)
@@ -173,6 +220,7 @@ function assertMergeAllowed(book: ActionBook, merge: Merge) {
     throw new ActionError('Unlink one of the identities before merging these clusters.')
   if (isSeparated(source, target)) throw new ActionError('Merge conflicts with a separation.')
   for (const face of book.faces.values()) {
+    if (face.ignored) continue
     if (conflictsWithMerge(face, merge))
       throw new ActionError('Merge conflicts with an active rejection.')
   }
@@ -185,6 +233,10 @@ export function mergePeople(book: ActionBook, merge: Merge) {
   migrateSeparation(book, merge)
   book.people.delete(sourceId)
   for (const face of book.faces.values()) {
+    if (face.ignored) {
+      repairIgnoredMerge(book, { face, merge })
+      continue
+    }
     if (!referencesMerge(face, merge)) continue
     const mutable = book.mutableFace(face.id)
     migrateMergeReferences(mutable, merge)

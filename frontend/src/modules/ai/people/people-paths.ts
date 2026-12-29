@@ -1,7 +1,7 @@
 export const PEOPLE_PAGE_SIZE = 40
 export const root = '/system/ai/people'
 
-export type FaceView = 'review' | 'unassigned' | 'person' | 'identity'
+export type FaceView = 'review' | 'unassigned' | 'ignored' | 'person' | 'identity'
 export type PeopleMode = 'unified' | 'byProfile'
 
 type Paging = { offset: number; limit?: number; revision?: number }
@@ -47,8 +47,12 @@ export function facesPath({ view, personId, profileId, frames, ...paging }: Face
   return `${root}/faces?${params}`
 }
 
-export function faceThumbnailPath({ id, frameIndex }: { id: string; frameIndex?: number }): string {
-  return `${root}/faces/${encodeURIComponent(id)}/thumbnail${frameIndex === undefined ? '' : `?frame=${frameIndex}`}`
+export function faceThumbnailPath({ id, frameIndex, ignored }: { id: string; frameIndex?: number; ignored?: boolean }): string {
+  const params = new URLSearchParams()
+  if (frameIndex !== undefined) params.set('frame', String(frameIndex))
+  if (ignored === true) params.set('ignored', '1')
+  const query = params.toString()
+  return `${root}/faces/${encodeURIComponent(id)}/thumbnail${query === '' ? '' : `?${query}`}`
 }
 
 export function clampOffset({

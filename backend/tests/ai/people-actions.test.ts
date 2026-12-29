@@ -56,16 +56,16 @@ function frozen<T>(value: T): T {
   return value
 }
 
-function expectActionError(book: Book, action: unknown, active: ReadonlySet<string>, message: string) {
+function expectActionError(book: Book, action: unknown, active: ReadonlySet<string>, message: string, ignored: ReadonlySet<string> = new Set()) {
   assert.throws(
-    () => applyAction(book, { action: action as Action, active }),
+    () => applyAction(book, { action: action as Action, active, ignored }),
     (error: unknown) => error instanceof ActionError && error.message === message,
   )
 }
 
-function applyChecked(book: Book, action: Action, active: ReadonlySet<string>): Book {
+function applyChecked(book: Book, action: Action, active: ReadonlySet<string>, ignored: ReadonlySet<string> = new Set()): Book {
   const before = clone(book)
-  const result = applyAction(book, { action, active })
+  const result = applyAction(book, { action, active, ignored })
   assert.deepEqual(book, before, 'input book must not be mutated')
   assert.notEqual(result, book)
   assert.notEqual(result.faces, book.faces)
@@ -83,6 +83,10 @@ test('actionSchema strictly accepts every documented variant and rejects malform
     { type: 'confirm', ids: [face1, face2], personId: personB },
     { type: 'skip', ids: [face1] },
     { type: 'split', ids: [face1] },
+    { type: 'ignore', ids: [face1] },
+    { type: 'restore', ids: [face1] },
+    { type: 'unassign', ids: [face1] },
+    { type: 'resume', ids: [face1] },
     { type: 'rename', personId: personA, name: 'Andi' },
     { type: 'hide', personId: personA, hidden: true },
     { type: 'hide', personId: personA, hidden: false },
@@ -116,6 +120,7 @@ test('actionSchema strictly accepts every documented variant and rejects malform
     { type: 'confirm', ids: [face1], personId: personA, name: 'Andi' },
     { type: 'move', ids: [face1], personId: personA, sourceId: personB },
     { type: 'skip', ids: [face1], personId: personA },
+    { type: 'ignore', ids: [face1, face1] },
     { type: 'split', ids: [face1], personId: null },
     { type: 'rename', personId: personA },
     { type: 'rename', personId: personA, name: '' },
@@ -300,13 +305,49 @@ test('move of an ungrouped face adds no rejection and move onto the same person 
   assert.deepEqual(again.faces[face1], moved.faces[face1])
 })
 
-test('skip only marks skipped and never confirms, rejects, or moves a face', () => {
+test('skip dismisses the current recommendation without stopping future matching', () => {
   const andi = makePerson({ id: personA })
-  const face = makeFace({ id: face1, personId: personA, confirmed: false, suggestion: personA })
+  const face = makeFace({ id: face1, personId: personA, confirmed: false, suggestion: personA, alternative: personB })
   const book = makeBook([andi], [face])
   const result = applyChecked(book, { type: 'skip', ids: [face1] }, activeSet(face))
-  assert.deepEqual(result.faces[face1], { ...face, skipped: true })
+  assert.deepEqual(result.faces[face1], { ...face, suggestion: null, alternative: null, skipped: false })
   assert.deepEqual(result.people[personA], andi)
+})
+
+test('ignore clears assignment without creating a rejection and restore returns to unassigned', () => {
+  const person = makePerson({ id: personA, coverId: face1 })
+  const assigned = makeFace({ id: face1, personId: personA, confirmed: true, core: true,
+    rejected: [personB], suggestion: personB, alternative: personC, skipped: true })
+  const book = makeBook([person], [assigned])
+  const ignored = applyChecked(book, { type: 'ignore', ids: [face1] }, activeSet(assigned))
+  assert.deepEqual(ignored.faces[face1], { ...assigned, personId: null, confirmed: false, core: false,
+    suggestion: null, alternative: null, skipped: false, ignored: true })
+  assert.deepEqual(ignored.faces[face1].rejected, [personB])
+  assert.equal(ignored.people[personA].coverId, null)
+
+  const restored = applyChecked(ignored, { type: 'restore', ids: [face1] }, new Set(), new Set([face1]))
+  assert.equal(restored.faces[face1].personId, null)
+  assert.equal(restored.faces[face1].ignored, false)
+  assert.deepEqual(restored.faces[face1].rejected, [personB])
+  expectActionError(ignored, { type: 'restore', ids: [face1] }, new Set(), 'Face is not ignored.')
+  expectActionError(restored, { type: 'ignore', ids: [face1] }, new Set(), 'Face is not active.')
+})
+
+test('unassign rejects the former person; resume clears dismissal without changing the face decision', () => {
+  const person = makePerson({ id: personA, coverId: face1 })
+  const assigned = makeFace({ id: face1, personId: personA, confirmed: true, core: true, rejected: [personB], skipped: true })
+  const unassigned = applyChecked(makeBook([person], [assigned]), { type: 'unassign', ids: [face1] }, activeSet(assigned))
+  assert.deepEqual(unassigned.faces[face1], { ...assigned, personId: null, confirmed: false, core: false,
+    rejected: [personB, personA], suggestion: null, alternative: null, skipped: false, ignored: false })
+  assert.equal(unassigned.people[personA].coverId, null)
+
+  const dismissed = makeFace({ id: face2, suggestion: personA, skipped: true })
+  const resumed = applyChecked(makeBook([person], [dismissed]), { type: 'resume', ids: [face2] }, activeSet(dismissed))
+  assert.deepEqual(resumed.faces[face2], { ...dismissed, skipped: false })
+  const unassignedFace = makeFace({ id: face3 })
+  expectActionError(makeBook([person], [unassignedFace]), { type: 'unassign', ids: [face3] }, activeSet(unassignedFace), 'Face is not assigned.')
+  const notDismissed = makeFace({ id: face4 })
+  expectActionError(makeBook([person], [notDismissed]), { type: 'resume', ids: [face4] }, activeSet(notDismissed), 'Face is not dismissed.')
 })
 
 test('split makes a new unlinked cluster while preserving rejection of the original cluster', () => {
@@ -445,6 +486,23 @@ test('merge safely migrates inactive members and feedback without requiring them
   assert.throws(() => applyAction(conflicting, { action: { type: 'merge', personId: personA, sourceId: personB }, active: new Set() }), ActionError)
   assert.equal(result.faces[face4].personId, personA)
   assert.ok(Object.values(result.faces).every(face => face.personId !== personB && !face.rejected.includes(personB)))
+})
+
+test('ignored faces cannot veto or join a merge, while explicit rejection references remain scoped', () => {
+  const target = makePerson({ id: personA })
+  const source = makePerson({ id: personB })
+  const active = makeFace({ id: face1, personId: personB, confirmed: true })
+  const ignored = makeFace({ id: face2, personId: personB, confirmed: true, ignored: true,
+    rejected: [personB, personC], suggestion: personB, alternative: personA })
+  const book = makeBook([target, source], [active, ignored])
+  const result = applyChecked(book, { type: 'merge', personId: personA, sourceId: personB }, activeSet(active))
+  assert.equal(result.faces[face1].personId, personA)
+  assert.equal(result.faces[face2].ignored, true)
+  assert.equal(result.faces[face2].personId, null)
+  assert.equal(result.faces[face2].confirmed, false)
+  assert.deepEqual(result.faces[face2].rejected, [personA, personC])
+  assert.equal(result.faces[face2].suggestion, null)
+  assert.equal(result.faces[face2].alternative, null)
 })
 
 test('merge preserves decisions even if a conflicting member is in Trash', () => {

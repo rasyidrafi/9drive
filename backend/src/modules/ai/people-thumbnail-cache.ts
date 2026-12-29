@@ -56,7 +56,7 @@ type CropIdentity = {
   source: ThumbnailSource
 }
 
-type CheckedCrop = { identity: CropIdentity; cropKey: string }
+type CheckedCrop = { identity: CropIdentity; cropKey: string; cacheKey: string }
 type CropReadOptions = Omit<ThumbnailSource, 'box'> & {
   box: readonly number[]
   signal?: AbortSignal
@@ -149,7 +149,9 @@ async function assertFileUnchanged({ key, file, expectedContentSha256 }: {
 }
 
 async function authorizeThumbnail(key: FaceKey, source: ThumbnailSource): Promise<void> {
-  const current = await loadThumbnailSource({ id: key.faceId, userId: key.userId, frameIndex: source.requestedFrameIndex })
+  const current = await loadThumbnailSource({
+    id: key.faceId, userId: key.userId, frameIndex: source.requestedFrameIndex, ignored: source.ignored,
+  })
   if (!sameThumbnailSource(current, source)) throw notFound()
 }
 
@@ -189,7 +191,9 @@ async function writeCrop(
     const current = await loadOwnedActiveFileTx(tx, key)
     if (!sameFileContent(file, current) ||
       (expectedContentSha256 !== undefined && current.contentSha256 !== expectedContentSha256)) throw notFound()
-    const currentSource = await loadThumbnailSourceTx(tx, { id: faceId, userId, frameIndex: source.requestedFrameIndex })
+    const currentSource = await loadThumbnailSourceTx(tx, {
+      id: faceId, userId, frameIndex: source.requestedFrameIndex, ignored: source.ignored,
+    })
     if (!sameThumbnailSource(currentSource, source)) throw notFound()
     if (isSignalAborted(signal)) throw unavailable()
     if (replaceIdentity === null) {
@@ -351,7 +355,8 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       resultId: source.resultId, scopeEpoch: source.scopeEpoch, sourceVersion: source.sourceVersion,
       version: source.version, contentVersion: contentKey(file), digest: source.digest, box: region,
     })
-    return { identity: { key, file, region, source }, cropKey }
+    const cacheKey = JSON.stringify([cropKey, source.ignored])
+    return { identity: { key, file, region, source }, cropKey, cacheKey }
   }
 
   async function verifiedVideoPreview(identity: CropIdentity, signal: AbortSignal): Promise<Buffer | null> {
@@ -433,12 +438,14 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     return rendered
   }
 
-  async function getCrop(cropKey: string, { identity, signal, background }: {
+  async function getCrop({ cropKey, cacheKey, identity, signal, background }: {
+    cropKey: string
+    cacheKey: string
     identity: CropIdentity; signal?: AbortSignal; background: boolean
   }): Promise<Buffer> {
     if (identity.source.transient === true) {
       const frame = await coalesceFlight<Buffer | null>({
-        map: cropFlights, key: `observation:${cropKey}`, limit: maxFlights, callerSignal: signal,
+        map: cropFlights, key: `observation:${cacheKey}`, limit: maxFlights, callerSignal: signal,
         produce: async workSignal => await renderCrop(cropKey, { identity, signal: workSignal,
           proofBefore: cropProof(identity.file, await freshProof(identity.file, workSignal)), replaceIdentity: null }),
       })
@@ -447,7 +454,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     }
     let image = await coalesceFlight<Buffer | null>({
       map: cropFlights,
-      key: cropKey,
+      key: cacheKey,
       limit: maxFlights,
       callerSignal: signal,
       produce: async (workSignal) => {
@@ -466,7 +473,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     if (image === null) {
       if (background) throw unavailable()
       image = await coalesceFlight<Buffer | null>({
-        map: cropFlights, key: `transient:${cropKey}`, limit: maxFlights, callerSignal: signal,
+        map: cropFlights, key: `transient:${cacheKey}`, limit: maxFlights, callerSignal: signal,
         produce: workSignal => renderCrop(cropKey, { identity, signal: workSignal, proofBefore: null, replaceIdentity: null }),
       })
       if (image === null) throw unavailable()
@@ -478,8 +485,8 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     key: FaceKey,
     options: CropReadOptions & { background?: boolean },
   ): Promise<Buffer> {
-    const { identity, cropKey } = await checkedCropIdentity(key, options)
-    const image = await getCrop(cropKey, {
+    const { identity, cropKey, cacheKey } = await checkedCropIdentity(key, options)
+    const image = await getCrop({ cropKey, cacheKey,
       identity, signal: options.signal, background: options.background ?? false,
     })
     await assertFileUnchanged({ key, file: identity.file })
@@ -492,8 +499,10 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     return getChecked(key, { ...options, alreadyAuthorized: false })
   }
 
-  async function getForFace({ userId, faceId, signal, background, frameIndex }: { userId: string; faceId: string; signal?: AbortSignal; background?: boolean; frameIndex?: number }) {
-    const source = await loadThumbnailSource({ id: faceId, userId, frameIndex })
+  async function getForFace({ userId, faceId, signal, background, frameIndex, ignored = false }: {
+    userId: string; faceId: string; signal?: AbortSignal; background?: boolean; frameIndex?: number; ignored?: boolean
+  }) {
+    const source = await loadThumbnailSource({ id: faceId, userId, frameIndex, ignored })
     return await getChecked({ userId, faceId, fileId: source.fileId }, { ...source, signal, background, alreadyAuthorized: true })
   }
 

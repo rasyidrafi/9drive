@@ -3,7 +3,6 @@ import { EllipsisVertical, ImagePlus } from 'lucide-react'
 import { FileThumbnail } from '@/components/drive/FileThumbnail'
 import { ActionMenu } from '@/components/ui/action-menu'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
-import { galleryDateInfo } from '@/lib/gallery'
 import type { Face, Person, Run } from './api'
 import { albumTileStyle, useAlbumMasonry } from './album-masonry'
 import type { PeopleCollections } from './people-collections'
@@ -59,17 +58,8 @@ export function AlbumGrid({ data, person, run, busy }: { data: PeopleCollections
   const [menu, setMenu] = useState<{ fileId: string; left: number; top: number } | null>(null)
   const [coverOpen, setCoverOpen] = useState(false)
   const files = new Map((data.faces.data?.files ?? []).map(file => [file.id, file]))
-  const days = new Map<string, { label: string; groups: typeof data.derived.fileGroups }>()
-  for (const group of data.derived.fileGroups) {
-    const file = files.get(group.fileId)
-    const info = galleryDateInfo(file ?? { createdAt: group.faces[0]?.date ?? '' })
-    const day = days.get(info.day) ?? { label: info.label, groups: [] }
-    day.groups.push(group)
-    days.set(info.day, day)
-  }
-  return <div ref={ref} className="album-days" data-masonry={masonry}>{Array.from(days, ([key, day]) => <section key={key}>
-    <h2 className="mb-3 text-base font-semibold">{day.label}</h2>
-    <div className="album-grid" style={metrics && { gridTemplateColumns: `repeat(${metrics.columns}, minmax(0, 1fr))` }}>{day.groups.map(group => {
+  return <div ref={ref} className="album-days" data-masonry={masonry}>
+    <div className="album-grid" style={metrics && { gridTemplateColumns: `repeat(${metrics.columns}, minmax(0, 1fr))` }}>{data.derived.fileGroups.map(group => {
       const file = files.get(group.fileId)
       return <article key={group.fileId} className="album-tile" style={albumTileStyle(file, masonry ? metrics.tileWidth : undefined)}>
         <button type="button" data-photo={group.fileId} className="album-photo"
@@ -87,5 +77,5 @@ export function AlbumGrid({ data, person, run, busy }: { data: PeopleCollections
         </ActionMenu>}
       </article>
     })}</div>
-  </section>)}</div>
+  </div>
 }

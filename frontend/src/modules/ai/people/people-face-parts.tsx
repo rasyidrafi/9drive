@@ -9,10 +9,26 @@ import { FaceControls } from './controls'
 import { PeopleGridLoading, peopleGrid } from './loading'
 import type { PeopleCollections, PeopleInteractions } from './people-collections'
 import { faceStateText, plural } from './people-format'
-import type { MainView } from './people-types'
+import type { FaceActionContext, MainView } from './people-types'
 import { Pager, PeopleSection } from './people-view-parts'
 import Thumbnail from './thumbnail'
 import { ProfileBadges } from './profile-labels'
+
+const FACE_VIEW_LABEL = new Map<MainView, string>([
+  ['people', 'People'], ['review', 'Review faces'], ['unassigned', 'Unassigned faces'], ['ignored', 'Ignored faces'],
+])
+const EMPTY_PEOPLE_COPY = { title: 'No people yet', description: 'People appear here when faces are grouped.' }
+const EMPTY_FACE_COPY = new Map<MainView, { title: string; description: string }>([
+  ['people', EMPTY_PEOPLE_COPY],
+  ['review', { title: 'Nothing to review', description: 'Faces that need your review will appear here.' }],
+  ['unassigned', { title: 'No unassigned faces', description: 'Faces without a group will appear here.' }],
+  ['ignored', { title: 'No ignored faces', description: 'Faces you ignore will appear here.' }],
+])
+const IGNORED_FACE_DESCRIPTION = 'These faces are excluded from automatic grouping and matching. Restore them to make them eligible again.'
+
+function faceViewLabel(view: MainView) {
+  return FACE_VIEW_LABEL.get(view) ?? 'People'
+}
 
 function selectedCluster(person: Person, faces: Face[]): Person | null {
   const first = faces.at(0)
@@ -22,21 +38,38 @@ function selectedCluster(person: Person, faces: Face[]): Person | null {
   return { ...person, kind: 'cluster', id: clusterId, clusterIds: [clusterId], profileIds: [first.profileId] }
 }
 
-export function FaceSelectionBar({ data, person, run, busy, controlsBusy }: {
-  data: PeopleCollections; person: Person | null; run: Run; busy: boolean; controlsBusy: boolean
+function allFacesSelected(faces: Face[], selectedIds: ReadonlySet<string>) {
+  return faces.length > 0 && faces.every(face => selectedIds.has(face.id))
+}
+
+function faceSelectionContext({ context, person, frameMode }: {
+  context: FaceActionContext | undefined; person: Person | null; frameMode: boolean
+}): FaceActionContext {
+  if (context !== undefined) return context
+  return person !== null || frameMode ? 'person' : 'unassigned'
+}
+
+function canEditSelection({ person, owner, context }: { person: Person | null; owner: Person | null; context: FaceActionContext }) {
+  return owner !== null || (person === null && context !== 'person')
+}
+
+export function FaceSelectionBar({ data, person, context, run, busy, controlsBusy }: {
+  data: PeopleCollections; person: Person | null; context?: FaceActionContext; run: Run; busy: boolean; controlsBusy: boolean
 }) {
   const { chosenFaces } = data.derived
   const { faces } = data.faces
-  const allSelected = faces.length > 0 && faces.every(face => data.selection.selectedIds.has(face.id))
-  const owner = person && selectedCluster(person, chosenFaces)
+  const allSelected = allFacesSelected(faces, data.selection.selectedIds)
+  const owner = person === null ? null : selectedCluster(person, chosenFaces)
+  const actionContext = faceSelectionContext({ context, person, frameMode: data.nav.frameMode })
+  const selectionLabel = actionContext === 'ignored' ? `${plural(chosenFaces.length, 'face')} selected` : `${chosenFaces.length} selected`
   return (
-    <div className="folio-selection" aria-label="Face frame selection">
+    <div className="folio-selection people-face-selection" aria-label={actionContext === 'person' ? 'Face frame selection' : 'Face selection'}>
       <label><input type="checkbox" checked={allSelected} disabled={controlsBusy || faces.length === 0}
         ref={node => { if (node) node.indeterminate = !allSelected && chosenFaces.length > 0 }}
         onChange={() => data.selection.setSelectedIds(allSelected ? new Set() : new Set(faces.map(face => face.id)))} /> Select all</label>
       {chosenFaces.length > 0 && <>
-        <span aria-live="polite">{chosenFaces.length} selected</span>
-        {owner || !person ? <FaceControls compact faces={chosenFaces} person={owner} run={run} busy={controlsBusy} /> :
+        <span aria-live="polite">{selectionLabel}</span>
+        {canEditSelection({ person, owner, context: actionContext }) ? <FaceControls context={actionContext} compact faces={chosenFaces} person={owner} run={run} busy={controlsBusy} /> :
           <span role="status">Select faces from one model group to make changes.</span>}
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={data.selection.clearSelection}>Clear</Button>
       </>}
@@ -44,9 +77,10 @@ export function FaceSelectionBar({ data, person, run, busy, controlsBusy }: {
   )
 }
 
-function FaceViewSelection({ chosenFaces, view, run, busy, controlsBusy, onClear }: {
-  chosenFaces: Face[]; view: MainView; run: Run; busy: boolean; controlsBusy: boolean; onClear: () => void
+function FaceViewSelection({ data, view, run, busy, controlsBusy }: {
+  data: PeopleCollections; view: MainView; run: Run; busy: boolean; controlsBusy: boolean
 }) {
+  const chosenFaces = data.derived.chosenFaces
   if (chosenFaces.length === 0) return null
   const first = chosenFaces.at(0)
   const suffix = view === 'review' && chosenFaces.length === 1 && first !== undefined ? ` — ${faceStateText(first)}` : ''
@@ -54,9 +88,9 @@ function FaceViewSelection({ chosenFaces, view, run, busy, controlsBusy, onClear
     <section aria-label="Selected face actions" className="mb-5 rounded-xl border border-line bg-surface p-4">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold" aria-live="polite">{plural(chosenFaces.length, 'face')} selected{suffix}</p>
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClear}>Clear selection</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={data.selection.clearSelection}>Clear selection</Button>
       </div>
-      <FaceControls faces={chosenFaces} person={null} run={run} busy={controlsBusy} />
+      <FaceControls context="review" faces={chosenFaces} person={null} run={run} busy={controlsBusy} />
     </section>
   )
 }
@@ -75,7 +109,7 @@ function FaceCard({ face, selected, selecting, onSelectFace, onToggleFace, onOpe
         <button type="button" data-face={face.id} data-photo={selecting ? undefined : face.fileId} aria-pressed={selecting ? selected : undefined}
           aria-label={selecting ? `Toggle face — ${stateText}` : photoLabel}
           className="block w-full text-left" {...press}>
-          <span className="block aspect-square"><Thumbnail id={face.id} alt="" className="size-full" /></span>
+          <span className="block aspect-square"><Thumbnail id={face.id} alt="" ignored={face.ignored === true} className="size-full" /></span>
         </button>
       </span>
       <input type="checkbox" checked={selected} aria-label={`Select face — ${stateText}`}
@@ -100,8 +134,9 @@ function FaceCards({ faces, selectedIds, view, onSelectFace, onToggleFace, onOpe
   onToggleFace: (faceId: string, shift?: boolean) => void
   onOpenPhoto: (fileId: string) => void
 }) {
+  const label = view === 'review' ? 'Faces awaiting review' : faceViewLabel(view)
   return (
-    <div className={peopleGrid} aria-label={view === 'review' ? 'Faces awaiting review' : 'Unassigned faces'}>
+    <div className={peopleGrid} aria-label={label}>
       {faces.map((face) => (
         <FaceCard key={face.id} face={face} selecting={selectedIds.size > 0} selected={selectedIds.has(face.id)} onSelectFace={onSelectFace}
           onToggleFace={onToggleFace} onOpenPhoto={onOpenPhoto} />
@@ -123,9 +158,8 @@ function FacesGridResult({ data, onSelectFace }: { data: PeopleCollections; onSe
     )
   }
   if (faces.faces.length === 0) {
-    const title = view === 'review' ? 'Nothing to review' : 'No unassigned faces'
-    const description = view === 'review' ? 'Faces that need your review will appear here.' : 'Faces without a group will appear here.'
-    return <EmptyState illustration="people" title={title} description={description} />
+    const empty = EMPTY_FACE_COPY.get(view) ?? EMPTY_PEOPLE_COPY
+    return <EmptyState illustration="people" title={empty.title} description={empty.description} />
   }
   return (
     <>
@@ -134,6 +168,19 @@ function FacesGridResult({ data, onSelectFace }: { data: PeopleCollections; onSe
         onToggleFace={selection.toggleFace} onOpenPhoto={viewer.openPhoto} />
     </>
   )
+}
+
+function FaceViewDescription({ view }: { view: MainView }) {
+  if (view !== 'ignored') return null
+  return <p className="max-w-prose text-sm text-dim">{IGNORED_FACE_DESCRIPTION}</p>
+}
+
+function FaceViewSelectionControls({ data, view, run, busy, controlsBusy }: {
+  data: PeopleCollections; view: MainView; run: Run; busy: boolean; controlsBusy: boolean
+}) {
+  if (view === 'unassigned' || view === 'ignored')
+    return <FaceSelectionBar data={data} person={null} context={view} run={run} busy={busy} controlsBusy={controlsBusy} />
+  return <FaceViewSelection data={data} view={view} run={run} busy={busy} controlsBusy={controlsBusy} />
 }
 
 function hideEmptyReviewFaces({ nav, faces, status }: PeopleCollections) {
@@ -145,23 +192,17 @@ function FaceViewSection({ data, interactions, busy, controlsBusy, run, onSelect
   data: PeopleCollections; interactions: PeopleInteractions; busy: boolean; controlsBusy: boolean
   run: Run; onSelectFace: (face: Face) => void
 }) {
-  const { nav, faces, derived, selection } = data
+  const { nav, faces } = data
   const view = nav.view
   if (hideEmptyReviewFaces(data)) return null
   return (
     <>
-      <h2 className="sr-only">{view === 'review' ? 'Review faces' : 'Unassigned faces'}</h2>
-      {view === 'review' && (
-        <p className="mb-4 max-w-prose text-sm text-dim">
-          Select a face to compare suggested albums. You can confirm a match, reject a specific album, choose another person, or dismiss the suggestion without deciding.
-        </p>
-      )}
-      {view === 'unassigned' && <p className="mb-4 max-w-prose text-sm text-dim">People automatically revisits unmatched faces when new evidence arrives. Dismissed faces stay here for manual correction.</p>}
-      {view === 'unassigned' ? <FaceSelectionBar data={data} person={null} run={run} busy={busy} controlsBusy={controlsBusy} /> :
-        <FaceViewSelection chosenFaces={derived.chosenFaces} view={view} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />}
+      <h2 className="sr-only">{faceViewLabel(view)}</h2>
+      <FaceViewDescription view={view} />
+      <FaceViewSelectionControls data={data} view={view} run={run} busy={busy} controlsBusy={controlsBusy} />
       <FacesGridResult data={data} onSelectFace={onSelectFace} />
       {faces.total > 0 && (
-        <Pager label={view === 'review' ? 'Review faces' : 'Unassigned faces'} offset={faces.offset} total={faces.total}
+        <Pager label={faceViewLabel(view)} offset={faces.offset} total={faces.total}
           loading={faces.loading} busy={busy} onChange={interactions.changeFacesOffset} />
       )}
     </>

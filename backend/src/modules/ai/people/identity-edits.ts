@@ -1,26 +1,32 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { conflict, inventory, missing, save, type Inventory, type Tx } from '../people-repository.js'
+import {
+  conflict, inventory, missing, save, saveDormantRejections, type DormantRejectionChange, type Inventory, type Tx,
+} from '../people-repository.js'
 import { ActionError, applyAction } from './actions.js'
 import type { PeopleConfig } from './config.js'
 import { undoOperation } from './history.js'
+import { clearDispositionQuestions } from './face-disposition.js'
+import { lockDispositionTargets } from './disposition-lock.js'
 import { assertCompatibleIdentity, assertNoHiddenReveal, changeLink, type Identity, type IdentityChange } from './identity.js'
 import type { PeopleAction } from './identity-contract.js'
 import { getFace, getPerson } from './match-evidence.js'
 import { latest, recordOperation } from './operations.js'
 import { liveIdentityCover } from './read.js'
 import { readFace } from './storage-rows.js'
-import type { Book, Person } from './types.js'
+import type { Book, Face, Person } from './types.js'
 import { parseOperation } from './undo-entry.js'
-import { scheduleEdit } from './work.js'
+import { removePending, scheduleDisposition, scheduleEdit } from './work.js'
 
 type Scope = { userId: string; profileId: string }
 type Context = Scope & { config: PeopleConfig }
 type Edit = Exclude<PeopleAction, { type: 'undo' }>
+type DispositionEdit = Extract<Edit, { type: 'ignore' | 'restore' | 'unassign' | 'resume' }>
+type QueuedEdit = Extract<Edit, { type: 'create' | 'confirm' | 'reject' | 'move' | 'split' | 'merge' | 'separate' }>
 type Link = Extract<Edit, { type: 'link' }>
 type LocalEdit = Exclude<Edit, { clusterId: string }>
 type TargetEdit = Extract<LocalEdit, { personId: string }>
-type Plan = { after: Book; identities: IdentityChange[] }
+type Plan = { after: Book; identities: IdentityChange[]; dormantRejections?: DormantRejectionChange[] }
 
 function references(action: Edit) {
   const clusters = 'clusterId' in action ? [action.clusterId] : 'personId' in action ? [action.personId] : []
@@ -44,6 +50,10 @@ async function editScope(tx: Tx, { userId, action }: { userId: string; action: E
 
 function assertLiveTargets(data: Inventory, action: Edit) {
   const refs = references(action)
+  if (action.type === 'restore') {
+    if (refs.clusters.length || refs.faces.some(id => !data.ignored?.has(id))) throw missing()
+    return
+  }
   const liveClusters = new Set(Object.values(data.book.faces).filter(face => data.active.has(face.id)).map(face => face.personId))
   if (refs.clusters.some(id => !liveClusters.has(id)) || refs.faces.some(id => !data.active.has(id))) throw missing()
 }
@@ -135,7 +145,7 @@ function identityEditCluster(action: LocalEdit, { book, after }: { book: Book; a
   switch (action.type) {
     case 'create':
       return action.name === undefined ? undefined : Object.values(after.people).find(person => !Object.hasOwn(book.people, person.id))
-    case 'skip': case 'split':
+    case 'skip': case 'split': case 'ignore': case 'restore': case 'unassign': case 'resume':
       return undefined
   }
 }
@@ -156,8 +166,8 @@ async function identityPatch(tx: Tx, { userId, cluster, action }: { userId: stri
 
 async function planLocal(tx: Tx, { scope, data, action }: { scope: Scope; data: Inventory; action: LocalEdit }): Promise<Plan> {
   const { book, active } = data
-  const after = applyAction(book, { active, action })
-  assertNoHiddenReveal(book, after)
+  const after = applyAction(book, { active, ignored: data.ignored ?? new Set(), action })
+  assertNoHiddenReveal({ before: book, after, allowDetach: action.type === 'ignore' || action.type === 'unassign' })
   if ('personId' in action) assertTargetCompatibility(after, action)
   const cluster = identityEditCluster(action, { book, after })
   const identities = cluster === undefined ? [] : await identityPatch(tx, { userId: scope.userId, cluster, action })
@@ -209,6 +219,58 @@ function undoConflict(message: string): never {
   throw new ActionError(`Cannot undo: ${message}`)
 }
 
+function dormantRejectionIds(operation: NonNullable<ReturnType<typeof parseOperation>>) {
+  const ids = new Set(operation.merge?.dormantRejections)
+  const appliedFaces = new Map(Object.entries(operation.after.faces))
+  for (const [id, before] of Object.entries(operation.before.faces)) {
+    const after = appliedFaces.get(id)
+    if (before.ignored === true && after !== undefined && after.ignored === true &&
+      !isDeepStrictEqual(before.rejected, after.rejected)) ids.add(id)
+  }
+  return [...ids]
+}
+
+function projectUndoFaces(original: Book, restored: Book): Book {
+  const restoredFaces = new Map(Object.entries(restored.faces))
+  const faces = new Map<string, Face>()
+  for (const id of Object.keys(original.faces)) {
+    const face = restoredFaces.get(id)
+    if (face !== undefined) faces.set(id, face)
+  }
+  return { people: restored.people, faces: Object.fromEntries(faces) }
+}
+
+function changedDormantRejections(before: ReadonlyMap<string, Face>, restored: Book): DormantRejectionChange[] {
+  const restoredFaces = new Map(Object.entries(restored.faces))
+  return [...before.values()].flatMap(face => {
+    const next = restoredFaces.get(face.id)
+    return next !== undefined && !isDeepStrictEqual(face.rejected, next.rejected) ? [{ before: face, after: next }] : []
+  })
+}
+
+async function undoBook(tx: Tx, { scope, data, operation, entry }: {
+  scope: Scope
+  data: Inventory
+  operation: NonNullable<ReturnType<typeof parseOperation>>
+  entry: unknown
+}): Promise<{ after: Book; dormantRejections: DormantRejectionChange[] }> {
+  const missingIds = dormantRejectionIds(operation).filter(id => !Object.hasOwn(data.book.faces, id))
+  const localRows: Record<string, Face> = missingIds.length > 0 ? await fullLocalDecisions(tx, scope) : {}
+  const local = new Map(Object.entries(localRows))
+  const dormantFaces = new Map<string, Face>()
+  for (const id of missingIds) {
+    const face = local.get(id)
+    if (face !== undefined) dormantFaces.set(id, face)
+  }
+  const book = dormantFaces.size > 0
+    ? { ...data.book, faces: { ...data.book.faces, ...Object.fromEntries(dormantFaces) } }
+    : data.book
+  const restored = undoOperation(book, { active: data.active, entry })
+  const after = dormantFaces.size > 0 ? projectUndoFaces(data.book, restored) : restored
+  const dormantRejections = changedDormantRejections(dormantFaces, restored)
+  return { after, dormantRejections }
+}
+
 async function writeIdentityMetadata(tx: Tx, { userId, before, after }: IdentityChange & { userId: string }) {
   if (after === null) return
   if (before === null) await tx.peopleIdentity.create({ data: { userId, ...after, coverId: null } })
@@ -231,6 +293,8 @@ async function commitPlan(tx: Tx, { scope, data, plan, undo }: { scope: Scope; d
   const { userId } = scope
   for (const change of plan.identities) await writeIdentityMetadata(tx, { userId, ...change })
   const delta = await save(tx, { ...scope, before: data.book, after: plan.after })
+  if (plan.dormantRejections !== undefined && plan.dormantRejections.length > 0)
+    await saveDormantRejections(tx, { ...scope, changes: plan.dormantRejections })
   await writeLinks(tx, { scope, before: data.book, after: plan.after })
   for (const change of plan.identities) await finalizeIdentity(tx, { userId, ...change, undo })
   return delta
@@ -277,11 +341,11 @@ export async function undoPlan(tx: Tx, { userId, config, entry }: { userId: stri
   if (operation?.profileId === undefined) undoConflict('the operation record is invalid.')
   const scope = { userId, profileId: operation.profileId }
   const data = await inventory(tx, { ...scope, config })
-  const after = undoOperation(data.book, { active: data.active, entry })
+  const { after, dormantRejections } = await undoBook(tx, { scope, data, operation, entry })
   if (operation.merge === undefined) await assertUndoLinks(tx, { scope, before: data.book, after })
   const identities = await invertIdentityChanges(tx, { userId, changes: operation.identities ?? [] })
   if (operation.merge === undefined) assertOriginalClustersLive(data, operation)
-  return { scope, data, plan: { after, identities } }
+  return { scope, data, plan: { after, identities, dormantRejections } }
 }
 
 function affectedFaces(next: Book, delta: Awaited<ReturnType<typeof save>>) {
@@ -292,21 +356,73 @@ function affectedFaces(next: Book, delta: Awaited<ReturnType<typeof save>>) {
   return affected
 }
 
-async function applyEdit(tx: Tx, { scope, config, action, revision }: { scope: Scope; config: PeopleConfig; action: Edit; revision: number }) {
-  const { userId } = scope
-  const data = await inventory(tx, { ...scope, config })
-  assertLiveTargets(data, action)
+async function planEdit(tx: Tx, { scope, data, action }: { scope: Scope; data: Inventory; action: Edit }): Promise<Plan> {
   if (action.type === 'merge') data.book = { ...data.book, faces: await fullLocalDecisions(tx, scope) }
-  const plan = 'clusterId' in action ? await planLink(tx, { scope, data, action }) : await planLocal(tx, { scope, data, action })
-  const ids = changedIdentities(data.book, plan)
-  const profiles = await profileRefs(tx, { userId, ids })
-  const delta = await commitPlan(tx, { scope, data, plan, undo: false })
+  return await ('clusterId' in action ? planLink(tx, { scope, data, action }) : planLocal(tx, { scope, data, action }))
+}
+
+function dispositionIds(action: Edit) {
+  return isDispositionEdit(action) ? action.ids : null
+}
+
+function isDispositionEdit(action: Edit): action is DispositionEdit {
+  return action.type === 'ignore' || action.type === 'restore' || action.type === 'unassign' || action.type === 'resume'
+}
+
+const queuedEditTypes = new Set(['create', 'confirm', 'reject', 'move', 'split', 'merge', 'separate'])
+
+function isQueuedEdit(action: Edit): action is QueuedEdit {
+  return queuedEditTypes.has(action.type)
+}
+
+function dispositionPeople(data: Inventory, action: Edit) {
+  if (action.type !== 'ignore' && action.type !== 'unassign') return []
+  const ids = new Set<string>()
+  for (const id of action.ids) {
+    const face = getFace(data.book.faces, id)
+    if (face && face.personId !== null) ids.add(face.personId)
+  }
+  return [...ids]
+}
+
+async function scheduleAfterEdit(tx: Tx, { scope, action, revision, data, plan, delta }: {
+  scope: Scope; action: Edit; revision: number; data: Inventory; plan: Plan; delta: Awaited<ReturnType<typeof save>>
+}) {
+  if (isDispositionEdit(action)) {
+    const { ids } = action
+    await removePending(tx, { ...scope, ids })
+    if (action.type !== 'ignore')
+      await scheduleDisposition(tx, { ...scope, revision, ids })
+    return
+  }
+  if (isQueuedEdit(action))
+    await scheduleEdit(tx, { ...scope, revision, active: data.indexed, ids: affectedFaces(plan.after, delta) })
+}
+
+async function finishEdit(tx: Tx, { scope, data, plan, action, revision, ids, delta, profiles }: {
+  scope: Scope; data: Inventory; plan: Plan; action: Edit; revision: number; ids: string[]
+  delta: Awaited<ReturnType<typeof save>>; profiles: string[]
+}) {
+  const { userId } = scope
   await repairCovers(tx, { userId, ids, changes: plan.identities })
+  await clearDispositionQuestions(tx, { ...scope, personIds: dispositionPeople(data, action) })
   await recordOperation(tx, { ...scope, revision, kind: action.type, before: data.book, after: plan.after,
     active: data.active, identities: plan.identities, profileIds: [...profiles, ...await profileRefs(tx, { userId, ids })],
     ...(action.type === 'merge' && { merge: action }) })
-  if (['create', 'confirm', 'reject', 'move', 'split', 'merge', 'separate'].includes(action.type))
-    await scheduleEdit(tx, { ...scope, revision, active: data.indexed, ids: affectedFaces(plan.after, delta) })
+  await scheduleAfterEdit(tx, { scope, action, revision, data, plan, delta })
+}
+
+async function applyEdit(tx: Tx, { scope, config, action, revision }: { scope: Scope; config: PeopleConfig; action: Edit; revision: number }) {
+  const { userId } = scope
+  const faceIds = dispositionIds(action)
+  if (faceIds !== null) await lockDispositionTargets(tx, { ...scope, ids: faceIds })
+  const data = await inventory(tx, { ...scope, config })
+  assertLiveTargets(data, action)
+  const plan = await planEdit(tx, { scope, data, action })
+  const ids = changedIdentities(data.book, plan)
+  const profiles = await profileRefs(tx, { userId, ids })
+  const delta = await commitPlan(tx, { scope, data, plan, undo: false })
+  await finishEdit(tx, { scope, data, plan, action, revision, ids, delta, profiles })
 }
 
 export async function editPeople(tx: Tx, { userId, config, action, revision }: Omit<Context, 'profileId'> & { action: PeopleAction; revision: number }) {

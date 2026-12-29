@@ -20,7 +20,7 @@ function frameTime(milliseconds: number | null | undefined) {
 
 function FrameThumbnail({ face, file, video, time }: { face: Face; file: AlbumFile | undefined; video: boolean; time: string | null }) {
   return <span className="folio-thumb album-frame-thumb"><span className="file-thumbnail" data-video={video || undefined}>
-    <Thumbnail id={face.id} alt="" className="size-full" />
+    <Thumbnail id={face.id} alt="" ignored={face.ignored === true} className="size-full" />
     {video && <span className="file-thumbnail-icon file-thumbnail-video" aria-hidden="true"><Film size={15} /></span>}
     {file?.sizeBytes !== undefined && <span className="file-thumbnail-size folio-bytes">{formatBytes(file.sizeBytes)}</span>}
     {time !== null && <span className="album-frame-time">{time}</span>}
@@ -62,7 +62,7 @@ function FrameCard({ data, face, file, index }: { data: PeopleCollections; face:
 
 export function FrameGrid({ data }: { data: PeopleCollections }) {
   const files = new Map((data.faces.data?.files ?? []).map(file => [file.id, file]))
-  return <div className="folio-files" data-scale="md" aria-label="Face frames">
+  return <div className="folio-files people-face-frame-grid" data-scale="md" aria-label="Face frames">
     {data.faces.faces.map((face, index) => <FrameCard key={face.id} data={data} face={face} file={files.get(face.fileId)} index={index} />)}
   </div>
 }

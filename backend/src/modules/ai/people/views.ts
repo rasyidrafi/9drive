@@ -6,9 +6,10 @@ export type ReadCluster = IdentityFields & { id: string; identityId: string | nu
 export type ReadFace = {
   id: string; fileId: string; profileId: string; date: Date; slot: number; personId: string | null
   confirmed: boolean; core: boolean; skipped: boolean; suggestion: string | null; alternative: string | null
+  ignored?: boolean | undefined; frameCount?: number | undefined
 }
 export type FaceList = {
-  view: 'identity' | 'person' | 'review' | 'unassigned'
+  view: 'identity' | 'person' | 'review' | 'unassigned' | 'ignored'
   personId?: string | undefined
   frames?: '1' | undefined
   offset: number
@@ -60,7 +61,9 @@ function facePage(faces: ReadFace[], { offset, limit, byFile }: { offset: number
 }
 
 export function peopleViews({ clusters, faces: rows }: { clusters: ReadonlyMap<string, ReadCluster>; faces: readonly ReadFace[] }) {
-  const faces = sortedFaces(rows)
+  const sorted = sortedFaces(rows)
+  const faces = sorted.filter(face => face.ignored !== true)
+  const ignored = sorted.filter(face => face.ignored === true)
   const local = new Map<string, Group>()
   for (const [id, members] of groupsBy(faces, face => face.personId)) {
     const cluster = clusters.get(id)
@@ -72,7 +75,7 @@ export function peopleViews({ clusters, faces: rows }: { clusters: ReadonlyMap<s
     if (cluster) identities.set(id, summarize({ id, kind: 'identity', cluster, faces: members }))
   }
   function choice(face: ReadFace, id: string | null) {
-    if (id === null || id === '' || face.skipped || face.confirmed) return null
+    if (id === null || id === '' || face.ignored === true || face.skipped || face.confirmed) return null
     const person = local.get(id)?.card
     return person && !person.hidden && person.profileIds.includes(face.profileId) ? person : null
   }
@@ -89,13 +92,14 @@ export function peopleViews({ clusters, faces: rows }: { clusters: ReadonlyMap<s
 
   function list({ view, personId, offset, limit }: FaceList) {
     const group = album(view, personId)
-    const all = group?.faces ?? (view === 'review' ? review : faces.filter(face => face.personId === null || face.personId === ''))
+    const all = view === 'ignored' ? ignored : (group?.faces ?? (view === 'review' ? review : faces.filter(face => face.personId === null || face.personId === '')))
     return {
       person: group?.card ?? null,
       total: group?.card.photoCount ?? all.length,
       items: facePage(all, { offset, limit, byFile: group !== undefined }).map(face => ({
-        id: face.id, fileId: face.fileId, slot: face.slot, personId: face.personId, profileId: face.profileId,
+        id: face.id, fileId: face.fileId, slot: face.slot, personId: face.ignored === true ? null : face.personId, profileId: face.profileId,
         confirmed: face.confirmed, skipped: face.skipped, date: face.date,
+        ignored: face.ignored === true, frameCount: Math.max(face.frameCount ?? 1, 1),
         suggestion: choice(face, face.suggestion), alternative: choice(face, face.alternative),
       })),
     }
@@ -109,14 +113,17 @@ function allowedChoice(id: string | null | undefined, rejected: readonly string[
   return id == null || id === '' || rejected.includes(id) ? null : id
 }
 
-export function views({ book, active, dates }: Inventory) {
+export function views({ book, active, ignored: ignoredIds, dates }: Inventory) {
   const clusters = new Map(Object.values(book.people).map(person => [person.id, {
     ...person, identityId: person.identityId ?? null, provisional: !!person.provisional,
   }]))
   const faces = Object.values(book.faces).flatMap(face => {
     const date = dates.get(face.fileId)
-    if (!date || !active.has(face.id)) return []
-    return [{ ...face, date, profileId: face.space, core: !!face.core,
+    const isIgnored = face.ignored === true
+    const listedIgnored = isIgnored && ignoredIds?.has(face.id) === true
+    if (!date || (isIgnored ? !listedIgnored : !active.has(face.id))) return []
+    return [{ ...face, date, profileId: face.space, core: !!face.core, ignored: isIgnored,
+      frameCount: Math.max(face.frames?.length ?? 0, 1),
       suggestion: allowedChoice(face.suggestion, face.rejected),
       alternative: allowedChoice(face.alternative, face.rejected) }]
   })

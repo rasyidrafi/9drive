@@ -11,7 +11,8 @@ import { match } from './people/match.js'
 import { pruneHistory, recordOperation } from './people/operations.js'
 import { hasIncompleteIndex, prepare, reconcileAvailability } from './people-source-work.js'
 import { getFace } from './people/match-evidence.js'
-import type { Book } from './people/types.js'
+import { readFace } from './people/storage-rows.js'
+import type { Book, Face } from './people/types.js'
 import { batchRetriever } from './people/sync-matching.js'
 import { claim, decisionKey, defer, enqueue, scheduleEdit, targets, type Target } from './people/work.js'
 import { gatherAvailable } from './people/grouping-deferral.js'
@@ -45,7 +46,7 @@ async function gather(context: Context, batch: Target[]) {
   const retrieve = batchRetriever(context)
   return await gatherAvailable(batch, async (target, proposalUnavailable): Promise<Gathered> => {
     const face = getFace(book.faces, target.id)
-    if (!face || !indexed.has(face.id)) throw conflict()
+    if (!face || face.ignored === true || !indexed.has(face.id)) throw conflict()
     if (proposalUnavailable && face.personId !== null) throw new GroupingDispatchError()
     const evidence = await retrieve(face)
     if (evidence.retry) throw new Error('People evidence temporarily unavailable')
@@ -70,16 +71,55 @@ async function proposeExternal(context: Context, { evidence, target, personId }:
   })
 }
 
-async function hasUnavailableMergeReferences(tx: Tx, { userId, profileId, pairing }: ScopeKey & { pairing: GroupingPairing }) {
+export async function hasUnavailableMergeReferences(tx: Tx, { userId, profileId, pairing }: ScopeKey & { pairing: GroupingPairing }) {
   const { sourceId } = pairing
   const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM ai_people_faces a
     JOIN ai_results r ON r.id=a.result_id AND r.user_id=a.user_id AND r.profile_id=a.profile_id AND r.file_id=a.file_id
     JOIN files f ON f.id=r.file_id AND f.user_id=r.user_id
-    WHERE a.user_id=${userId} AND a.profile_id=${profileId} AND NOT COALESCE(${eligibleResultSql()}, FALSE)
+    WHERE a.user_id=${userId} AND a.profile_id=${profileId} AND a.ignored=FALSE
+      AND NOT COALESCE(${eligibleResultSql()}, FALSE)
     AND (a.cluster_id=${sourceId} OR a.suggestion=${sourceId} OR a.alternative=${sourceId}
       OR EXISTS (SELECT 1 FROM ai_people_rejections rej WHERE rej.user_id=a.user_id AND rej.profile_id=a.profile_id
         AND rej.face_id=a.id AND rej.cluster_id=${sourceId})) LIMIT 1`
   return rows.length > 0
+}
+
+export async function migrateIgnoredRejectionsOutsideBook(tx: Tx, { userId, profileId, sourceId, targetId,
+  representedFaceIds }: ScopeKey & { sourceId: string; targetId: string; representedFaceIds: ReadonlySet<string> }): Promise<Array<{ before: Face; after: Face }>> {
+  const rows = await tx.aiPeopleFace.findMany({
+    where: { userId, profileId, ignored: true, rejections: { some: { clusterId: sourceId } } },
+    include: { rejections: { orderBy: { clusterId: 'asc' }, select: { clusterId: true } } },
+  })
+  const outside = rows.filter(row => !representedFaceIds.has(row.id))
+  if (!outside.length) return []
+  const before = outside.map(readFace)
+  const after = before.map(face => ({ ...face, rejected: [...new Set(face.rejected.map(id => id === sourceId ? targetId : id))] }))
+  const afterById = new Map(after.map(face => [face.id, face]))
+  const faceIds = before.map(face => face.id)
+  await tx.aiPeopleRejection.createMany({
+    data: faceIds.map(faceId => ({ userId, profileId, faceId, clusterId: targetId })),
+    skipDuplicates: true,
+  })
+  await tx.aiPeopleRejection.deleteMany({ where: { userId, profileId, clusterId: sourceId, faceId: { in: faceIds } } })
+  return before.flatMap(face => {
+    const migrated = afterById.get(face.id)
+    return migrated === undefined ? [] : [{ before: face, after: migrated }]
+  })
+}
+
+export function mergeHistoryBooks({ before, after, dormantRejections }: {
+  before: Book; after: Book; dormantRejections: Array<{ before: Face; after: Face }>
+}) {
+  if (!dormantRejections.length) return { before, after }
+  return {
+    before: { ...before, faces: { ...before.faces, ...Object.fromEntries(dormantRejections.map(row => [row.before.id, row.before])) } },
+    after: { ...after, faces: { ...after.faces, ...Object.fromEntries(dormantRejections.map(row => [row.after.id, row.after])) } },
+  }
+}
+
+export function mergeEvidenceResultIds(before: Book, after: Book): string[] {
+  return Object.values(before.faces).filter(face => face.ignored !== true && getFace(after.faces, face.id) !== face)
+    .map(face => face.resultId)
 }
 
 async function commitMerge(
@@ -95,10 +135,13 @@ async function commitMerge(
   if (current.needsReview) return await askAboutNames(tx, { userId, profileId, data, proposal: current })
   if (await hasUnavailableMergeReferences(tx, decision)) return false
   const after = applyMerge(book, { active, merge: pairing })
-  const resultIds = Object.values(book.faces).filter(face => getFace(after.faces, face.id) !== face).map(face => face.resultId)
+  const resultIds = mergeEvidenceResultIds(book, after)
   if (!await evidenceCurrent(tx, { ...decision, resultIds, lock: true })) return false
+  const dormantRejections = await migrateIgnoredRejectionsOutsideBook(tx, { userId, profileId, sourceId: pairing.sourceId,
+    targetId: pairing.personId, representedFaceIds: new Set(Object.keys(book.faces)) })
   const delta = await save(tx, { userId, profileId, before: book, after })
-  await recordOperation(tx, { userId, profileId, revision, kind: 'auto-merge', before: book, after, active, merge: pairing })
+  const history = mergeHistoryBooks({ before: book, after, dormantRejections })
+  await recordOperation(tx, { userId, profileId, revision, kind: 'auto-merge', ...history, active, merge: pairing })
   await scheduleEdit(tx, { userId, profileId, revision, active: data.indexed, ids: Object.keys(delta.faces) })
   return true
 }
@@ -107,7 +150,8 @@ type Current = { book: Book; active: Set<string>; indexed: Set<string> }
 
 function assertCurrent({ book, indexed }: Current, { evidence, target }: Pick<Gathered, 'evidence' | 'target'>): void {
   const face = getFace(book.faces, target.id)
-  if (!face || !indexed.has(target.id) || [...evidence.vectors.keys()].some((id) => !indexed.has(id))) throw conflict()
+  if (!face || face.ignored === true || !indexed.has(target.id) ||
+    [...evidence.vectors.keys()].some((id) => !indexed.has(id))) throw conflict()
 }
 
 function mergeCandidate(

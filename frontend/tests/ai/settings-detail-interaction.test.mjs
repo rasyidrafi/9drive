@@ -6,6 +6,7 @@ import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, MemoryRouter, AdminExtension, SettingsAdministration
 let root, container, calls, builtins, policy
+let stopWatchingThumbnailSession, originalBroadcastChannel, hadBroadcastChannel
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
 const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v1' }
@@ -31,7 +32,14 @@ beforeAll(async () => {
   ;({ AdminExtension } = await vite.ssrLoadModule('/src/modules/ai/settings-machine-learning.tsx'))
   ;({ SettingsAdministration } = await vite.ssrLoadModule('/src/modules/settings/administration.tsx'))
 })
-afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
+afterEach(async () => {
+  if (root) await act(async () => root.unmount())
+  root = undefined; container?.remove()
+  stopWatchingThumbnailSession?.(); stopWatchingThumbnailSession = undefined
+  if (hadBroadcastChannel) globalThis.BroadcastChannel = originalBroadcastChannel
+  else delete globalThis.BroadcastChannel
+  originalBroadcastChannel = undefined; hadBroadcastChannel = undefined
+})
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
 test('AI results reserve a row per visible section and announce loading without visible text', async () => {
@@ -1418,10 +1426,20 @@ test('video markers only seek verified faces and never persist across a file swi
   assert.deepEqual(controls.markers, [])
 })
 
-test('ignoring and restoring one sampled face preserves other rows and the open disclosure', async () => {
+test('ignoring and restoring one sampled face preserves other rows and clears stale labels', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const { watchThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
   const task = 'face.analysis'
   const requests = []
+  const broadcasts = []
+  hadBroadcastChannel = Object.hasOwn(globalThis, 'BroadcastChannel')
+  originalBroadcastChannel = globalThis.BroadcastChannel
+  globalThis.BroadcastChannel = class {
+    constructor(name) { this.name = name }
+    postMessage(message) { broadcasts.push(message) }
+    close() {}
+  }
+  stopWatchingThumbnailSession = watchThumbnailSession()
   let ignored = false
   let changed = false
   let revision = 7
@@ -1441,21 +1459,32 @@ test('ignoring and restoring one sampled face preserves other rows and the open 
     return Response.json({ tasks: [{ task, jobs: [resultJob(task, { detections: [detection(detectedFace, frames)] }, { multiFrame: true })] }] })
   }
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
-  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
+  let boxes = []
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: next => { boxes = next } })))
   await act(async () => button('Face & object detection').click())
   const row = (index) => container.querySelectorAll('ol li')[index]
   const clickRow = (index, text) => act(async () => [...row(index).querySelectorAll('button')].find(control => control.textContent === text).click())
   await clickRow(1, 'Assign Face')
-  assert.match(document.querySelector('dialog').textContent, /Assign faces.*Unassigned.*Existing person.*New person.*Assign faces/)
+  assert.match(document.querySelector('dialog').textContent, /Assign faces.*Existing person.*New person.*Ignore.*Assign faces/)
   await act(async () => [...document.querySelectorAll('dialog button')].find(control => control.textContent === 'Cancel').click())
+  await clickRow(1, 'Show')
+  assert.deepEqual(boxes.map(box => box.label), ['Ada'])
   await clickRow(1, 'Ignore face')
+  assert.match(document.querySelector('dialog').textContent, /Only this face in the selected frame will be ignored.*Other faces and the original file are unchanged/)
   await act(async () => [...document.querySelectorAll('dialog button')].find(control => control.textContent === 'Ignore face').click())
   assert.match(row(0).textContent, /Ada.*Assign Face/)
-  assert.match(row(1).textContent, /Unnamed faceRestore/)
+  assert.match(row(1).textContent, /Ignored faceRestore/)
+  assert.doesNotMatch(row(1).textContent, /Unnamed face/)
   assert.ok(row(1).querySelector('[aria-label="Ignored face"]'))
+  assert.deepEqual(boxes, [])
+  assert.deepEqual(broadcasts, ['people-changed'])
   await clickRow(1, 'Restore')
+  assert.match(document.querySelector('dialog').textContent, /Only this face in the selected frame will return to Unassigned.*previous assignment will not be restored/)
+  assert.equal(requests.length, 1)
+  await act(async () => [...document.querySelectorAll('dialog button')].find(control => control.textContent === 'Restore face').click())
   assert.match(row(0).textContent, /Ada/)
   assert.match(row(1).textContent, /Unnamed face.*Assign Face/)
+  assert.deepEqual(broadcasts, ['people-changed', 'people-changed'])
   assert.deepEqual(requests, [
     { id: 'track', revision: 7, frameIndex: 1, action: { type: 'ignore' } },
     { id: 'sample', revision: 8, frameIndex: 1, action: { type: 'restore' } },

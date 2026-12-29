@@ -20,6 +20,12 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   const allAlbums = async () => [...await albums(), ...await albums(true)]
   const history = async () => (await status()).history
   const observation = (file, view) => until(async () => (await faces(view)).find(face => face.fileId === file.id), `${view} fixture`)
+  const fileFaces = async file => {
+    const { tasks } = await call(`/system/ai/files/${file.id}/results`, A)
+    const task = tasks.find(row => row.task === 'face.analysis')
+    return (task?.jobs ?? []).flatMap(job => job.output?.detections ?? [])
+      .flatMap(track => track.frames ?? []).flatMap(frame => frame.person ? [{ ...frame.person, frameIndex: frame.frameIndex }] : [])
+  }
   const settled = label => until(async () => {
     const value = await status()
     return value.healthy && !value.pending && !value.failed && value
@@ -29,7 +35,7 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
       if (Boolean(album.provisional) === provisional && album.photoCount === files.length && hasFiles(await faces('person', album.id), files)) return album
     }
   }, provisional ? 'provisional pair' : 'established album')
-  const thumbnail = (face, token = A) => fetch(`http://frontend/api/system/ai/people/faces/${face.id}/thumbnail`, {
+  const thumbnail = (face, token = A, ignored = false) => fetch(`http://frontend/api/system/ai/people/faces/${face.id}/thumbnail${ignored ? '?ignored=1' : ''}`, {
     headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000),
   })
 
@@ -156,6 +162,73 @@ export async function peopleSmoke({ A, B, call, until, makeWorker, runJob, uploa
   const cleared = await status()
   assert.ok(!cleared.enabled && !cleared.canUndo && !cleared.pending && !cleared.processed && !cleared.history.length)
   await pollSearch(A, firstImage, 0, rows => rows.some(row => row.fileId === second.id), 'People reset preserves image embeddings')
+
+  // Leave one isolated disposable observation for people-browser.mjs. It stays out of the
+  // named fixture albums and lets both stages exercise the real per-frame disposition UI.
+  await policy(true)
+  const ignoreFixtureName = 'people-ignore-roundtrip.png'
+  const ignoreFixture = { id: await upload(A, ignoreFixtureName, 71) }
+  ignoreFixture.resultId = await runJob(A, worker, ignoreFixtureName, faceResult([basis(7)]))
+  const ignoreFace = await observation(ignoreFixture, 'unassigned')
+  await action({ type: 'create', ids: [ignoreFace.id], name: 'Ignore regression face' })
+  const ignoreAlbum = await albumFor([ignoreFixture])
+  assert.ok((await faces('person', ignoreAlbum.id)).some(face => face.id === ignoreFace.id && face.confirmed),
+    'fixture begins assigned so Restore must not reinstate the old person')
+  const initiallyAssigned = await until(async () => (await fileFaces(ignoreFixture)).find(face => face.id === ignoreFace.id),
+    'assigned file details face')
+  assert.equal(initiallyAssigned.personId, ignoreAlbum.id)
+  assert.equal((await thumbnail(initiallyAssigned)).status, 200, 'assigned frame thumbnail')
+
+  const ignoreWrite = await until(async () => {
+    const revision = (await status()).revision
+    const saved = await pp('/actions', { revision, action: { type: 'ignore', ids: [ignoreFace.id] } }, [200, 409])
+    if (!saved) return false
+    assert.equal(saved.revision, revision + 1, 'bulk Ignore advances People revision once')
+    return { revision, saved }
+  }, 'bulk Ignore action')
+  const ignoredFace = await until(async () => {
+    const row = (await fileFaces(ignoreFixture)).find(face => face.id === ignoreFace.id)
+    return row?.ignored && row.personId === null && row.name === null && row.revision === ignoreWrite.saved.revision ? row : false
+  }, 'ignored file details face')
+  const ignoredPage = await pp(`/faces?view=ignored&profileId=${profileId}&limit=100`)
+  assert.ok(ignoredPage.items.some(face => face.id === ignoreFace.id && face.ignored), 'ignored face is present in the dedicated API list')
+  const unassignedAfterIgnore = await pp(`/faces?view=unassigned&profileId=${profileId}&limit=100`)
+  assert.ok(!unassignedAfterIgnore.items.some(face => face.id === ignoreFace.id), 'ignored face leaves Unassigned')
+  assert.equal((await thumbnail(ignoredFace)).status, 404, 'normal thumbnail access rejects an ignored face')
+  const ignoredThumbnail = await thumbnail(ignoredFace, A, true)
+  assert.equal(ignoredThumbnail.status, 200, 'ignored-list thumbnail access')
+  assert.match(ignoredThumbnail.headers.get('content-type') ?? '', /^image\/webp/)
+
+  await pp('/actions', { revision: ignoreWrite.revision, action: { type: 'restore', ids: [ignoreFace.id] } }, 409)
+  const stillIgnored = (await fileFaces(ignoreFixture)).find(face => face.id === ignoreFace.id)
+  assert.ok(stillIgnored?.ignored, 'stale Restore leaves the face ignored')
+
+  const restoreWrite = await until(async () => {
+    const revision = (await status()).revision
+    const saved = await pp('/actions', { revision, action: { type: 'restore', ids: [ignoreFace.id] } }, [200, 409])
+    if (!saved) return false
+    assert.equal(saved.revision, revision + 1, 'bulk Restore advances People revision once')
+    return saved
+  }, 'bulk Restore action')
+  assert.ok(restoreWrite.revision > ignoreWrite.saved.revision)
+  const restoredFace = await until(async () => {
+    const row = (await fileFaces(ignoreFixture)).find(face => face.id === ignoreFace.id)
+    return row && !row.ignored && row.personId === null && row.name === null ? row : false
+  }, 'restored file details face')
+  const unassignedAfterRestore = await pp(`/faces?view=unassigned&profileId=${profileId}&limit=100`)
+  assert.ok(unassignedAfterRestore.items.some(face => face.id === ignoreFace.id), 'Restore returns the face to Unassigned')
+  const ignoredAfterRestore = await pp(`/faces?view=ignored&profileId=${profileId}&limit=100`)
+  assert.ok(!ignoredAfterRestore.items.some(face => face.id === ignoreFace.id), 'Restore removes the face from the Ignored list')
+  assert.equal(restoredFace.personId, null, 'Restore does not reinstate its old person')
+  assert.equal((await thumbnail(restoredFace)).status, 200, 'restored frame thumbnail')
+  assert.equal((await thumbnail(restoredFace, A, true)).status, 404, 'ignored thumbnail scope closes after Restore')
+
+  // The browser stage begins assigned so it can verify detachment in File details.
+  await action({ type: 'create', ids: [ignoreFace.id], name: 'Ignore regression face' })
+  const browserFixtureFace = await until(async () => (await fileFaces(ignoreFixture)).find(face =>
+    face.id === ignoreFace.id && face.personId !== null && face.name === 'Ignore regression face'), 'assigned browser regression face')
+  assert.ok(browserFixtureFace.personId, 'browser fixture starts assigned')
+
   await call(`/system/ai/workers/${worker.workerId}`, A, { status: 'revoked' }, 200, undefined, 'PATCH')
-  console.log('OK: People consent, discovery, review, correction, automatic merge and undo, deletion, and image embedding')
+  console.log('OK: People consent, discovery, review, correction, Ignore/Restore, automatic merge and undo, deletion, and image embedding')
 }

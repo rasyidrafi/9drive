@@ -9,7 +9,7 @@ import { loadSources } from './vector-source.js'
 import type { Space } from './vector/types.js'
 import type { PeopleConfig } from './people/config.js'
 import { LINKAGE_LIMIT } from './people/linkage.js'
-import { applyLinkage, linkagePlan } from './people/linkage-book.js'
+import { applyLinkage, linkagePlan, linkageWork } from './people/linkage-book.js'
 import { lockWorkScope, scopeWhere, type WorkSnapshot } from './people/scope-work.js'
 import { belongsToScope, canonicalFaces } from './people/sync-matching.js'
 import type { Book } from './people/types.js'
@@ -38,7 +38,8 @@ export async function evidenceCurrent(tx: Tx, { userId, profileId, space, result
 }
 
 async function vectorsFor({ context, book, resultIds }: Snapshot) {
-  const rows = new Map(Object.values(book.faces).filter(face => face.sampleIndex === undefined).map(face => [face.id, face]))
+  const rows = new Map(Object.values(book.faces).filter(face => face.ignored !== true && face.sampleIndex === undefined)
+    .map(face => [face.id, face]))
   const vectors = new Map<string, number[]>()
   for (const source of await loadSources(context.userId, resultIds)) {
     if (!belongsToScope(source, context)) throw conflict()
@@ -70,8 +71,8 @@ function linkageBook({ book, active, indexed }: Awaited<ReturnType<typeof invent
   const canonical = Object.values(book.faces).filter(face => face.sampleIndex === undefined && face.ignored !== true)
   if (canonical.length > LINKAGE_LIMIT || canonical.length !== indexed.size) return
   // WHY: Manual samples have no vector but can veto co-visible matches to their assigned person.
-  const faces = Object.fromEntries(Object.entries(book.faces).filter(([id, face]) => indexed.has(id) ||
-    (active.has(id) && face.sampleIndex !== undefined && face.personId !== null)))
+  const faces = Object.fromEntries(Object.entries(book.faces).filter(([id, face]) => face.ignored !== true &&
+    (indexed.has(id) || (active.has(id) && face.sampleIndex !== undefined && face.personId !== null))))
   return { ...book, faces }
 }
 
@@ -82,8 +83,8 @@ async function snapshotFor(context: Context, batch: Target[]): Promise<Snapshot 
   const book = linkageBook(await inventory(prisma, { userId, profileId, config }))
   if (!book) return
   const faces = Object.values(book.faces).filter(face => face.sampleIndex === undefined)
-  const pending = faces.filter(face => face.personId === null).map(face => face.id)
-  if (!batch.some(row => pending.includes(row.id))) return
+  const pending = linkageWork(book, batch.map(row => row.id))
+  if (!pending) return
   return { context, book, pending, resultIds: [...new Set(faces.map(face => face.resultId))] }
 }
 

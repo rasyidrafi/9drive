@@ -45,7 +45,7 @@ function eligibleReferences(faces: Face[], active: Input['active']): Map<string,
 }
 
 function evidence(book: Book, input: Input): Group[] {
-  const faces = Object.values(book.faces)
+  const faces = Object.values(book.faces).filter((face) => !face.ignored)
   const refs = eligibleReferences(faces, input.active)
   const groups = new Map<string, Group>()
   for (const id of candidateIds(faces, input)) {
@@ -154,7 +154,7 @@ function scopedProposal(book: Book, input: Input) {
 }
 
 function bookProfile(book: Book) {
-  const faces = Object.values(book.faces)
+  const faces = Object.values(book.faces).filter((face) => !face.ignored)
   const profileId = faces.at(0)?.space
   if (profileId !== undefined && peoplePolicyVersion(profileId) !== undefined &&
     faces.every(face => face.space === profileId)) return profileId
@@ -165,9 +165,16 @@ export function proposeMerge(book: Book, input: Input) {
   const profileId = bookProfile(book)
   if (profileId === undefined) return
   const dimension = getProfile(profileId)?.dimension
-  if (dimension === undefined || [...input.vectors].some(([id, value]) =>
-    !Object.hasOwn(book.faces, id) || !matchingVector(value, dimension))) return
-  return withPeoplePolicy(profileId, () => scopedProposal(book, input))
+  if (dimension === undefined) return
+  const vectors = new Map<string, number[]>()
+  for (const [id, value] of input.vectors) {
+    if (!Object.hasOwn(book.faces, id)) return
+    const face = book.faces[id]
+    if (face.ignored === true) continue
+    if (!matchingVector(value, dimension)) return
+    vectors.set(id, value)
+  }
+  return withPeoplePolicy(profileId, () => scopedProposal(book, { ...input, vectors }))
 }
 
 export function applyMerge(

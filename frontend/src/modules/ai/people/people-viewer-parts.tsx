@@ -66,7 +66,7 @@ export function PhotoViewerFaceList({ faces, selectedIds, onToggleFace }: {
           <li key={face.id}>
             <button type="button" aria-pressed={selected} aria-label={`${selected ? 'Deselect' : 'Select'} face — ${stateText}`} onClick={() => onToggleFace(face.id)}
               className={cn('block overflow-hidden rounded-lg ring-offset-2 ring-offset-surface', selected && 'ring-2 ring-accent')}>
-              <span className="block size-20"><Thumbnail id={face.id} alt="" className="size-full" /></span>
+              <span className="block size-20"><Thumbnail id={face.id} alt="" ignored={face.ignored === true} className="size-full" /></span>
             </button>
             <span className="mt-1 block max-w-20 truncate text-[11px] text-dim" title={stateText}>{stateText}</span>
           </li>

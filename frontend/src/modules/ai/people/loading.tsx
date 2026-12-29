@@ -21,6 +21,7 @@ const tabSkeletons = [
   { id: 'people', width: 54 },
   { id: 'review', width: 84 },
   { id: 'unassigned', width: 89 },
+  { id: 'ignored', width: 55 },
 ]
 
 export function PeopleGridLoading({
@@ -66,12 +67,11 @@ function AlbumContentBones({ frames, count = ALBUM_SKELETON_COUNT }: { frames: b
       </div>)}
     </div>
   )
-  return <div className="album-days"><section>
-    <div className="mb-3 flex h-6 items-center"><Bone w={168} h={16} /></div>
+  return <div className="album-days">
     <div className="album-grid">
       {slots.map(slot => <div key={slot} className="album-tile aspect-square"><Bone className="size-full" /></div>)}
     </div>
-  </section></div>
+  </div>
 }
 
 export function AlbumContentLoading({ frames, total }: { frames: boolean; total?: number }) {

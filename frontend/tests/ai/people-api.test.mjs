@@ -14,14 +14,14 @@ const bundle = await build({
   plugins: [{
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,
-    load: (id) => id === `\0${entry}` ? `export * from '@/modules/ai/people/api'` : null,
+    load: (id) => id === `\0${entry}` ? `export * from '@/modules/ai/people/api'; export * from '@/modules/ai/people/people-format'` : null,
   }],
   build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const {
   PEOPLE_PAGE_SIZE, clampOffset, createPeopleApi, errorStatus, faceDateLabel, faceThumbnailPath, facesPath,
-  groupFacesByFile, isStaleError, peoplePath, personLabel, pruneFaceSelection, root,
+  faceStateText, groupFacesByFile, isStaleError, peopleLiveSummary, peoplePath, personLabel, pruneFaceSelection, root, successText,
   selectedFaces, toggleFaceSelection, uniqueFileIds,
 } = await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)
 
@@ -48,10 +48,13 @@ test('people and face list paths keep hidden, search, view and paging explicit',
     '/system/ai/people/people?hidden=0&offset=40&limit=40&revision=3&mode=byProfile&profileId=model-s')
   assert.equal(facesPath({ view: 'review', personId: null, offset: 0 }), '/system/ai/people/faces?view=review&offset=0&limit=40')
   assert.equal(facesPath({ view: 'unassigned', personId: null, offset: 40 }), '/system/ai/people/faces?view=unassigned&offset=40&limit=40')
+  assert.equal(facesPath({ view: 'ignored', personId: null, profileId: 'model-a', offset: 0 }), '/system/ai/people/faces?view=ignored&offset=0&limit=40&profileId=model-a')
   assert.equal(facesPath({ view: 'person', personId: 'p/1', offset: 0 }), '/system/ai/people/faces?view=person&offset=0&limit=40&personId=p%2F1')
   assert.equal(facesPath({ view: 'identity', personId: 'p/1', offset: 40, revision: 3 }), '/system/ai/people/faces?view=identity&offset=40&limit=40&revision=3&personId=p%2F1')
   assert.throws(() => facesPath({ view: 'person', personId: null, offset: 0 }), /person is required/i)
   assert.equal(faceThumbnailPath({ id: 'face/1' }), '/system/ai/people/faces/face%2F1/thumbnail')
+  assert.equal(faceThumbnailPath({ id: 'face/1', ignored: true }), '/system/ai/people/faces/face%2F1/thumbnail?ignored=1')
+  assert.equal(faceThumbnailPath({ id: 'face-1', frameIndex: 2, ignored: true }), '/system/ai/people/faces/face-1/thumbnail?frame=2&ignored=1')
 })
 
 test('people api validates payloads and keeps names out of URLs', async () => {
@@ -91,6 +94,30 @@ test('people api rejects malformed lists instead of rendering fabricated people'
     items: [face({ alternative: person({ provisional: undefined }) })], total: 1, revision: 0, person: null,
   }) })
   await assert.rejects(badAlternative.listFaces({ view: 'review', personId: null, offset: 0 }), /Invalid face list/)
+})
+
+test('face disposition actions keep their IDs and optional face fields are validated', async () => {
+  const calls = []
+  const actions = [
+    { type: 'ignore', ids: ['face-1'] },
+    { type: 'restore', ids: ['face-1'] },
+    { type: 'unassign', ids: ['face-1'] },
+    { type: 'resume', ids: ['face-1'] },
+  ]
+  const api = createPeopleApi({ fetchJson: async (path, options) => {
+    calls.push([path, JSON.parse(options.body)])
+    return { revision: 2 }
+  } })
+  for (const action of actions) await api.postAction({ revision: 1, action })
+  assert.deepEqual(calls, actions.map(action => ['/system/ai/people/actions', { revision: 1, action }]))
+
+  const valid = face({ ignored: true, frameCount: 1 })
+  assert.deepEqual((await createPeopleApi({ fetchJson: async () => ({ items: [valid], total: 1, revision: 2, person: null }) })
+    .listFaces({ view: 'ignored', personId: null, offset: 0 })).items, [valid])
+  for (const invalidFace of [face({ ignored: 'yes' }), face({ frameCount: 0 }), face({ frameCount: -1 }), face({ frameCount: 1.5 })]) {
+    await assert.rejects(createPeopleApi({ fetchJson: async () => ({ items: [invalidFace], total: 1, revision: 2, person: null }) })
+      .listFaces({ view: 'ignored', personId: null, offset: 0 }), /Invalid face list/)
+  }
 })
 
 test('album files are optional and validated when present', async () => {
@@ -186,6 +213,15 @@ test('labels stay neutral and dates never invent a capture time', () => {
   assert.ok(faceDateLabel('2026-01-02T03:04:05.000Z'))
   assert.equal(faceDateLabel(''), null)
   assert.equal(faceDateLabel('not-a-date'), null)
+})
+
+test('ignored state and disposition feedback use explicit labels', () => {
+  assert.equal(faceStateText(face({ ignored: true, skipped: true, personId: 'person-1' })), 'Ignored face')
+  assert.equal(successText({ type: 'ignore', ids: ['face-1'] }), 'Faces ignored.')
+  assert.equal(successText({ type: 'restore', ids: ['face-1'] }), 'Faces restored to Unassigned.')
+  assert.equal(successText({ type: 'unassign', ids: ['face-1'] }), 'Faces returned to Unassigned.')
+  assert.equal(successText({ type: 'resume', ids: ['face-1'] }), 'Matching resumed for those faces.')
+  assert.equal(peopleLiveSummary({ view: 'ignored', total: 0, hidden: false, query: '', status: null, facesTotal: 2 }), '2 ignored faces')
 })
 
 test('timeline grouping keeps one entry per photo and preserves first-seen order', () => {

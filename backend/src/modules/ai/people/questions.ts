@@ -5,7 +5,7 @@ import type { views } from './views.js'
 
 function evidenceKey({ book, active }: Inventory, { personId, sourceId }: Merge) {
   const decisions = Object.values(book.faces)
-    .filter(face => active.has(face.id) && (face.personId === personId || face.personId === sourceId ||
+    .filter(face => !face.ignored && active.has(face.id) && (face.personId === personId || face.personId === sourceId ||
       face.rejected.includes(personId) || face.rejected.includes(sourceId)))
     .map(face => [face.id, face.personId, face.confirmed, face.core, face.rejected])
   const clusters = [personId, sourceId].map(id => {

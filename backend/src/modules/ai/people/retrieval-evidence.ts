@@ -1,6 +1,6 @@
 import { peoplePolicy } from './policy.js'
 import { coVisible, cosine, isCoreCandidate } from './match-evidence.js'
-import { isAnchor, isIndependent, quality } from './representatives.js'
+import { hasVectorEvidence, isAnchor, isIndependent, quality } from './representatives.js'
 import type { Face } from './types.js'
 
 export { cosine }
@@ -8,9 +8,10 @@ export { cosine }
 type Entry = { face: Face; score: number }
 
 export function reciprocalEndpoints<T extends Entry>(entries: readonly T[], target: Face): T[] {
-  if (!isCoreCandidate(target)) return []
+  if (!hasVectorEvidence(target) || !isCoreCandidate(target)) return []
   return entries.filter(({ face, score }) =>
-    face.space === target.space && score >= peoplePolicy(target.space).create && isCoreCandidate(face) && isIndependent(face, target))
+    hasVectorEvidence(face) && face.space === target.space && score >= peoplePolicy(target.space).create &&
+    isCoreCandidate(face) && isIndependent(face, target))
 }
 
 function roles(face: Face) {
@@ -23,7 +24,7 @@ export function diverseEvidence<T extends Entry>(entries: readonly T[], origin: 
   const seen = new Set<string>()
   const unassigned = new Map<string, Face[]>()
   return entries.filter(({ face }) => {
-    if (face.space !== origin.space) return false
+    if (!hasVectorEvidence(face) || face.space !== origin.space) return false
     let distinct = isIndependent(origin, face) && addUnassigned(unassigned, face)
     for (const key of roles(face)) {
       const tag = JSON.stringify([...key, evidenceSource(face)])

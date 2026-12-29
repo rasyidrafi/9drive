@@ -15,15 +15,18 @@ export type Face = {
   suggestion: Person | null
   alternative: Person | null
   skipped: boolean
+  ignored?: boolean
   date: string
   slot: number
   fileIndex?: number
   timestampMs?: number | null
+  frameCount?: number
 }
 
 export type Action =
   | { type: 'create'; ids: string[]; name?: string }
   | { type: 'confirm' | 'reject' | 'move'; ids: string[]; personId: string }
+  | { type: 'ignore' | 'restore' | 'unassign' | 'resume'; ids: string[] }
   | { type: 'skip' | 'split'; ids: string[] }
   | { type: 'rename'; personId: string; name: string }
   | { type: 'hide'; personId: string; hidden: boolean }
@@ -72,9 +75,11 @@ function validFaceDecision(value: Record<string, unknown>): boolean {
       (validPerson(person) && person.kind === 'cluster' && person.profileIds[0] === value.profileId))
 }
 
-function validFrameFields(value: Record<string, unknown>): boolean {
+function validFaceOptionalFields(value: Record<string, unknown>): boolean {
   return (value.fileIndex === undefined || isCount(value.fileIndex)) &&
-    (value.timestampMs === undefined || value.timestampMs === null || isCount(value.timestampMs))
+    (value.timestampMs === undefined || value.timestampMs === null || isCount(value.timestampMs)) &&
+    (value.frameCount === undefined || (isCount(value.frameCount) && value.frameCount >= 1)) &&
+    (value.ignored === undefined || typeof value.ignored === 'boolean')
 }
 
 function validFace(value: unknown): value is Face {
@@ -86,7 +91,7 @@ function validFace(value: unknown): value is Face {
     (value.personId === null || isId(value.personId)) &&
     validFaceDecision(value) &&
     typeof value.date === 'string' &&
-    isCount(value.slot) && validFrameFields(value)
+    isCount(value.slot) && validFaceOptionalFields(value)
   )
 }
 

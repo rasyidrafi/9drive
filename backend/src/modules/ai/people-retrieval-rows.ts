@@ -5,6 +5,7 @@ import type { Space } from './vector/types.js'
 import { peoplePolicy } from './people/policy.js'
 import { isIndependent } from './people/representatives.js'
 import type { Face } from './people/types.js'
+import { publishedIgnoredOnlyResultSql } from './people-source-work.js'
 
 export type RetrievalScope = { userId: string; space: Space; scopeEpoch: number; revision: number }
 
@@ -35,7 +36,7 @@ export async function isIndexCurrent(scope: RetrievalScope) {
       LEFT JOIN ai_vector_entries e ON ${checkpoint}
       LEFT JOIN ai_people_sources s ON s.result_id = r.id AND s.user_id = r.user_id
         AND s.profile_id = r.profile_id AND s.file_id = r.file_id
-      WHERE ${eligibleResults(scope)} AND (
+      WHERE ${eligibleResults(scope)} AND NOT ${publishedIgnoredOnlyResultSql()} AND (
         e.result_id IS NULL OR e.source_updated_at <> r.completed_at OR e.collection <> ${scope.space.collection}
         OR e.state <> 'indexed' OR s.result_id IS NULL OR s.version <> r.completed_at OR s.available = FALSE
       )

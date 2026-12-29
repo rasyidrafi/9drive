@@ -22,7 +22,7 @@ test('scoped People reads use the owner, profile and requested results; failed i
       assert.match(sql.join(''), /e\.state='indexed'/)
       assert.match(sql.join(''), /r\.user_id=.*AND r\.profile_id=/)
       return [{ id: 'result', fileId: 'file', version,
-        status: 'active', deletedAt: null, date: version, saved: version, ready: 0 }]
+        status: 'active', deletedAt: null, date: version, saved: version, available: 1, ready: 0 }]
     },
     aiPeopleFace: { findMany: ({ where, include }: { where: unknown; include: unknown }) => {
       assert.deepEqual(where, { ...scope, resultId: { in: ['result'] } })
@@ -78,10 +78,23 @@ test('People save writes only the changed scoped face row, not sibling observati
   await save(tx, { ...scope, before, after })
   assert.deepEqual(updates, [{
     where: { ...scope, id: face.id, resultId: 'result', fileId: 'file', slot: 0 },
-    data: { clusterId: 'person', confirmed: false, core: true, suggestion: null, alternative: null, skipped: false },
+    data: { clusterId: 'person', confirmed: false, core: true, suggestion: null, alternative: null, skipped: false, ignored: false },
   }])
   await assert.rejects(save(tx, { ...scope, profileId: 'another-profile', before, after }), /changed/)
   assert.equal(updates.length, 1)
+})
+
+test('live ignored observations are kept in the ignored inventory and excluded from active', async () => {
+  const ignored = { ...face, id: digest('ignored'), personId: null, confirmed: false, core: false, ignored: true }
+  const tx = {
+    $queryRaw: () => [{ id: 'result', fileId: 'file', version, status: 'active', deletedAt: null, date: version, saved: version, available: 1, ready: 0 }],
+    aiPeopleFace: { findMany: () => [{ ...faceData('owner', ignored), rejections: [] }] },
+    aiCluster: { findMany: () => [] },
+  } as unknown as Tx
+  const data = await inventory(tx, { ...scope, config })
+  assert.deepEqual([...data.active], [])
+  assert.deepEqual([...(data.ignored ?? [])], [ignored.id])
+  assert.equal(data.book.faces[ignored.id]?.ignored, true)
 })
 
 test('People save moves vetoes on merge and restores them on undo without touching unrelated vetoes', async () => {

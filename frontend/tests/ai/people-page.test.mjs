@@ -43,6 +43,7 @@ export function getPeopleStatus(options) { return peopleApi.getStatus(options) }
 export function postPeopleAction(options) { return peopleApi.postAction(options) }
 `
 const pagePath = fileURLToPath(new URL('../../src/modules/ai/people/page.tsx', import.meta.url))
+const collectionsPath = fileURLToPath(new URL('../../src/modules/ai/people/people-collections.ts', import.meta.url))
 const bundle = await build({
   configFile: false,
   envFile: false,
@@ -66,6 +67,7 @@ const bundle = await build({
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
 const PeoplePage = (await import(`data:text/javascript;base64,${Buffer.from(output.find((item) => item.type === 'chunk').code).toString('base64')}`)).default
 const source = await readFile(pagePath, 'utf8')
+const collections = await readFile(collectionsPath, 'utf8')
 
 test('people page bundles offline and default-exports the component', () => {
   assert.equal(typeof PeoplePage, 'function')
@@ -73,10 +75,10 @@ test('people page bundles offline and default-exports the component', () => {
 })
 
 test('people page keeps the sibling controls contract and revision-safe writes', () => {
-  assert.match(source, /import \{ FaceControls \} from '\.\/controls'/)
+  assert.match(source, /import \{ FaceSelectionBar, PeopleViewContent \} from '\.\/people-face-parts'/)
   assert.match(source, /<AlbumHeader person=\{detailPerson\} revision=\{data\.faces\.data\?\.revision \?\? null\} run=\{run\} busy=\{controlsBusy\}/)
   assert.match(source, /<AlbumViewer\b[^>]*data=\{data\} person=\{person\}/)
-  assert.match(source, /<FaceControls compact faces=\{chosenFaces\} person=\{owner\}/)
+  assert.match(source, /<FaceSelectionBar data=\{data\} person=\{detailPerson\} run=\{run\} busy=\{busy\}/)
   assert.match(source, /peopleApi\.postAction\(\{ revision, action, signal \}\)/)
   assert.match(source, /isStaleError\(error\)/)
   assert.match(source, /listRevision: currentPage\?\.revision/)
@@ -89,4 +91,11 @@ test('people page covers grid, search, hidden, review, unassigned, detail and vi
   ]) assert.ok(source.includes(needle), `missing: ${needle}`)
   assert.match(source, /if \(data.selection.selectedIds.size\) data.selection.toggleFace\(face.id\)\s+else data.viewer.openPhoto\(face.fileId\)/)
   assert.ok(source.includes('FetchedFileInfo'))
+})
+
+test('ignored is a URL-backed face view with an explicit fourth tab', () => {
+  assert.match(source, /PeopleViewButton value="ignored" label="Ignored" active=\{nav\.view === 'ignored'\}/)
+  assert.match(collections, /tab === 'review' \|\| tab === 'unassigned' \|\| tab === 'ignored'/)
+  assert.match(collections, /const setView = \(next: MainView\) => updateUrl/)
+  assert.match(collections, /const scope = JSON\.stringify\(\[nav\.view, nav\.identityId, nav\.detailPersonId, nav\.profileId/)
 })

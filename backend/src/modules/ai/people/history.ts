@@ -7,13 +7,21 @@ import type { Book, Face, Person } from './types.js'
 import { parseOperation } from './undo-entry.js'
 
 export function operationEntry(before: Book, { after, merge }: { after: Book; merge?: Merge }) {
+  const previous = inverse(before, after)
+  const applied = inverse(after, before)
+  const dormantRejections = merge === undefined ? [] : Object.values(previous.faces).flatMap((face) => {
+    const merged = applied.faces[face.id]
+    return face.ignored === true && merged.ignored === true &&
+      !isDeepStrictEqual(face.rejected, merged.rejected) ? [face.id] : []
+  })
   return structuredClone({
-    before: inverse(before, after),
-    after: inverse(after, before),
+    before: previous,
+    after: applied,
     ...(merge && { merge: {
       personId: merge.personId,
       sourceId: merge.sourceId,
       targetMembers: Object.values(before.faces).filter((face) => face.personId === merge.personId).map((face) => face.id),
+      ...(dormantRejections.length > 0 ? { dormantRejections } : {}),
     } }),
   })
 }
@@ -89,6 +97,24 @@ function sameSource(left: Face, right: Face): boolean {
     left.slot === right.slot && left.space === right.space
 }
 
+function ignored(face: Face): boolean {
+  return face.ignored === true
+}
+
+function validateUndoBoundary(book: Book, operation: Operation) {
+  const appliedFaces = new Map(Object.entries(operation.after.faces))
+  const currentFaces = new Map(Object.entries(book.faces))
+  for (const [id, before] of Object.entries(operation.before.faces)) {
+    const after = appliedFaces.get(id)
+    if (after === undefined) continue
+    if (ignored(before) !== ignored(after)) conflict('Ignore and Restore changes cannot be undone.')
+    const current = currentFaces.get(id)
+    if (current === undefined || !sameSource(after, current)) continue
+    if (ignored(current) !== ignored(after)) conflict('a later Ignore or Restore changed this face.')
+    if (!isDeepStrictEqual(current.frames ?? [], after.frames ?? [])) conflict('a later frame edit changed this face.')
+  }
+}
+
 function reviewChanged(current: Face, applied: Face): boolean {
   return current.skipped !== applied.skipped || current.suggestion !== applied.suggestion ||
     current.alternative !== applied.alternative
@@ -147,22 +173,57 @@ function originalDecision(current: Face, { before, after }: Saved<ReadonlyMap<st
     ? { before: saved, after: applied } : null
 }
 
+function restoreDormantRejections(current: Face, { saved, merge, marked }: {
+  saved: Saved<Face> | null; merge: Operation['merge']; marked: ReadonlySet<string>
+}): Face {
+  if (saved === null || merge === undefined || saved.before.ignored !== true) return current
+  const changed = !isDeepStrictEqual(saved.before.rejected, saved.after.rejected)
+  if (!marked.has(current.id) && (merge.dormantRejections !== undefined || !changed)) return current
+  return { ...current, rejected: restoreRejections(current, saved) }
+}
+
+function isLaterAddition(current: Face, { active, merge, decision, originalTargetMembers }: {
+  active: ReadonlySet<string>
+  merge: Operation['merge']
+  decision: Saved<Face> | null
+  originalTargetMembers: ReadonlySet<string>
+}) {
+  return active.has(current.id) && merge !== undefined && current.personId === merge.personId &&
+    decision?.before.personId !== merge.sourceId && !originalTargetMembers.has(current.id)
+}
+
+function restoreOperationFace(current: Face, { operation, decisions, people, active, originalTargetMembers, dormantRejections }: {
+  operation: Operation
+  decisions: { before: ReadonlyMap<string, Face>; after: ReadonlyMap<string, Face> }
+  people: Map<string, Person>
+  active: ReadonlySet<string>
+  originalTargetMembers: ReadonlySet<string>
+  dormantRejections: ReadonlySet<string>
+}) {
+  const original = originalDecision(current, decisions)
+  const dormant = operation.merge !== undefined && original?.before.ignored === true
+  const decision = active.has(current.id) && !dormant ? original : null
+  const face = restoreDormantRejections(decision ? restoreFace(current, decision) : { ...current }, {
+    saved: original, merge: operation.merge, marked: dormantRejections,
+  })
+  const laterAddition = isLaterAddition(current, {
+    active, merge: operation.merge, decision, originalTargetMembers,
+  })
+  repairFace(face, { people, laterAddition })
+  return face
+}
+
 function restoreFaces(book: Book, { operation, people, active }: {
   operation: Operation; people: Map<string, Person>; active: ReadonlySet<string>
 }) {
   const { before, after, merge } = operation
   const decisions = { before: new Map(Object.entries(before.faces)), after: new Map(Object.entries(after.faces)) }
   const originalTargetMembers = new Set(merge?.targetMembers)
+  const dormantRejections = new Set(merge?.dormantRejections)
   const faces = new Map<string, Face>()
-  for (const current of Object.values(book.faces)) {
-    const eligible = active.has(current.id)
-    const decision = eligible ? originalDecision(current, decisions) : null
-    const face = decision ? restoreFace(current, decision) : { ...current }
-    const laterAddition = eligible && merge !== undefined && current.personId === merge.personId &&
-      decision?.before.personId !== merge.sourceId && !originalTargetMembers.has(current.id)
-    repairFace(face, { people, laterAddition })
-    faces.set(face.id, face)
-  }
+  for (const current of Object.values(book.faces)) faces.set(current.id, restoreOperationFace(current, {
+    operation, decisions, people, active, originalTargetMembers, dormantRejections,
+  }))
   return faces
 }
 
@@ -191,6 +252,7 @@ function repairPeople(people: Map<string, Person>, { book, active, faces }: {
 export function undoOperation(book: Book, { active, entry }: { active: ReadonlySet<string>; entry: unknown }): Book {
   const operation = parseOperation(entry)
   if (!operation) conflict('the operation record is invalid.')
+  validateUndoBoundary(book, operation)
   if (operation.activeFaceIds?.some(id => !active.has(id) || !Object.hasOwn(book.faces, id)))
     conflict('the original faces are no longer available.')
   const people = new Map(Object.entries(book.people).map(([id, person]) => [id, { ...person }]))

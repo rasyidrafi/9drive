@@ -2,7 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { Prisma } from '@prisma/client'
 import type { Tx } from '../../src/modules/ai/people-repository.js'
-import { readFacesPage, readPeoplePage } from '../../src/modules/ai/people/read.js'
+import { liveIdentityCover, readFacesPage, readPeoplePage } from '../../src/modules/ai/people/read.js'
 import { facesQuery } from '../../src/modules/ai/people/identity-contract.js'
 import { thumbnailVersion } from '../../src/modules/media/version.js'
 
@@ -15,6 +15,8 @@ test('frames query is restricted to album views and the value 1', () => {
   assert.equal(facesQuery.safeParse({ view: 'person', personId, frames: '1' }).success, true)
   assert.equal(facesQuery.safeParse({ view: 'identity', personId, frames: '1' }).success, true)
   assert.equal(facesQuery.safeParse({ view: 'review', frames: '1' }).success, false)
+  assert.equal(facesQuery.safeParse({ view: 'ignored' }).success, true)
+  assert.equal(facesQuery.safeParse({ view: 'ignored', personId }).success, false)
   assert.equal(facesQuery.safeParse({ view: 'person', personId, frames: '0' }).success, false)
 })
 
@@ -43,7 +45,7 @@ function identityRow() {
 
 function faceRow(overrides: Partial<{ id: string; profileId: string; personId: string | null; suggestion: string; alternative: string }> = {}) {
   return { id: 'face-a', fileId: 'same-file', profileId: 'a', personId: 'one', slot: 0, date,
-    confirmed: 0, skipped: 0, suggestion: null, alternative: null, ...overrides }
+    confirmed: 0, skipped: 0, ignored: 0, frameCount: 2n, suggestion: null, alternative: null, ...overrides }
 }
 
 test('consent and revision checks precede all card and face queries', async () => {
@@ -52,6 +54,12 @@ test('consent and revision checks precede all card and face queries', async () =
   await assert.rejects(readPeoplePage(disabled.tx, grid), { code: 'PEOPLE_DISABLED' })
   await assert.rejects(readFacesPage(stale.tx, { ...page, view: 'review', revision: 7 }), { code: 'PEOPLE_CONFLICT' })
   assert.equal(disabled.queries.length + stale.queries.length, 0)
+})
+
+test('live identity cover validation rejects ignored observations in its SQL scope', async () => {
+  const { tx, queries } = reader([[{ id: 'cover' }]])
+  assert.equal(await liveIdentityCover(tx, { userId: 'owner', identityId: 'identity', faceId: 'cover' }), true)
+  assert.match(queries[0].sql, /NOT a\.ignored AND a\.id=\? AND c\.identity_id=\?/)
 })
 
 test('grid search binds literal text, applies visibility and scope before counting and keeps totals beyond the last page', async () => {
@@ -64,8 +72,9 @@ test('grid search binds literal text, applies visibility and scope before counti
   assert.equal(statement.sql.includes(query), false)
   assert.equal(statement.values[0], 'owner')
   assert.deepEqual(statement.values.slice(-5), ['a', true, query, 1, 20])
-  assert.match(statement.sql, /a\.profile_id=\? AND COALESCE\(i\.hidden,FALSE\)=\? AND LOCATE/)
+  assert.match(statement.sql, /a\.profile_id=\? AND NOT a\.ignored AND COALESCE\(i\.hidden,FALSE\)=\? AND LOCATE/)
   assert.match(statement.sql, /COUNT\(DISTINCT file_id\).*GROUP BY kind, card_id/)
+  assert.match(statement.sql, /NOT a\.ignored/)
   assert.match(statement.sql, /JOIN page_cards pc ON pc\.kind=m\.kind AND pc\.card_id=m\.card_id/)
   assert.match(statement.sql, /ORDER BY COALESCE\(manual_id=face_id,FALSE\) DESC, confirmed DESC, core DESC, profile_id, gallery_at DESC, file_id, slot, face_id/)
 })
@@ -111,7 +120,7 @@ test('identity albums select distinct files before returning all matching observ
       photoCount: 3, hidden: false, provisional: false, manualCover: true, coverId: 'older-manual',
       clusterIds: ['one', 'two'], profileIds: ['a', 's'] },
     items: [faceRow(), faceRow({ id: 'face-s', profileId: 's', personId: 'two' })]
-      .map(row => ({ ...row, confirmed: false, skipped: false })),
+      .map(row => ({ ...row, confirmed: false, skipped: false, ignored: false, frameCount: 2 })),
     files: [{ id: 'same-file', name: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: '123',
       createdAt: date.toISOString(), capturedAt: null, galleryAt: date.toISOString(),
       thumbnailPositionX: 0.2, thumbnailPositionY: 0.8, thumbnailVersion: thumbnailVersion(source), compressed: false,
@@ -121,6 +130,7 @@ test('identity albums select distinct files before returning all matching observ
   assert.match(card.sql, /c\.identity_id=\?/)
   assert.match(card.sql, /COUNT\(DISTINCT file_id\) AS photo_count , COUNT\(\*\) AS frame_count/)
   assert.match(files.sql, /SELECT DISTINCT a\.file_id, f\.gallery_at .*c\.identity_id=\? ORDER BY f\.gallery_at DESC, a\.file_id LIMIT \? OFFSET \?/)
+  assert.match(files.sql, /NOT a\.ignored/)
   assert.match(files.sql, /JOIN page_files pf ON pf\.file_id=a\.file_id .*c\.identity_id=\? ORDER BY f\.gallery_at DESC, a\.file_id, a\.profile_id, a\.slot, a\.id/)
   assert.match(files.sql, /r\.completed_at=s\.version.*f\.status = 'active'.*r\.source_version = SHA2.*result_scope\.disposition IN \('available', 'archived'\)/)
   assert.equal(files.values[0], 'owner')
@@ -132,7 +142,7 @@ test('identity albums select distinct files before returning all matching observ
 test('a profile-scoped cluster album with no eligible members is not found', async () => {
   const { tx, queries } = reader([[{ total: 0n, id: null }]])
   await assert.rejects(readFacesPage(tx, { ...page, view: 'person', personId: 'one', profileId: 's' }), { code: 'PEOPLE_NOT_FOUND' })
-  assert.match(queries[0].sql, /a\.profile_id=\? AND c\.id=\?/)
+  assert.match(queries[0].sql, /a\.profile_id=\? AND NOT a\.ignored AND c\.id=\?/)
   assert.equal(queries[0].values[0], 'owner')
   assert.deepEqual(queries[0].values.slice(-4), ['s', 'one', 1, 0])
 })
@@ -178,6 +188,7 @@ test('review uses face offsets and counts only rows with visible, live, non-reje
   assert.equal(result.items[0]?.alternative?.id, 'another')
   const [count, faces, choices] = queries
   assert.match(count.sql, /WITH live_observations AS \( SELECT DISTINCT .*r\.source_version = SHA2/)
+  assert.match(count.sql, /WHERE a\.user_id=\?.*NOT a\.ignored/)
   assert.match(count.sql, /visible_candidates AS \( SELECT DISTINCT a\.user_id, a\.profile_id, a\.cluster_id .*COALESCE\(i\.hidden,FALSE\)=FALSE/)
   assert.match(count.sql, /SELECT COUNT\(\*\).*JOIN visible_candidates suggested .*suggested\.profile_id=a\.profile_id.*suggested\.cluster_id=a\.suggestion/)
   assert.match(count.sql, /JOIN visible_candidates other_choice .*other_choice\.profile_id=a\.profile_id.*other_choice\.cluster_id=a\.alternative/)
@@ -203,4 +214,20 @@ test('unassigned does not require choices, and a missing visible choice is retur
   assert.doesNotMatch(count.sql, /candidate|ai_people_rejections/)
   assert.match(faces.sql, /LIMIT \? OFFSET \?/)
   assert.match(choices.sql, /COALESCE\(i\.hidden,FALSE\)=FALSE AND c\.id IN/)
+})
+
+test('ignored is an owner-scoped paginated face queue with ignore and split frame fields', async () => {
+  const row = { ...faceRow({ id: 'ignored-face', personId: null }), ignored: 1, frameCount: 3n }
+  const { tx, queries } = reader([[{ total: 1n }], [{ ...row, suggestion: null, alternative: null }]])
+  const result = await readFacesPage(tx, { ...page, offset: 0, view: 'ignored', profileId: 'a' })
+  assert.equal(result.total, 1)
+  assert.deepEqual(result.items[0], {
+    ...row, confirmed: false, skipped: false, ignored: true, frameCount: 3,
+    suggestion: null, alternative: null,
+  })
+  assert.match(queries[0].sql, /a\.profile_id=\? AND a\.ignored/)
+  assert.match(queries[1].sql, /GREATEST\(COALESCE\(JSON_LENGTH\(a\.frames\),0\),1\) AS frameCount/)
+  assert.match(queries[1].sql, /CASE WHEN a\.ignored THEN NULL ELSE a\.cluster_id END AS personId/)
+  assert.deepEqual(queries[0].values.slice(-1), ['a'])
+  assert.match(queries[1].sql, /NOT a\.ignored/)
 })

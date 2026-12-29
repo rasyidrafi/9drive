@@ -2,7 +2,7 @@ import type { Tx } from '../people-repository.js'
 import type { PeopleConfig } from './config.js'
 import { inspectLink } from './identity-edits.js'
 import { currentRevision } from './read.js'
-import { fromObservations, observationCluster, observationScope } from './read-scope.js'
+import { activeObservation, fromObservations, observationCluster, observationScope } from './read-scope.js'
 
 type LinkScope = { userId: string; clusterId: string; identityId: string }
 type ImpactRow = { sourceFiles: bigint; targetFiles: bigint; overlap: bigint; uniqueFiles: bigint }
@@ -12,7 +12,8 @@ async function linkFileImpact(tx: Tx, { userId, clusterId, identityId }: LinkSco
     WITH link_files AS (
       SELECT a.file_id, MAX(c.id=${clusterId}) AS source_member, MAX(c.identity_id=${identityId}) AS target_member
       ${fromObservations} ${observationCluster}
-      WHERE ${observationScope({ userId })} AND (c.id=${clusterId} OR c.identity_id=${identityId})
+      WHERE ${observationScope({ userId })} AND ${activeObservation}
+        AND (c.id=${clusterId} OR c.identity_id=${identityId})
       GROUP BY a.file_id
     )
     SELECT COUNT(IF(source_member,1,NULL)) AS sourceFiles, COUNT(IF(target_member,1,NULL)) AS targetFiles,

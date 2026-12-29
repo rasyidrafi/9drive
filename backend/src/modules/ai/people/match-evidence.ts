@@ -58,13 +58,14 @@ export type Evidence = {
 type Group = ReturnType<typeof representatives> & { members: Face[] }
 
 function relevant(face: Face): boolean {
-  return face.rejected.length > 0 || (!face.skipped && (face.personId !== null || !face.confirmed))
+  return !face.ignored && (face.rejected.length > 0 || (!face.skipped && (face.personId !== null || !face.confirmed)))
 }
 
 function referencesByGroup(faces: readonly Face[], ids: ReadonlySet<string>): Map<string, Face[]> {
   const groups = new Map<string, Face[]>()
   for (const id of ids) groups.set(id, [])
   for (const face of faces) {
+    if (face.ignored) continue
     if (face.personId !== null) groups.get(face.personId)?.push(face)
     for (const id of face.rejected) if (id !== face.personId) groups.get(id)?.push(face)
   }
@@ -164,7 +165,7 @@ export type PersonScore = {
 
 export function hasConflict(face: Face, members: readonly Face[]): boolean {
   return members.some(
-    (member) => member.personId !== null && !member.skipped && coVisible(face, member),
+    (member) => !member.ignored && member.personId !== null && !member.skipped && coVisible(face, member),
   )
 }
 
@@ -216,6 +217,7 @@ export function scorePeople(
 
 export function isCoreCandidate(face: Face): boolean {
   return (
+    hasVectorEvidence(face) &&
     !face.skipped &&
     !isAnchor(face) &&
     face.personId === null &&

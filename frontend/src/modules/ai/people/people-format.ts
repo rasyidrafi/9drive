@@ -9,6 +9,10 @@ const SUCCESS_TEXT = new Map<Exclude<Action['type'], 'hide'>, string>([
   ['confirm', 'Faces confirmed.'],
   ['reject', 'Faces rejected for that person.'],
   ['move', 'Faces moved.'],
+  ['ignore', 'Faces ignored.'],
+  ['restore', 'Faces restored to Unassigned.'],
+  ['unassign', 'Faces returned to Unassigned.'],
+  ['resume', 'Matching resumed for those faces.'],
   ['split', 'Faces split from their previous group.'],
   ['skip', 'Review skipped for those faces.'],
   ['rename', 'Name saved.'],
@@ -25,6 +29,7 @@ export function successText(action: Action): string {
 }
 
 export function faceStateText(face: Face): string {
+  if (face.ignored === true) return 'Ignored face'
   if (face.skipped) return 'Dismissed from review'
   if (face.confirmed) return face.personId !== null ? 'Confirmed in this group' : 'Confirmed'
   if (face.alternative !== null) return 'Two possible matches'
@@ -56,6 +61,7 @@ export function peopleLiveSummary({
   }
   if (view === 'review')
     return status === null ? '' : `${plural(status.review, 'item')} waiting for review`
+  if (view === 'ignored') return facesTotal > 0 ? plural(facesTotal, 'ignored face') : ''
   return facesTotal > 0 ? plural(facesTotal, 'unassigned face') : ''
 }
 

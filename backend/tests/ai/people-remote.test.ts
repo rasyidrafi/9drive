@@ -1,22 +1,22 @@
 import { beforeAll, test } from 'bun:test'
 import sharp from 'sharp'
 import assert from 'node:assert/strict'
-import { gatherAvailable } from '../../src/modules/ai/people/grouping-deferral.js'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import {
-  type Dispatch,
-  type DispatchOptions,
-  externalMergeProposal,
-  externalThumbnail,
-  GroupingDispatchError,
-  samePairing,
-} from '../../src/modules/ai/people-remote.js'
+import type { Dispatch, DispatchOptions } from '../../src/modules/ai/people-remote.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
 import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { groupingContract, parseGroupingRequest, type GroupingRequest } from '../../src/modules/ai/people-remote-contract.js'
 import { execute as executePeopleTask } from '../../src/modules/ai/people-remote-engine.js'
 import { faceProfileId, faceVector } from './face-fixture.js'
+
+process.env.FRONTEND_URL = 'http://localhost:3000'
+process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/people_remote_test'
+process.env.JWT_ACCESS_SECRET = 'a'.repeat(64)
+process.env.TOKEN_ENCRYPTION_KEY = 'b'.repeat(64)
+const { externalMergeProposal, externalThumbnail, GroupingDispatchError, samePairing } =
+  await import('../../src/modules/ai/people-remote.js')
+const { gatherAvailable } = await import('../../src/modules/ai/people/grouping-deferral.js')
 
 beforeAll(loadProfileCatalog)
 
@@ -135,6 +135,30 @@ test('remote proposals omit manual vector references but retain assigned samples
   assert.deepEqual(await run(), { pairing: { personId: LEFT, sourceId: RIGHT } })
   confirmed.fileId = 'file-1'
   assert.deepEqual(await run(), { pairing: null })
+})
+
+test('ignored assigned and rejected faces are omitted from external grouping payloads', async () => {
+  const { book, active, vectors } = album()
+  const ignoredAssigned = { ...member(5, LEFT), ignored: true, fileId: 'file-3' }
+  const ignoredRejected = { ...member(6, null), ignored: true, rejected: [LEFT] }
+  for (const face of [ignoredAssigned, ignoredRejected]) {
+    book.faces[face.id] = face
+    active.add(face.id)
+    vectors.set(face.id, faceVector(1))
+  }
+  const fake = recordingDispatch(async options => {
+    const staged = parseGroupingRequest(JSON.parse(await readFile(options.input, 'utf8')))
+    for (const face of [ignoredAssigned, ignoredRejected]) {
+      assert.ok(!Object.hasOwn(staged.book.faces, face.id))
+      assert.ok(!staged.input.active.includes(face.id))
+      assert.ok(!staged.input.vectors.some(([id]) => id === face.id))
+    }
+    return await executePeopleTask(options)
+  })
+  const result = await externalMergeProposal({ userId: OWNER, book,
+    input: { target: RIGHT, vectors, active, complete: true },
+    signal: new AbortController().signal, dispatch: fake.dispatch })
+  assert.deepEqual(result, { pairing: { personId: LEFT, sourceId: RIGHT } })
 })
 
 test('grouping dispatch failure does not fall back to local computation', async () => {

@@ -12,6 +12,7 @@ const MAX_PERSON_NAME_LENGTH = 191
 const personIdSchema = z.uuid()
 const faceIdSchema = z.string().regex(/^[0-9a-f]{64}$/)
 const faceIdsSchema = z.array(faceIdSchema).min(1).max(MAX_ACTION_FACES)
+const dispositionIdsSchema = faceIdsSchema.refine(ids => new Set(ids).size === ids.length)
 const personNameSchema = z.string().trim().min(1).max(MAX_PERSON_NAME_LENGTH)
 
 export const actionSchema = z.discriminatedUnion('type', [
@@ -21,6 +22,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('move'), ids: faceIdsSchema, personId: personIdSchema }),
   z.strictObject({ type: z.literal('skip'), ids: faceIdsSchema }),
   z.strictObject({ type: z.literal('split'), ids: faceIdsSchema }),
+  z.strictObject({ type: z.enum(['ignore', 'restore', 'unassign', 'resume']), ids: dispositionIdsSchema }),
   z.strictObject({ type: z.literal('rename'), personId: personIdSchema, name: personNameSchema }),
   z.strictObject({ type: z.literal('hide'), personId: personIdSchema, hidden: z.boolean() }),
   z.strictObject({ type: z.literal('cover'), personId: personIdSchema, faceId: z.union([faceIdSchema, z.null()]) }),
@@ -31,6 +33,8 @@ export const actionSchema = z.discriminatedUnion('type', [
 
 type ParsedAction = z.infer<typeof actionSchema>
 type FaceAction = Extract<ParsedAction, { ids: string[] }>
+type DispositionAction = Extract<FaceAction, { type: 'ignore' | 'restore' | 'unassign' | 'resume' }>
+type ExistingFaceAction = Exclude<FaceAction, { type: 'create' } | DispositionAction>
 
 function createPerson(book: ActionBook, attributes: { ids: string[]; name?: string }) {
   const ids = book.eligibleIds(attributes.ids)
@@ -52,8 +56,11 @@ function splitPerson(book: ActionBook, ids: string[]) {
   for (const group of groups.values()) createPerson(book, { ids: group })
 }
 
-function applyFaceAction(book: ActionBook, act: FaceAction): void {
-  if (act.type === 'create') return createPerson(book, act)
+function isDispositionAction(act: FaceAction): act is DispositionAction {
+  return act.type === 'ignore' || act.type === 'restore' || act.type === 'unassign' || act.type === 'resume'
+}
+
+function applyExistingFaceAction(book: ActionBook, act: ExistingFaceAction): void {
   if ('personId' in act) book.assertPerson(act.personId)
   const ids = book.eligibleIds(act.ids)
   switch (act.type) {
@@ -62,11 +69,15 @@ function applyFaceAction(book: ActionBook, act: FaceAction): void {
       return book.assign(ids, act.personId)
     case 'move': return book.assign(ids, act.personId)
     case 'reject': return book.reject(ids, act.personId)
-    case 'skip':
-      for (const id of ids) book.mutableFace(id).skipped = true
-      return
+    case 'skip': return book.dismiss(ids)
     case 'split': return splitPerson(book, ids)
   }
+}
+
+function applyFaceAction(book: ActionBook, act: FaceAction): void {
+  if (act.type === 'create') return createPerson(book, act)
+  if (isDispositionAction(act)) return book.disposition(act.ids, act.type)
+  return applyExistingFaceAction(book, act)
 }
 
 function setCover(book: ActionBook, act: Extract<ParsedAction, { type: 'cover' }>) {
@@ -100,11 +111,13 @@ function assertReducerInput(book: Book, active: ReadonlySet<string> | null | und
 }
 
 // DESIGN: The caller persists the pure reducer's result and handles operation history.
-export function applyAction(book: Book, { action, active }: { action: Action; active: ReadonlySet<string> }): Book {
+export function applyAction(book: Book, { action, active, ignored = new Set() }: {
+  action: Action; active: ReadonlySet<string>; ignored?: ReadonlySet<string>
+}): Book {
   const parsed = actionSchema.safeParse(action)
   if (!parsed.success) throw new ActionError('Invalid action.')
   assertReducerInput(book, active)
-  const next = new ActionBook(book, active)
+  const next = new ActionBook(book, active, ignored)
   const act = parsed.data
   if (act.type === 'undo') throw new ActionError('Undo is handled by the caller snapshot.')
   if ('ids' in act) applyFaceAction(next, act)

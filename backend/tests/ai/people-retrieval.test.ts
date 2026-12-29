@@ -29,11 +29,21 @@ function fixture() {
   const space = faceSpace()
   const sources: CurrentSource[] = []
   const faces: Face[] = []
-  const searches: { vector: number[]; offset: number }[] = []
+  const pointCache = new Map<string, ReturnType<typeof derivePoints>>()
+  const searches: { vector: number[]; offset: number; excludedPointIds: string[] }[] = []
   const people: Record<string, Person> = {}
   let indexCurrent = true
   let unavailable = false
   let foreignHit = false
+  let prefilterIgnored = true
+
+  function pointsFor(source: CurrentSource) {
+    const cached = pointCache.get(source.id)
+    if (cached) return cached
+    const points = derivePoints(space, source)
+    pointCache.set(source.id, points)
+    return points
+  }
 
   function add(score: number, changes: Partial<Face> = {}) {
     const id = `result-${String(sources.length).padStart(4, '0')}`
@@ -61,6 +71,50 @@ function fixture() {
     return sample
   }
 
+  function refreshObservedRows(sourceId: string, observed: ReturnType<typeof observe>) {
+    for (const { face } of observed) {
+      const existing = faces.find((row) => row.resultId === sourceId && row.slot === face.slot)
+      if (!existing) continue
+      Object.assign(existing, {
+        id: face.id, fileId: face.fileId, resultId: face.resultId, slot: face.slot,
+        space: face.space, quality: face.quality, evidenceKey: face.evidenceKey, frames: face.frames,
+      })
+    }
+  }
+
+  function addIgnoredSiblings(sourceFace: Face, count: number) {
+    const source = sources.find(({ id }) => id === sourceFace.resultId)
+    assert.ok(source)
+    const result = source.result as { faces: Array<Record<string, unknown>> }
+    const template = result.faces[0]
+    assert.ok(template)
+    result.faces.push(...Array.from({ length: count }, () => ({ ...template, vector: faceVector(-1, 0) })))
+    pointCache.delete(source.id)
+    const observed = withPeoplePolicy(faceProfileId, () => observe(space, source))
+    refreshObservedRows(source.id, observed)
+    const siblings = observed.slice(1).map(({ face }) => ({ ...face, ignored: true, skipped: true }))
+    faces.push(...siblings)
+    return siblings
+  }
+
+  function addSibling(sourceFace: Face, score: number, changes: Partial<Face> = {}) {
+    const source = sources.find(({ id }) => id === sourceFace.resultId)
+    assert.ok(source)
+    const result = source.result as { faces: Array<Record<string, unknown>> }
+    const template = result.faces[0]
+    assert.ok(template)
+    result.faces.push({ ...template, vector: faceVector(score, Math.sqrt(1 - score * score)) })
+    pointCache.delete(source.id)
+    const observedRows = withPeoplePolicy(faceProfileId, () => observe(space, source))
+    const observed = observedRows.at(-1)
+    assert.ok(observed)
+    refreshObservedRows(source.id, observedRows)
+    const sibling = { ...observed.face, ...changes }
+    faces.push(sibling)
+    if (sibling.personId !== null) people[sibling.personId] = person(sibling.personId)
+    return sibling
+  }
+
   const store: Store = {
     async healthy() { return true },
     async ensure() {},
@@ -69,13 +123,15 @@ function fixture() {
     async remove() {},
     async contains() { return true },
     async count() { return sources.length },
-    async search({ space: searchSpace, vector, offset, limit, ownerId, scoreThreshold }) {
+    async search({ space: searchSpace, vector, offset, limit, ownerId, scoreThreshold, excludedPointIds = [] }) {
       assert.equal(ownerId, userId)
       assert.equal(searchSpace.profileId, faceProfileId)
-      searches.push({ vector, offset })
+      searches.push({ vector, offset, excludedPointIds })
       if (unavailable) throw new Error('index unavailable')
-      const hits = sources.flatMap((source) => derivePoints(space, source))
+      const excluded = new Set(excludedPointIds)
+      const hits = sources.flatMap(pointsFor)
         .map(({ vector: candidate, ...point }) => ({ ...point, score: cosine(vector, candidate) ?? -1 }))
+        .filter((hit) => !excluded.has(hit.id))
         .filter((hit) => hit.score >= (scoreThreshold ?? -1))
         .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
         .slice(offset, offset + limit)
@@ -87,9 +143,15 @@ function fixture() {
     async isIndexCurrent() { return indexCurrent },
     async readDecisionSet(scope, limits) {
       assert.equal(scope.userId, userId)
-      const rows = faces.filter(face => face.confirmed || face.core || face.personId === null || face.rejected.length)
-      if (rows.length > limits.observations) return
-      return rows
+      const people = [...new Set(faces.filter(face => !face.ignored && face.personId !== null &&
+        (face.confirmed || face.core) && !face.skipped).map(face => face.personId))]
+      if (people.length > limits.identities) return
+      const others = faces.filter(face => !face.ignored &&
+        (face.personId === null && !face.skipped || face.rejected.length > 0))
+      if (others.length > limits.observations) return
+      const anchors = people.flatMap(personId => faces.filter(face => !face.ignored && face.personId === personId &&
+        (face.confirmed || face.core) && !face.skipped).slice(0, 3))
+      return [...others, ...anchors]
     },
     async readAnchors(scope, personIds) {
       assert.equal(scope.userId, userId)
@@ -111,6 +173,26 @@ function fixture() {
       assert.ok(resultIds.length <= 64)
       return sources.filter(({ id }) => resultIds.includes(id))
     },
+    async readIgnoredPointIds(scope, limit) {
+      assert.equal(scope.userId, userId)
+      assert.equal(scope.space.profileId, faceProfileId)
+      assert.ok(limit <= 257)
+      if (!prefilterIgnored) return []
+      const pointsByResult = new Map<string, Map<number, string>>()
+      const sourcesById = new Map(sources.map(source => [source.id, source]))
+      const ignored = scope.points
+        ? faces.filter(face => face.ignored && face.sampleIndex === undefined &&
+          scope.points?.some(point => point.resultId === face.resultId && point.slot === face.slot))
+        : faces.filter(face => face.ignored && face.sampleIndex === undefined)
+      return ignored.flatMap(face => {
+        const source = sourcesById.get(face.resultId)
+        if (!source) return []
+        const points = pointsByResult.get(source.id) ?? new Map(pointsFor(source).map(point => [point.payload.slot, point.id]))
+        pointsByResult.set(source.id, points)
+        const id = points.get(face.slot)
+        return id ? [id] : []
+      }).slice(0, limit)
+    },
   })
 
   async function run(target: Face, scopeEpoch = 2) {
@@ -122,7 +204,7 @@ function fixture() {
     return { evidence, book, decision, placement: decision.faces[target.id]?.personId }
   }
   return { add, addSample, run, searches, stale() { indexCurrent = false }, offline() { unavailable = true },
-    addForeignHit() { foreignHit = true } }
+    addForeignHit() { foreignHit = true }, skipIgnoredPrefilter() { prefilterIgnored = false }, addIgnoredSiblings, addSibling }
 }
 
 function largePerson() {
@@ -150,6 +232,68 @@ test('an ignored observation cannot invalidate matching for other observations o
   assert.equal(evidence.candidates.has(ignored.id), false)
   assert.equal(evidence.vectors.has(ignored.id), false)
   assert.equal(placement, 'incumbent')
+})
+
+test('an ignored vector hit stays valid but is excluded when outside the bounded prefilter', async () => {
+  const setup = largePerson()
+  const ignored = setup.add(1, { ignored: true, skipped: true, rejected: ['incumbent'] })
+  setup.skipIgnoredPrefilter()
+  const { evidence, placement } = await setup.run(setup.target)
+  assert.equal(evidence.complete, true)
+  assert.equal(evidence.candidates.has(ignored.id), false)
+  assert.equal(evidence.vectors.has(ignored.id), false)
+  assert.equal(placement, 'incumbent')
+})
+
+test('ignored target retrieval exposes no vectors from active sibling observations', async () => {
+  const setup = fixture()
+  const ignored = setup.add(1, { ignored: true, skipped: true })
+  setup.addSibling(ignored, 1, { personId: 'active-sibling', confirmed: true, core: true })
+  const { evidence } = await setup.run(ignored)
+  assert.equal(evidence.complete, true)
+  assert.equal(evidence.retry, false)
+  assert.deepEqual(evidence.resultIds, [])
+  assert.equal(evidence.candidates.size, 0)
+  assert.equal(evidence.vectors.size, 0)
+})
+
+test('ignored siblings do not consume the active canonical observation cache', async () => {
+  const setup = fixture()
+  const target = setup.add(1)
+  const ignored = [] as Face[]
+  for (let index = 0; index < 257; index++) {
+    const anchor = setup.add(1, {
+      personId: 'incumbent', confirmed: true, core: true, evidenceKey: `anchor-${index}`,
+    })
+    ignored.push(...setup.addIgnoredSiblings(anchor, 15))
+  }
+  const { evidence, placement } = await setup.run(target)
+  assert.equal(evidence.complete, true)
+  assert.equal(evidence.retry, false)
+  assert.ok(ignored.every(face => !evidence.candidates.has(face.id) && !evidence.vectors.has(face.id)))
+  assert.ok(evidence.candidates.size > 0)
+  assert.equal(placement, 'incumbent')
+})
+
+test('bounded ignored point exclusion prevents ignored hits from consuming the search result window', async () => {
+  const setup = largePerson()
+  for (let index = 0; index < 180; index++) setup.add(1, { ignored: true, skipped: true })
+  const { evidence, placement } = await setup.run(setup.target)
+  assert.equal(evidence.complete, true)
+  assert.equal(placement, 'incumbent')
+  assert.equal(setup.searches[0]?.excludedPointIds.length, 180)
+  assert.deepEqual(setup.searches.map(({ offset }) => offset), [0, 64])
+})
+
+test('search pagination passes validated ignored hits without exhausting the evidence budget', async () => {
+  const setup = largePerson()
+  const ignored = Array.from({ length: 512 }, () => setup.add(1, { ignored: true, skipped: true }))
+  for (let index = 0; index < 129; index++) setup.add(1)
+  const { evidence } = await setup.run(setup.target)
+  assert.equal(evidence.complete, true)
+  assert.ok(setup.searches.some(({ offset }) => offset > 256))
+  assert.equal(setup.searches[0]?.excludedPointIds.length, 256)
+  assert.ok(ignored.every(face => !evidence.candidates.has(face.id) && !evidence.vectors.has(face.id)))
 })
 
 test('materialized samples can block co-visible matches but are neither positive nor negative vector references', async () => {

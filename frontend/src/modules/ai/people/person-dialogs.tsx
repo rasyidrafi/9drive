@@ -13,6 +13,7 @@ import { LinkPreviewPanel, type LinkPreviewAlbum } from './link-preview'
 import { useLinkPreview } from './link-preview-state'
 import { ProfileBadges } from './profile-labels'
 import { useProfileLabels } from './profile-label-context'
+import { AssignmentChoiceRow } from './assignment-choice-row'
 
 type FormStatus = 'idle' | 'saving' | 'failed'
 
@@ -104,13 +105,7 @@ function namingAction({ choice, name, clusterId, identityId, preview }: {
 }
 
 function IdentityChoiceField({ value, onChange }: { value: IdentityChoice; onChange: (choice: IdentityChoice) => void }) {
-  const group = useId()
-  return <fieldset className="grid gap-2 text-sm">
-    <legend className="sr-only">How to name this model group</legend>
-    {identityChoices.map(([choice, label]) => <label key={choice} className="flex gap-2">
-      <input type="radio" name={group} checked={value === choice} onChange={() => onChange(choice)} />{label}
-    </label>)}
-  </fieldset>
+  return <AssignmentChoiceRow legend="How to name this model group" options={identityChoices} value={value} onChange={onChange} hideLegend />
 }
 
 function useNamingChoice(person: Person, revision: number | null) {

@@ -46,12 +46,13 @@ export function representatives(
   faces: readonly Face[],
   personId: string,
 ): { positive: Face[]; negative: Face[] } {
-  const space = faces.at(0)?.space
-  if (faces.some(face => face.space !== space)) return { positive: [], negative: [] }
-  const positive = faces.filter(
+  const eligible = faces.filter((face) => face.ignored !== true)
+  const space = eligible.at(0)?.space
+  if (eligible.some(face => face.space !== space)) return { positive: [], negative: [] }
+  const positive = eligible.filter(
     (face) => face.personId === personId && isAnchor(face) && !face.rejected.includes(personId),
   )
-  const negative = faces.filter((face) => hasVectorEvidence(face) && face.rejected.includes(personId))
+  const negative = eligible.filter((face) => hasVectorEvidence(face) && face.rejected.includes(personId))
   const qualityOrder = (left: Face, right: Face) =>
     quality(right) - quality(left) || left.id.localeCompare(right.id)
   return {
