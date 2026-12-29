@@ -19,7 +19,6 @@ function AlbumViewerSession({ data, person, initial, fileId }: {
 }) {
   const state = useAlbumViewer({ data, initial, fileId })
   const stars = useStarredFiles()
-  if (state.refreshing) return <p role="status">Refreshing preview…</p>
   if (!state.page.valid || !state.current) return <div role="alert">
     This preview cannot be located. Refresh the album and try again.
     <button type="button" onClick={data.viewer.closePhoto}>Close preview</button>
@@ -34,16 +33,21 @@ function AlbumViewerReady({ data, person, state, stars, current }: {
   data: PeopleCollections; person: Person; state: AlbumState; stars: Stars; current: NonNullable<AlbumState['current']>
 }) {
   const date = galleryDateInfo(current)
-  return <MediaViewer index={state.index} count={data.nav.frameMode ? person.photoCount : state.page.data.total}
-    fileAt={position => state.availableAt(position) ?? current} availableAt={state.availableAt}
+  // WHY: Revalidate album navigation without unmounting the open media and losing playback.
+  const { refreshing } = state
+  const availableAt = refreshing ? undefined : state.availableAt
+  const count = data.nav.frameMode ? person.photoCount : state.page.data.total
+  return <MediaViewer index={refreshing ? 0 : state.index} count={refreshing ? 1 : count}
+    fileAt={position => availableAt?.(position) ?? current} availableAt={availableAt}
     initialTimestampMs={state.openedFrame?.fileId === current.id ? state.openedFrame.timestampMs ?? undefined : undefined}
     caption={`${date.source === 'captured' ? 'Taken' : 'Added'} ${date.label}`}
     select={state.select} close={() => data.viewer.closePhotoAt(current.id)}
     starred={stars.stars?.has(current.id)} onStar={() => stars.toggleStar(current.id)}
-    asyncNavigation toolbarAction={<AlbumNavigationStatus pending={state.pending} error={state.error} />} />
+    asyncNavigation toolbarAction={<AlbumNavigationStatus refreshing={refreshing} pending={state.pending} error={state.error} />} />
 }
 
-function AlbumNavigationStatus({ pending, error }: { pending: boolean; error: string }) {
+function AlbumNavigationStatus({ refreshing, pending, error }: { refreshing: boolean; pending: boolean; error: string }) {
+  if (refreshing) return <span role="status">Refreshing album…</span>
   if (error !== '') return <span role="alert">{error}</span>
   return pending ? <span role="status">Loading…</span> : null
 }

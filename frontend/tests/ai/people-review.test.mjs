@@ -22,10 +22,11 @@ beforeAll(async () => {
   vite = await createServer({
     configFile: false,
     envFile: false,
-    resolve: { alias: {
-      '@': fileURLToPath(new URL('../../src', import.meta.url)),
-      '@file-image-tasks': fileURLToPath(new URL('../../src/file-image-tasks.ts', import.meta.url)),
-    } },
+    resolve: { alias: [
+      { find: '@', replacement: fileURLToPath(new URL('../../src', import.meta.url)) },
+      { find: '@file-image-tasks', replacement: fileURLToPath(new URL('../../src/modules/ai/file-image-task-composition.ts', import.meta.url)) },
+      { find: /^@videojs\/react\/video$/, replacement: fileURLToPath(new URL('../fixtures/videojs.mock.tsx', import.meta.url)) },
+    ] },
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
@@ -115,6 +116,9 @@ test('frame assignment and split pin the current cluster and disable moving back
   await verify('Ada')
   list.mockResolvedValue({ items: [alternative], total: 3, revision: 1 })
   await act(async () => root.render(createElement(FaceControls, { context: 'person', compact: true, person: source, faces: [{ ...face, personId: source.id }], busy: false, run: async () => true })))
+  const actions = window.document.querySelector('[role="group"][aria-label="Selected face actions"]')
+  assert.deepEqual([...actions.querySelectorAll(':scope > button')].map(button => button.textContent.trim()),
+    ['Confirm faces', 'Reject faces', 'Split / move', 'Use as cover', 'Ignore faces'])
   await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent === 'Split / move').click())
   await verify('Unnamed person')
 })
@@ -782,6 +786,111 @@ test('person album deduplicates files across model groups and checks availabilit
   await act(async () => coverDialog.querySelectorAll('input[type="radio"]')[1].click())
   await act(async () => coverDialog.querySelector('button[type="submit"]').click())
   assert.deepEqual(writes, [{ revision: 7, action: { type: 'cover', personId: 'cluster-b', faceId: 'crop-b' } }])
+})
+
+test('ignoring and restoring a face in the People inspector does not restart the open video', async () => {
+  const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { watchThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
+  const originalBroadcastChannel = globalThis.BroadcastChannel
+  let stopWatching
+  onTestFinished(async () => {
+    await act(async () => stopWatching?.())
+    globalThis.BroadcastChannel = originalBroadcastChannel
+  })
+  const { window, root } = reviewDom()
+  const { document } = window
+  window.localStorage.setItem('9drive.user', JSON.stringify({ id: 'owner', role: 'admin' }))
+  window.HTMLMediaElement.prototype.load = function () {}
+  window.HTMLMediaElement.prototype.pause = function () {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true })
+  }
+  const channels = new Set()
+  globalThis.BroadcastChannel = class {
+    constructor() { channels.add(this) }
+    postMessage(data) {
+      for (const peer of channels) if (peer !== this) queueMicrotask(() => peer.onmessage?.({ data }))
+    }
+    close() { channels.delete(this) }
+  }
+  stopWatching = watchThumbnailSession()
+
+  let revision = 7, ignored = false, previewRequests = 0
+  const task = 'face.analysis'
+  const date = '2026-06-02T12:00:00Z'
+  const clip = { id: 'clip', name: 'Clip.mp4', mimeType: 'video/mp4', thumbnailVersion: '1', createdAt: date }
+  const rows = [{ ...face, id: 'other-crop', fileId: clip.id, date }, { ...face, fileId: 'photo', date }]
+  const files = [clip, { id: 'photo', name: 'Photo.jpg', mimeType: 'image/jpeg', thumbnailVersion: '1', createdAt: date }]
+  const albumReads = []
+  spyOn(peopleApi, 'getStatus').mockImplementation(async () => ({ enabled: true, indexing: true, revision, mergeQuestions: [] }))
+  spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
+  spyOn(peopleApi, 'listFaces').mockImplementation(async () => {
+    albumReads.push(revision)
+    return { items: rows, files, total: 2, revision, person: main }
+  })
+  globalThis.fetch = async (url, request) => {
+    const { pathname } = new URL(String(url), window.location.href)
+    if (pathname.endsWith('/availability')) return Response.json({ available: true })
+    if (pathname.endsWith('/preview-token')) {
+      previewRequests++
+      return Response.json({ path: '/preview/clip', version: '1' })
+    }
+    if (pathname.endsWith('/media.json')) return Response.json({ state: 'original' })
+    if (pathname.endsWith('/policy')) return Response.json({ videoFaceEnabled: true })
+    if (pathname.endsWith('/frame-action')) {
+      const input = JSON.parse(request.body)
+      assert.equal(input.revision, revision)
+      ignored = input.action.type === 'ignore'
+      return Response.json({ revision: ++revision })
+    }
+    if (pathname.endsWith('/results')) {
+      const box = [0.2, 0.2, 0.6, 0.6], score = 0.95
+      const frame = { box, score, frameIndex: 1, timestampMs: 1700,
+        person: { id: face.id, name: ignored ? null : 'Ada', profileId: face.profileId, revision, ignored } }
+      const detections = [{ box: { box, score, label: 'Face' }, isFace: true, frames: [frame] }]
+      const model = { modelId: 'model', modelRevision: 'v1' }
+      return Response.json({ tasks: [{ task, jobs: [{ ...model, id: 'face-job', task, status: 'completed',
+        resultId: 'faces', multiFrame: true, updatedAt: date, output: { detections }, published: { ...model, completedAt: date } }] }] })
+    }
+    return new Response(null, { status: 404 })
+  }
+
+  await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?clusterId=one'] }, createElement(PeoplePage))))
+  const click = element => act(async () => element.click())
+  await click(document.querySelector('[data-photo="clip"]'))
+  const video = () => document.querySelector('dialog.media-viewer video')
+  for (let tick = 0; tick < 50 && !video(); tick++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)))
+  const player = video()
+  assert.ok(player)
+  Object.defineProperties(player, { readyState: { value: 2 }, duration: { value: 60 } })
+  const source = player.getAttribute('src')
+  assert.match(source, /\/preview\/clip$/)
+  await click(document.querySelector('button[aria-label="File details"]'))
+  const inspector = document.querySelector('aside.media-details')
+  const button = (text, scope = inspector) => [...scope.querySelectorAll('button')].find(control => control.textContent === text)
+  await click(button('AI results'))
+  await click(button('Face & object detection'))
+  const expectPreview = (time, paused) => {
+    assert.ok(video() === player, 'the original video element stays mounted')
+    assert.equal(player.getAttribute('src'), source)
+    assert.equal(player.currentTime, time)
+    assert.equal(player.paused, paused)
+    assert.equal(previewRequests, 1)
+  }
+  Object.defineProperty(player, 'paused', { configurable: true, value: false })
+  player.currentTime = 6.25
+  await click(button('Ignore face'))
+  await click(button('Ignore face', inspector.querySelector('dialog')))
+  expectPreview(6.25, false)
+  player.pause()
+  player.currentTime = 8.75
+  await click(button('Restore'))
+  await click(button('Restore face', inspector.querySelector('dialog')))
+  expectPreview(8.75, true)
+  assert.deepEqual(albumReads, [7, 8, 9])
+  Object.defineProperty(player, 'paused', { configurable: true, value: false })
+  await click(button('Show'))
+  expectPreview(1.7, true)
 })
 
 test('frame tab opens the source even when selected and uses the exact crop for the cover', async () => {

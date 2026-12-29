@@ -26,13 +26,13 @@ function FaceControlButtons({ busy, showDecision, confirmDisabled, moveMode, mov
   showCreate: boolean; showCover: boolean; canSkip: boolean; isReview: boolean; open: (mode: FaceMode) => void; compact?: boolean
 }) {
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Selected face actions">
+    <>
       {showDecision && <DecisionButtons busy={busy} confirmDisabled={confirmDisabled} isReview={isReview} onConfirm={() => open('confirm')} onReject={() => open('reject')} compact={compact} />}
       <Button type="button" size={compact ? 'sm' : undefined} variant="outline" disabled={busy} onClick={() => open(moveMode)}>{compact && <Split size={16} aria-hidden="true" />}{moveLabel}</Button>
       {showCreate && <Button type="button" variant="outline" disabled={busy} onClick={() => open('create')}>Create person</Button>}
       {showCover && <Button type="button" size={compact ? 'sm' : undefined} variant="outline" disabled={busy} onClick={() => open('cover')}>{compact && <ImagePlus size={16} aria-hidden="true" />}Use as cover</Button>}
       {canSkip && <Button type="button" variant="ghost" disabled={busy} onClick={() => open('skip')}>Dismiss suggestion</Button>}
-    </div>
+    </>
   )
 }
 
@@ -118,8 +118,10 @@ function FaceControlsBody({ faces, person, run, busy, compact, context }: FacePr
     <div className="grid gap-2">
       <FaceReviewContent context={context} comparison={comparison} alternative={faces[0]?.alternative ?? null} reviewLabel={reviewLabel} busy={busy}
         canSkip={canSkip} candidate={candidate} onDecision={(mode, target) => setActive({ mode, target })} />
-      <StandardFaceActions context={context} control={control} comparison={comparison} isReview={isReview} open={open} compact={compact} busy={busy} />
-      <DispositionButtons context={context} faces={faces} busy={busy} open={open} compact={compact} />
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Selected face actions">
+        <StandardFaceActions context={context} control={control} comparison={comparison} isReview={isReview} open={open} compact={compact} busy={busy} />
+        <DispositionButtons context={context} faces={faces} busy={busy} open={open} compact={compact} />
+      </div>
       <ActiveFaceAction active={active} faces={faces} person={person} candidate={candidate} run={run} busy={busy} onClose={() => setActive(null)} />
     </div>
   )
