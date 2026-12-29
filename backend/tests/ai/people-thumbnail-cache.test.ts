@@ -74,6 +74,7 @@ type FixtureState = {
   jobUpdatedAt: Date
   peopleSourceVersion: Date
   faces?: { box: readonly number[]; frameIndex: number; observations?: { box: readonly number[]; frameIndex: number }[] }[]
+  sampleIndex?: number
   frameDigests?: { digest: string; timestampMs: number }[]
   sourceSpace: string
   reads: number
@@ -318,6 +319,7 @@ function installStubs(state: FixtureState) {
         if (slot < 0) return null
         return {
           id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
+          sampleIndex: state.sampleIndex ?? -1,
           frames: state.frameDigests?.map((_, index) => index) ?? [0],
         }
       },
@@ -641,6 +643,48 @@ test('different crops share one SHA-256 verified source decode', async () => {
   assert.equal(await dominantColor(blue), 'blue')
   assert.equal(state.reads, 1, 'verified frame decode is shared across faces')
   assert.equal(cropRenders, 2)
+})
+
+test('split video crops verify weak S3 content once and reuse the exact retained observation after compression', async () => {
+  const previous = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previous
+  })
+  const state = await makeState(await quadrantPng())
+  const bytes = await sharp(state.source).webp({ quality: 84 }).toBuffer()
+  const digest = frameDigest(bytes)
+  state.file = makeFile(state.source, { mimeType: 'video/mp4', compressedVersion: 'c'.repeat(64) })
+  state.sourceVersion = resultSourceVersion(state.file)
+  state.etag = 'W/"weak"'
+  state.sampleIndex = 1
+  state.frameDigests = [{ digest: stateDigest, timestampMs: 0 }, { digest, timestampMs: 900 }]
+  state.faces = [{ box: GREEN_BOX, frameIndex: 0, observations: [{ box: BLUE_BOX, frameIndex: 1 }] }]
+  enableVerifiedSource(state)
+  installStubs(state)
+  stubS3(state)
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.fileId, FILE_ID)
+    assert.equal(where.userId, OWNER_ID)
+    assert.equal(where.digest, digest)
+    return { digest, bytes, sizeBytes: bytes.length, expiresAt: new Date(Date.now() + 60000) }
+  })
+  const cache = productionCache()
+  const args = { userId: OWNER_ID, faceId: FACE_ID_A }
+  const original = state.source
+  state.source = Buffer.alloc(original.length)
+  await assert.rejects(cache.getForFace({ ...args, background: true }))
+  assert.equal(cropRenders, 0)
+  assert.equal(await cache.getReadyForFace(args), null)
+  state.source = original
+  const crop = await cache.getForFace({ ...args, background: true })
+  assert.equal(await dominantColor(crop), 'blue')
+  assert.deepEqual(await cache.getReadyForFace(args), crop)
+  assert.deepEqual(await cache.getForFace(args), crop)
+  assert.equal(state.reads, 2)
+  assert.equal(state.heads, 0)
+  assert.equal(cropRenders, 1)
 })
 
 test('verified per-frame crops remain transient and are not persisted', async () => {

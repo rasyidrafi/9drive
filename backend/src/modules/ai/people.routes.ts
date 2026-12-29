@@ -14,6 +14,7 @@ import { ActionError } from './people/actions.js'
 import type { PeopleConfig } from './people/config.js'
 import { deleteDetachedIdentity, searchDetachedIdentities } from './people/detached.js'
 import { detachedDelete, detachedQuery, facesQuery, linkPreviewRequest, MAX_NAME_SEARCH_LENGTH, peopleAction, peopleQuery, revision, scopeAction } from './people/identity-contract.js'
+import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { editFrameFace, frameFaceAction } from './people/frame-actions.js'
 import { editPeople } from './people/identity-edits.js'
 import { changePeopleScope, peopleStatus, setPeopleEnabled } from './people/identity-scopes.js'
@@ -160,9 +161,10 @@ export function peopleRouter(config: PeopleConfig) {
     const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
     const input = parse(frameFaceAction, req.body)
     try {
-      await prisma.$transaction(tx => editFrameFace(tx, { userId, id, config, ...input }), {
+      const cropId = await prisma.$transaction(tx => editFrameFace(tx, { userId, id, config, ...input }), {
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
       })
+      if (cropId !== null) hintVisibleCovers(userId, [cropId])
     }
     catch (error) { if (error instanceof ActionError) throw conflict(); throw error }
     res.json({ revision: input.revision + 1 })

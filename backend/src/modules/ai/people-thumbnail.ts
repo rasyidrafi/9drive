@@ -6,7 +6,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { frameDigest, inputRendition } from './input-rendition.js'
-import { mediaAllowsTask } from './media-task-policy.js'
+import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { parseBox as parseCropBox, type FaceBox } from './people-crop.js'
 import { externalThumbnail } from './people-remote.js'
 import { getProfile } from './profile-catalog.js'
@@ -149,7 +149,7 @@ export function canVerifyPeopleSource(file: OwnedFile): boolean {
     file.deletedAt === null &&
     hasConnectedAccount(file.connectedAccount, { accountId: file.connectedAccountId, userId: file.userId }) &&
     mediaAllowsTask(mimeType, FACE_ANALYSIS_TASK) &&
-    (heicMimeTypes.has(mimeType) || sharpMimeTypes.has(mimeType))
+    (isVideo(mimeType) || heicMimeTypes.has(mimeType) || sharpMimeTypes.has(mimeType))
   )
 }
 

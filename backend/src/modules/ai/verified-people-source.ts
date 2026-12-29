@@ -26,7 +26,7 @@ type OpenedSource = { body: Readable; release: () => void }
 type WriteOptions = { handle: FileHandle; bytes: Buffer; position: number }
 type CopyOptions = {
   body: Readable
-  handle: FileHandle
+  handle?: FileHandle
   source: VerifiedContent
   signal: AbortSignal
 }
@@ -138,7 +138,7 @@ async function writeSourceChunk(
   signal.throwIfAborted()
   const bytes = sourceBytes(chunk)
   if (progress.received + bytes.length > source.size) throw unavailable()
-  await writeAll({ handle, bytes, position: progress.received })
+  if (handle) await writeAll({ handle, bytes, position: progress.received })
   progress.hash.update(bytes)
   progress.received += bytes.length
 }
@@ -155,7 +155,7 @@ async function copyVerifiedBody({ body, handle, source, signal }: CopyOptions): 
   }
   signal.throwIfAborted()
   if (progress.received !== source.size || progress.hash.digest('hex') !== source.digest) throw unavailable()
-  await assertStagedFile(handle, source)
+  if (handle) await assertStagedFile(handle, source)
 }
 
 async function stageBody({ body, destination, source, signal }: StageOptions): Promise<void> {
@@ -212,21 +212,20 @@ function watchBodyAbort(body: Readable, signal: AbortSignal): () => void {
   }
 }
 
-async function stageVerifiedSource(
+async function verifySource(
   file: VerifiedSourceFile,
-  { destination, signal }: { destination: string; signal: AbortSignal },
+  { destination, signal }: { destination?: string; signal: AbortSignal },
 ): Promise<void> {
   const source = verifiedContent(file)
   if (!source) throw unavailable()
   const opened = await openVerifiedSource(file, { expectedSize: source.size, signal })
   const releaseBody = watchBodyAbort(opened.body, signal)
   try {
-    await stageBody({
-      body: opened.body,
-      destination,
-      source,
-      signal,
-    })
+    const options = { body: opened.body, source, signal }
+    if (destination === undefined) await copyVerifiedBody(options)
+    else await stageBody({ ...options, destination })
+  } catch {
+    throw unavailable()
   } finally {
     releaseBody()
     opened.release()
@@ -241,5 +240,9 @@ export async function stageVerifiedPeopleSource(
   file: VerifiedSourceFile,
   options: { destination: string; signal: AbortSignal },
 ): Promise<void> {
-  await stageVerifiedSource(file, options)
+  await verifySource(file, options)
+}
+
+export async function verifyPeopleSourceDigest(file: VerifiedSourceFile, signal: AbortSignal): Promise<void> {
+  await verifySource(file, { signal })
 }

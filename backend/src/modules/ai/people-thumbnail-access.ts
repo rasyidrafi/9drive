@@ -92,7 +92,7 @@ function exactCrop(result: ThumbnailResult, { slot, sampleIndex, frameIndex }: {
   const representative = thumbnailFrame(result, { slot, frameIndex: sampleIndex })
   const transient = frameIndex !== undefined && frameIndex !== representative.frameIndex
   const { box, digest } = transient ? thumbnailFrame(result, { slot, frameIndex }) : representative
-  return { box, digest, requestedFrameIndex: frameIndex, transient }
+  return { box, digest, requestedFrameIndex: frameIndex, transient, split: sampleIndex >= 0 }
 }
 
 export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, request: FaceRequest) {
@@ -117,7 +117,7 @@ export function loadThumbnailSource({ id, userId, frameIndex }: { id: string; us
   return prisma.$transaction(tx => loadThumbnailSourceTx(tx, { id, userId, frameIndex }))
 }
 
-export type ThumbnailSource = Omit<Awaited<ReturnType<typeof loadThumbnailSource>>, 'requestedFrameIndex' | 'transient'> & { requestedFrameIndex?: number; transient?: boolean }
+export type ThumbnailSource = Omit<Awaited<ReturnType<typeof loadThumbnailSource>>, 'requestedFrameIndex' | 'transient' | 'split'> & { requestedFrameIndex?: number; transient?: boolean; split?: boolean }
 
 export function sameThumbnailSource(left: ThumbnailSource, right: ThumbnailSource): boolean {
   return left.resultId === right.resultId && left.profileId === right.profileId && left.fileId === right.fileId &&

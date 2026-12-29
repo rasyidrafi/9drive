@@ -1,10 +1,11 @@
 import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
-import { canonicalSourceVersion as contentKey, getCanonicalPreview } from './canonical-preview.js'
+import { canonicalSourceVersion as contentKey, getCanonicalPreview, verifiedCanonicalFrame } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
 import { digest as fingerprint } from './people-repository.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { mediaAllowsTask } from './media-task-policy.js'
+import { verifyPeopleSourceDigest } from './verified-people-source.js'
+import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { cropIdentityKey } from './people-crop-identity.js'
 import type { Prisma } from '@prisma/client'
 import { externalThumbnail } from './people-remote.js'
@@ -234,9 +235,26 @@ async function retainedPreview(
   })
 }
 
+function cropProof(file: OwnedFile, providerProof: ProviderProofStatus): CropProof | null {
+  if (providerProof.kind === 'validator') return { kind: 'validator', value: providerProof.proof }
+  return providerProof.kind === 's3_unusable_validator' ? digestProof(file) : null
+}
+
+function digestProof(file: OwnedFile): CropProof | null {
+  if (!canVerifyPeopleSource(file) ||
+    typeof file.contentSha256 !== 'string' || file.contentSha256.length === 0)
+    return null
+  return {
+    kind: 'verified_content_sha256',
+    value: JSON.stringify(['verified_content_sha256', file.contentSha256, file.sizeBytes.toString()]),
+    contentSha256: file.contentSha256,
+  }
+}
+
 export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, authorize = authorizeThumbnail } = {}) {
   const sourceFlights = new Map<string, Flight<SelectedFrame[]>>()
   const verifiedSourceFlights = new Map<string, Flight<SelectedFrame[]>>()
+  const verificationFlights = new Map<string, Flight<void>>()
   const cropFlights = new Map<string, Flight<Buffer | null>>()
   const proofFlights = new Map<string, Flight<ProviderProofStatus>>()
 
@@ -245,18 +263,6 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       file.sizeBytes.toString(), file.mimeType, contentKey(file), file.connectedAccount])
     return coalesceFlight({ map: proofFlights, key, limit: maxFlights, callerSignal: signal,
       produce: workSignal => captureProviderProofStatus(file, workSignal) })
-  }
-
-  function cropProof(file: OwnedFile, providerProof: ProviderProofStatus): CropProof | null {
-    if (providerProof.kind === 'validator') return { kind: 'validator', value: providerProof.proof }
-    if (providerProof.kind !== 's3_unusable_validator' || !canVerifyPeopleSource(file) ||
-      typeof file.contentSha256 !== 'string' || file.contentSha256.length === 0)
-      return null
-    return {
-      kind: 'verified_content_sha256',
-      value: JSON.stringify(['verified_content_sha256', file.contentSha256, file.sizeBytes.toString()]),
-      contentSha256: file.contentSha256,
-    }
   }
 
   function sourceFrames(
@@ -348,6 +354,29 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     return { identity: { key, file, region, source }, cropKey }
   }
 
+  async function verifiedVideoPreview(identity: CropIdentity, signal: AbortSignal): Promise<Buffer | null> {
+    const { key, source, file } = identity
+    if (!isVideo(file.mimeType) || !canVerifyPeopleSource(file)) return null
+    /* WHY: Compression can change decoded pixels. Reuse the exact published frame only
+     * after verifying the entire bounded current S3 object against its local SHA-256. */
+    const row = await prisma.aiCanonicalPreview.findFirst({
+      where: { userId: key.userId, fileId: key.fileId, digest: source.digest, expiresAt: { gt: new Date() },
+        file: { userId: key.userId, status: 'active', deletedAt: null } },
+      orderBy: { expiresAt: 'desc' },
+      select: { id: true, sourceVersion: true, digest: true, bytes: true, sizeBytes: true, expiresAt: true },
+    })
+    if (!row || row.digest !== source.digest) return null
+    const frame = verifiedCanonicalFrame(row)
+    if (!frame) return null
+    await authorize(key, source)
+    await coalesceFlight({
+      map: verificationFlights, limit: maxFlights, callerSignal: signal,
+      key: JSON.stringify([key.userId, key.fileId, source.sourceVersion, file.contentSha256]),
+      produce: workSignal => verifyPeopleSourceDigest(file, sourceFrameTimeout(workSignal)),
+    })
+    return row.expiresAt.getTime() > Date.now() ? frame : null
+  }
+
   async function cropPreview({ identity, proofBefore, signal }: {
     identity: CropIdentity
     proofBefore: CropProof | null
@@ -356,7 +385,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     const { key, file, source } = identity
     const retained = proofBefore?.kind === 'validator'
       ? await retainedPreview({ key, file, source, proof: proofBefore.value })
-      : null
+      : proofBefore?.kind === 'verified_content_sha256' ? await verifiedVideoPreview(identity, signal) : null
     if (isSignalAborted(signal)) throw unavailable()
     if (retained) return retained
     const frames = proofBefore?.kind === 'verified_content_sha256'
@@ -424,7 +453,11 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       produce: async (workSignal) => {
         const { image: stored, proofBefore, replaceIdentity } = await lookupCrop(identity, {
           cropKey, signal: workSignal,
-          proof: async (file, proofSignal) => cropProof(file, await freshProof(file, proofSignal)),
+          proof: async (file, proofSignal) => {
+            // WHY: A split may reference a pre-compression frame. Verify the current bounded video directly instead of relying on a HEAD validator for that old canvas.
+            const direct = identity.source.split && isVideo(file.mimeType) ? digestProof(file) : null
+            return direct ?? cropProof(file, await freshProof(file, proofSignal))
+          },
         })
         if (stored || proofBefore === null) return stored
         return await renderCrop(cropKey, { identity, signal: workSignal, proofBefore, replaceIdentity })
@@ -483,10 +516,12 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
 
   function clear(): void {
     for (const flight of sourceFlights.values()) flight.controller.abort()
+    for (const flight of verificationFlights.values()) flight.controller.abort()
     for (const flight of verifiedSourceFlights.values()) flight.controller.abort()
     for (const flight of cropFlights.values()) flight.controller.abort()
     for (const flight of proofFlights.values()) flight.controller.abort()
     sourceFlights.clear()
+    verificationFlights.clear()
     verifiedSourceFlights.clear()
     cropFlights.clear()
     proofFlights.clear()

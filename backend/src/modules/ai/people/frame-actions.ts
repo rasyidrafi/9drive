@@ -38,7 +38,7 @@ export function partitionFrame(row: Pick<FrameRow, 'frames' | 'sampleIndex'>, { 
 }
 
 async function materialize(tx: Tx, { row, split }: { row: FrameRow; split: ReturnType<typeof partitionFrame> }) {
-  if (split === null) return row
+  if (split === null) return { selected: row, childId: null }
   const { userId, profileId, resultId, fileId, slot, evidenceKey } = row
   const id = digest([userId, resultId, slot, split.sampleIndex, 'people-frame-v1'])
   const child = await tx.aiPeopleFace.create({ data: {
@@ -50,7 +50,7 @@ async function materialize(tx: Tx, { row, split }: { row: FrameRow; split: Retur
   const rejected = await tx.aiPeopleRejection.findMany({ where: { userId, profileId, faceId: row.id }, select: { clusterId: true } })
   if (rejected.length) await tx.aiPeopleRejection.createMany({ data: rejected.map(({ clusterId }) => ({ userId, profileId, clusterId, faceId: id })) })
   await tx.aiPeopleFace.update({ where: { userId, id: row.id }, data: { frames: split.keep } })
-  return split.selectedChild ? child : row
+  return { selected: split.selectedChild ? child : row, childId: child.id }
 }
 
 async function unassignFrame(tx: Tx, { row, ignored }: { row: FrameRow; ignored: boolean }) {
@@ -86,7 +86,7 @@ export async function editFrameFace(tx: Tx, { userId, id, frameIndex, revision, 
   await tx.$queryRaw`SELECT id FROM users WHERE id=${userId} FOR UPDATE`
   const owner = await writer(tx, { userId, revision })
   if (!owner.enabled || !owner.indexing) throw locked()
-  const row = await editableFrame(tx, { userId, id, frameIndex, action })
+  const { selected: row, childId } = await editableFrame(tx, { userId, id, frameIndex, action })
   if (action.type === 'move' || action.type === 'create') {
     if (action.type === 'move') {
       const target = await tx.aiCluster.findFirst({ where: { userId, profileId: row.profileId, id: action.personId },
@@ -96,4 +96,10 @@ export async function editFrameFace(tx: Tx, { userId, id, frameIndex, revision, 
     await editPeople(tx, { userId, config, revision: revision + 1, action: { ...action, ids: [row.id] } })
   } else await unassignFrame(tx, { row, ignored: action.type === 'ignore' })
   await tx.aiPeopleState.update({ where: { userId }, data: { revision: { increment: 1 } } })
+  return cropToPrepare({ action, selectedId: row.id, childId })
+}
+
+function cropToPrepare({ action, selectedId, childId }: { action: Operation['action']; selectedId: string; childId: string | null }) {
+  if (action.type === 'restore') return selectedId
+  return action.type === 'ignore' && childId === selectedId ? null : childId
 }
