@@ -35,7 +35,7 @@ async function thumbnailFixture() {
     current: Reflect.get(prisma.file, 'findUnique'),
     override: Reflect.get(prisma.thumbnailOverride, 'findUnique'),
     job: Reflect.get(prisma.mediaJob, 'findUnique'),
-    published: Reflect.get(prisma.mediaJob, 'findFirst'),
+    published: Reflect.get(prisma.mediaJob, 'findMany'),
     transaction: Reflect.get(prisma, '$transaction'),
   }
   const bodyA = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'red' } }).webp().toBuffer()
@@ -59,6 +59,7 @@ async function thumbnailFixture() {
   }
   let current = { ...initial }
   let job: any
+  let alternate: any[] = []
   let jobReads = 0
   let onJobRead: (() => void) | undefined
   let override: { fileId: string; version: string; thumbnail: Buffer } | null
@@ -69,6 +70,7 @@ async function thumbnailFixture() {
     current = { ...initial }
     job = { id: 'job1', userId: 'owner', status: 'completed', outputKey: outputA, priority: 100, updatedAt: new Date() }
     jobReads = 0
+    alternate = []
     onJobRead = undefined
     override = null
     onOverrideRead = undefined
@@ -95,15 +97,15 @@ async function thumbnailFixture() {
     onOverrideRead?.()
     return result
   })
-  Reflect.set(prisma.mediaJob, 'findFirst', async ({ where }: any) => {
+  Reflect.set(prisma.mediaJob, 'findMany', async ({ where }: any) => {
     assert.equal(where.userId, current.userId)
     assert.equal(where.fileId, current.id)
     assert.equal(where.sourceVersion, sourceVersion(current))
     assert.equal(where.profileVersion, undefined)
-    if (job.status !== 'completed' || job.outputKey === null) return null
+    if (job.status !== 'completed' || job.outputKey === null) return alternate
     jobReads++
     onJobRead?.()
-    return { ...job }
+    return [{ ...job }, ...alternate]
   })
   Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }: any) => {
     assert.equal(where.userId, current.userId)
@@ -143,7 +145,7 @@ async function thumbnailFixture() {
     Reflect.set(prisma.file, 'findUnique', original.current)
     Reflect.set(prisma.thumbnailOverride, 'findUnique', original.override)
     Reflect.set(prisma.mediaJob, 'findUnique', original.job)
-    Reflect.set(prisma.mediaJob, 'findFirst', original.published)
+    Reflect.set(prisma.mediaJob, 'findMany', original.published)
     Reflect.set(prisma, '$transaction', original.transaction)
     if (savedDir === undefined) delete process.env.MEDIA_OUTPUT_DIR
     else process.env.MEDIA_OUTPUT_DIR = savedDir
@@ -161,6 +163,7 @@ async function thumbnailFixture() {
     set current(value: typeof current) { current = value },
     get jobReads() { return jobReads },
     set jobReads(value: typeof jobReads) { jobReads = value },
+    set alternate(value: any[]) { alternate = value },
     get job() { return job },
     set job(value: typeof job) { job = value },
     outputB,
@@ -190,6 +193,23 @@ describe('authenticated thumbnail HTTP revalidation and version fencing', () => 
     assert.equal(response.status, 200)
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), fixture.bodyA)
     assert.equal(fixture.jobReads, 1)
+    assert.equal(fixture.repairs, 0)
+  })
+  test('a broken pointer cannot mask another valid completion or the current terminal failure', async () => {
+    const fixture = await thumbnailFixture()
+    const old = { ...fixture.job, profileVersion: 999 }
+    fixture.job = { ...fixture.job, outputKey: fixture.corrupt }
+    fixture.alternate = [old]
+    const recovered = await fixture.request(fixture.versionUrl())
+    assert.equal(recovered.status, 200)
+    assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), fixture.bodyA)
+    assert.equal(fixture.repairs, 0)
+
+    fixture.job = { ...fixture.job, status: 'failed', outputKey: null }
+    fixture.alternate = [{ ...old, outputKey: fixture.corrupt }]
+    const failed = await fixture.request(fixture.versionUrl())
+    assert.equal(failed.status, 422)
+    assert.deepEqual(await failed.json(), { code: 'MEDIA_FAILED', message: 'Thumbnail generation failed.' })
     assert.equal(fixture.repairs, 0)
   })
   test('200 then authenticated strong 304, lists, weak tags, wildcard and HEAD', async () => {

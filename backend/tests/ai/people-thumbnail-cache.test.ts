@@ -720,6 +720,40 @@ test('split video crops verify weak S3 content once and reuse the exact retained
     'normal requests cannot read an ignored observation')
 })
 
+test('a large compressed video verifies once and uses the expired exact alternate canvas without decoding', async () => {
+  const previous = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previous
+  })
+  const image = await quadrantPng()
+  const state = await makeState(image)
+  const canvas = await sharp(image).webp({ lossless: true }).toBuffer()
+  const digest = frameDigest(canvas)
+  const replacement = Buffer.alloc(40 * 1024 ** 2, 13)
+  const file = makeFile(replacement, { mimeType: 'video/mp4' })
+  state.file = { ...file, compressedVersion: sourceVersion(file) }
+  state.sourceVersion = resultSourceVersion(state.file)
+  state.source = replacement
+  state.etag = '""'
+  state.frameDigests = [{ digest: stateDigest, timestampMs: 0 }, { digest, timestampMs: 900 }]
+  state.faces = [{ box: GREEN_BOX, frameIndex: 0, observations: [{ box: BLUE_BOX, frameIndex: 1 }] }]
+  enableVerifiedSource(state)
+  installStubs(state)
+  stubS3(state)
+  Reflect.set(prisma.aiCanonicalPreview, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.digest, digest)
+    assert.equal(where.expiresAt, undefined)
+    return { digest, bytes: canvas, sizeBytes: canvas.length, expiresAt: new Date(0) }
+  })
+  const cache = productionCache()
+  const imageBytes = await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, frameIndex: 1 })
+  assert.equal(await dominantColor(imageBytes), 'blue')
+  assert.equal(state.reads, 1)
+  assert.equal(cropRenders, 1)
+})
+
 test('verified per-frame crops remain transient and are not persisted', async () => {
   const state = await makeState(await quadrantPng())
   enableVerifiedSource(state)

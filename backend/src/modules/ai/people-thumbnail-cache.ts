@@ -1,3 +1,4 @@
+import { coalesceFlight, type Flight } from './canvas-flight.js'
 import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
 import { canonicalSourceVersion as contentKey, getCanonicalPreview, getPublishedCanonicalPreview } from './canonical-preview.js'
@@ -35,21 +36,6 @@ const DIGEST_PATTERN = /^[a-f0-9]{64}$/
 
 type FaceKey = FileKey & { faceId: string }
 
-type Flight<T> = {
-  readonly promise: Promise<T>
-  readonly controller: AbortController
-  consumers: number
-  settled: boolean
-}
-
-type FlightOptions<T> = {
-  map: Map<string, Flight<T>>
-  key: string
-  limit: number
-  produce: (workSignal: AbortSignal) => Promise<T>
-  callerSignal?: AbortSignal
-}
-
 type CropIdentity = {
   key: FaceKey
   file: OwnedFile
@@ -73,71 +59,8 @@ function notFound() {
   return new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
 }
 
-function busy() {
-  return new HttpError(HTTP.TOO_MANY_REQUESTS, 'THUMBNAIL_BUSY', 'Retry thumbnail later.')
-}
-
 function isSignalAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true
-}
-
-function watchFlight<T>({ entry, signal }: { entry: Flight<T>; signal?: AbortSignal }): Promise<T> {
-  entry.consumers += 1
-  return new Promise<T>((resolve, reject) => {
-    let finished = false
-    const finish = () => {
-      finished = true
-      signal?.removeEventListener('abort', onAbort)
-      entry.consumers -= 1
-      if (entry.consumers === 0 && !entry.settled) entry.controller.abort()
-    }
-    const onAbort = () => {
-      if (finished) return
-      finish()
-      reject(unavailable())
-    }
-    if (signal?.aborted) return onAbort()
-    signal?.addEventListener('abort', onAbort, { once: true })
-    void entry.promise.then(
-      (value) => {
-        if (finished) return
-        finish()
-        resolve(value)
-      },
-      (error: unknown) => {
-        if (finished) return
-        finish()
-        reject(error instanceof Error ? error : unavailable())
-      },
-    )
-  })
-}
-
-function startFlight<T>({ map, key, produce }: FlightOptions<T>): Flight<T> {
-  const controller = new AbortController()
-  const entry: Flight<T> = {
-    controller,
-    consumers: 0,
-    settled: false,
-    promise: Promise.resolve().then(() => produce(controller.signal)),
-  }
-  const done = () => {
-    entry.settled = true
-    if (map.get(key) === entry) map.delete(key)
-  }
-  void entry.promise.then(done, done)
-  controller.signal.addEventListener('abort', () => {
-    if (map.get(key) === entry) map.delete(key)
-  }, { once: true })
-  map.set(key, entry)
-  return entry
-}
-
-function coalesceFlight<T>(options: FlightOptions<T>): Promise<T> {
-  const existing = options.map.get(options.key)
-  if (existing) return watchFlight({ entry: existing, signal: options.callerSignal })
-  if (options.map.size >= options.limit) throw busy()
-  return watchFlight({ entry: startFlight(options), signal: options.callerSignal })
 }
 
 async function assertFileUnchanged({ key, file, expectedContentSha256 }: {
@@ -264,6 +187,10 @@ function digestProof(file: OwnedFile): CropProof | null {
   }
 }
 
+function verifyRetainedVideoSource(file: OwnedFile, signal: AbortSignal): Promise<void> {
+  return canStreamVideoDigest(file) ? verifyVideoDigest(file, signal) : verifyPeopleSourceDigest(file, signal)
+}
+
 async function publishedFrameProof({ key, source, file }: CropIdentity): Promise<CropProof | null> {
   if (file.compressedVersion !== null) return null
   const frame = await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
@@ -386,7 +313,7 @@ export function createPeopleThumbnailCache({
 
   async function verifiedVideoPreview(identity: CropIdentity, signal: AbortSignal): Promise<Buffer | null> {
     const { key, source, file } = identity
-    if (!isVideo(file.mimeType) || !canVerifyPeopleSource(file)) return null
+    if (!isVideo(file.mimeType) || (!canVerifyPeopleSource(file) && !canStreamVideoDigest(file))) return null
     /* WHY: Compression can change decoded pixels. Reuse the exact published frame only
      * after verifying the entire bounded current S3 object against its local SHA-256. */
     const frame = await getPublishedCanonicalPreview(prisma, { userId: key.userId, fileId: key.fileId, digest: source.digest })
@@ -395,7 +322,7 @@ export function createPeopleThumbnailCache({
     await coalesceFlight({
       map: verificationFlights, limit: maxFlights, callerSignal: signal,
       key: JSON.stringify([key.userId, key.fileId, source.sourceVersion, file.contentSha256]),
-      produce: workSignal => verifyPeopleSourceDigest(file, sourceFrameTimeout(workSignal)),
+      produce: workSignal => verifyRetainedVideoSource(file, sourceFrameTimeout(workSignal)),
     })
     return frame
   }

@@ -335,7 +335,7 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
     const { owner, worker, job, allowFace, prisma, tokenHash, issueToken } = fixture
     const { default: sharp } = await import('sharp')
     const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
-    const { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreview, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
+    const { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreviews, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
     const owned = await owner()
     const local = await worker(owned.userId)
     const queued = await job(owned, local.row)
@@ -346,15 +346,16 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
     await prisma.aiJob.update({ where, data: { status: 'leased', workerId: local.row.id,
       sourceVersion: resultSourceVersion(file), scopeEpoch: 0, leaseHash, leaseExpiresAt: new Date(Date.now() + 60_000) } })
     const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).webp().toBuffer()
-    const input = { bytes, digest: frameDigest(bytes), fileId: file.id, userId: file.userId, jobId: queued.id,
+    const digest = frameDigest(bytes)
+    const input = { digest, frames: [{ digest, bytes }], fileId: file.id, userId: file.userId, jobId: queued.id,
       leaseHash, sourceVersion: canonicalSourceVersion(file), proof: 'provider-generation' }
-    assert.deepEqual(await Promise.all([putCanonicalPreview(prisma, input), putCanonicalPreview(prisma, input)]), [true, true])
+    assert.deepEqual(await Promise.all([putCanonicalPreviews(prisma, input), putCanonicalPreviews(prisma, input)]), [true, true])
     assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 1)
     assert.deepEqual(await getCanonicalPreview(prisma, input), bytes)
     assert.equal(await getCanonicalPreview(prisma, { ...input, proof: 'changed' }), null)
-    assert.equal(await putCanonicalPreview(prisma, { ...input, leaseHash: tokenHash(issueToken()) }), false)
+    assert.equal(await putCanonicalPreviews(prisma, { ...input, leaseHash: tokenHash(issueToken()) }), false)
     await prisma.aiJob.update({ where, data: { automaticRevoked: true } })
-    assert.equal(await putCanonicalPreview(prisma, input), false)
+    assert.equal(await putCanonicalPreviews(prisma, input), false)
     await prisma.aiCanonicalPreview.updateMany({ where: { fileId: file.id }, data: { expiresAt: new Date(0) } })
     assert.equal(await getCanonicalPreview(prisma, input), null)
     assert.ok(await sweepCanonicalPreviews(prisma) >= 1)

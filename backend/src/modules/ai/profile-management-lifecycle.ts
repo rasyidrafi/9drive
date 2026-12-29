@@ -1,3 +1,4 @@
+import { purgeProfileCanonicalPreviews } from './canonical-preview.js'
 import { Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -140,7 +141,8 @@ async function erasePeople(tx: Tx, { userId, profileId }: OwnerProfileKey) {
 }
 
 async function purgeProfile(tx: Tx, key: OwnerProfileKey) {
-  const { userId, profileId } = key
+  const { profileId } = key
+  await purgeProfileCanonicalPreviews(tx, key)
   await tx.aiJob.updateMany({
     where: key,
     data: {
@@ -151,9 +153,6 @@ async function purgeProfile(tx: Tx, key: OwnerProfileKey) {
     },
   })
   if ((getProfile(profileId) ?? historicalProfile(profileId))?.task === 'face.analysis') {
-    await tx.$executeRaw`
-      DELETE p FROM ai_canonical_previews p JOIN ai_jobs j ON j.user_id = p.user_id AND j.file_id = p.file_id
-      WHERE j.user_id = ${userId} AND j.profile_id = ${profileId}`
     await erasePeople(tx, key)
   }
   // WHY: Never delete vector checkpoints here, even for an in-flight or failed index write.

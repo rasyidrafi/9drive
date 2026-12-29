@@ -82,6 +82,20 @@ test('disabled mode is safe and identity follows source content, not names', asy
   }
 })
 
+test('an already-published video rendition stays ready after encoding settings change', async () => {
+  const root = await tempRoot()
+  const source = file('published-video', { mimeType: 'video/mp4' })
+  assert.equal((await requestRendition(source)).state, 'pending')
+  await processNext(root, source)
+  const ready = await requestRendition(source)
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.poster, 'poster.webp')
+  process.env.RENDITION_TIERS = '360,540'
+  process.env.RENDITION_STORYBOARD = 'true'
+  assert.deepEqual(await requestRendition(source), ready)
+  assert.equal(await nextRenditionJob(root, 'video'), undefined)
+})
+
 test('an account over quota does not evict another account or an active playback pin', async () => {
   const root = await tempRoot()
   const first = file('one'), second = file('two'), other = file('other', { connectedAccountId: 'other' })

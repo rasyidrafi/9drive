@@ -32,7 +32,7 @@ let windows: Row[] = []
 let jobs: Row[] = []
 let clock = 1000
 let failCheckpoint = false
-let previewPurges: string[] = []
+let previewPurges: Row[] = []
 
 function addFile(id: string, timestamp: number | null, fields: Partial<FileRow> = {}) {
   files.set(id, {
@@ -123,7 +123,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
           if (!ownerProfiles.has(key)) ownerProfiles.set(key, { disposition: 'available', scopeEpoch: 0 })
         }
       } },
-      aiCanonicalPreview: { deleteMany: async ({ where }: Row) => { previewPurges.push(where.userId); return { count: 1 } } },
+      aiCanonicalPreview: { deleteMany: async ({ where }: Row) => { previewPurges.push(where); return { count: 1 } } },
       compressionJob: { findMany: async () => [] },
       aiAutomationGrant: {
         createMany: async ({ data }: Row) => { windows.push(...data.map((row: Row) => ({ effectiveUntil: null, ...row }))) },
@@ -263,7 +263,7 @@ test('video opt-in starts at consent, admits only faces and revokes queued and l
   Object.assign(jobs[1], { status: 'leased', leaseHash: 'secret' })
   await savePolicy(owner, images)
   assert.ok(jobs.every(job => job.status === 'cancelled' && job.automaticRevoked && !job.videoFaceConsent && !job.leaseHash))
-  assert.deepEqual(previewPurges, [owner])
+  assert.deepEqual(previewPurges, [{ userId: owner, file: { mimeType: { startsWith: 'video/' } } }])
 })
 
 test('revoking face or general consent purges only that owner’s previews', async () => {
@@ -272,7 +272,7 @@ test('revoking face or general consent purges only that owner’s previews', asy
   clock++
   await savePolicy(owner, configured({ faceConsent: false }))
   await savePolicy(other, configured({ consent: false, faceConsent: false }))
-  assert.deepEqual(previewPurges, [owner, other])
+  assert.deepEqual(previewPurges, [{ userId: owner }, { userId: other }])
 })
 
 test('policy is admin-only, defaults off, and saves six independent owner settings', async () => {

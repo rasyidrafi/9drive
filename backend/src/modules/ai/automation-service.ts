@@ -93,8 +93,8 @@ async function revokeAutomaticWork(tx: Tx, options: {
   `)
 }
 
-function revokedConsent(current: Pick<Policy, 'consent' | 'faceConsent'>, { policy, revokeVideo }: { policy: Policy; revokeVideo: boolean }) {
-  return revokeVideo || (current.consent && !policy.consent) || (current.faceConsent && !policy.faceConsent)
+function revokedConsent(current: Pick<Policy, 'consent' | 'faceConsent'>, policy: Policy) {
+  return (current.consent && !policy.consent) || (current.faceConsent && !policy.faceConsent)
 }
 
 async function validatePolicyProfiles(tx: Tx, { userId, before, policy, started }: {
@@ -123,7 +123,8 @@ async function applyPolicy(tx: Tx, { userId, current, policy }: { userId: string
   const videoFaceEffectiveAfter = videoConsentStart({ policy, current, now })
   const revokeVideo = current.videoFaceConsent && !policy.videoFaceConsent
   await revokeAutomaticWork(tx, { userId, stopped, revokeVideo })
-  if (revokedConsent(current, { policy, revokeVideo })) await tx.aiCanonicalPreview.deleteMany({ where: { userId } })
+  if (revokedConsent(current, policy)) await tx.aiCanonicalPreview.deleteMany({ where: { userId } })
+  else if (revokeVideo) await tx.aiCanonicalPreview.deleteMany({ where: { userId, file: { mimeType: { startsWith: 'video/' } } } })
   if (changed.length) {
     const { count } = await tx.aiAutomationGrant.updateMany({
       where: { userId, task: { in: changed }, effectiveUntil: null, effectiveAfter: { lt: now } },

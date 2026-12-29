@@ -45,8 +45,15 @@ function fixture() {
       throw new Error('Unexpected lock query')
     },
     $executeRaw: async (parts: TemplateStringsArray, ...args: unknown[]) => {
-      assert.deepEqual(args, [key.userId, key.profileId])
       const sql = parts.join('?')
+      if (sql.includes('DELETE c FROM ai_canonical_previews')) {
+        assert.equal(args[0], key.userId)
+        assert.deepEqual(args.slice(2), [key.profileId, key.profileId])
+        assert.match(sql, /JSON_CONTAINS/)
+        changes.push('scoped SQL')
+        return
+      }
+      assert.deepEqual(args, [key.userId, key.profileId])
       if (sql.includes('UPDATE ai_owner_profiles')) {
         assert.match(sql, /NOT EXISTS .*ai_vector_entries/)
         changes.push('finish erase')
@@ -173,7 +180,7 @@ test('profile lifecycle rejects active defaults and stale confirms, tombstones j
   await eraseOwnerProfile(key, fresh.token)
   assert.equal(state.disposition, 'erasing')
   assert.equal(state.retainIndex, 0)
-  assert.deepEqual(changes, ['scope', 'windows', 'jobs', 'scoped SQL', 'covers', 'scoped SQL', 'sources', 'people scope', 'results', 'finish erase'])
+  assert.deepEqual(changes, ['scope', 'windows', 'scoped SQL', 'jobs', 'covers', 'scoped SQL', 'sources', 'people scope', 'results', 'finish erase'])
   await eraseOwnerProfile(key, fresh.token)
   state.disposition = 'archived' // Indexer removed the durable entries and status finalized the marker.
   await eraseOwnerProfile(key, fresh.token)

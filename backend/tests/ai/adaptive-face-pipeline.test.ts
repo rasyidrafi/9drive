@@ -47,7 +47,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
 
     const { encryptText } = await import('../../src/utils/crypto.js')
     const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
-    const { canonicalSourceVersion, getCanonicalPreview, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
+    const { getPublishedCanonicalPreview, purgeProfileCanonicalPreviews, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
     const { defaultPolicy } = await import('../../src/modules/ai/automation-policy.js')
     const { profileSpace } = await import('../../src/modules/ai/vector/points.js')
     const { createSync } = await import('../../src/modules/ai/vector-sync.js')
@@ -138,7 +138,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     onTestFinished(() => api.close())
     const claim = await api.post('/claim', { session, body: {} })
     assert.equal(claim.status, 200)
-    const lease = (claim.json as { job: { id: string; leaseToken: string } | null }).job
+    let lease = (claim.json as { job: { id: string; leaseToken: string } | null }).job
     assert.ok(lease)
     assert.equal(lease.id, queued.id)
 
@@ -153,17 +153,34 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     const engineTasks: string[] = []
     const dispatch = await installPeopleEngineDispatch(task => engineTasks.push(task))
     onTestFinished(() => dispatch.mockRestore())
-    const frames = await api.input(queued.id, session, lease.leaseToken)
+    const leaseToken = lease.leaseToken
+    const [frames, overlapping] = await Promise.all([api.input(queued.id, session, leaseToken), api.input(queued.id, session, leaseToken)])
+    assert.deepEqual(overlapping, frames)
+    assert.deepEqual(engineTasks, ['ai.preview'], 'overlapping first requests dispatch a single renderer')
     const manifest = frames.map((bytes, index) => ({ digest: frameDigest(bytes), timestampMs: index * 100 }))
     const tomorrow = new Date(Date.now() + 2 * 86_400_000)
+    const orphan = await prisma.aiCanonicalPreview.create({ data: {
+      userId: user.id, fileId: file.id, sourceVersion: 'a'.repeat(64), digest: 'b'.repeat(64),
+      bytes: frames[0]!, sizeBytes: frames[0]!.length, expiresAt: new Date(0),
+    } })
+    const retry = await api.post(`/jobs/${queued.id}/fail`, { session, lease: lease.leaseToken, body: { code: 'TEMPORARY', retryable: true } })
+    assert.equal(retry.status, 200)
+    assert.deepEqual(retry.json, { status: 'queued' })
+    await prisma.aiCanonicalPreview.updateMany({ where: { userId: user.id, fileId: file.id }, data: { expiresAt: new Date(0) } })
     await sweepCanonicalPreviews(prisma, { now: tomorrow })
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { id: orphan.id } }), 0)
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), frames.length)
+    await prisma.aiJob.update({ where: { id: queued.id }, data: { availableAt: new Date(0) } })
+    const reclaimed = await api.post('/claim', { session, body: {} })
+    assert.equal(reclaimed.status, 200)
+    lease = (reclaimed.json as { job: { id: string; leaseToken: string } | null }).job
+    assert.ok(lease && lease.id === queued.id)
+    assert.notEqual(lease.leaseToken, leaseToken)
+    s3.mockClear()
     assert.deepEqual(await api.input(queued.id, session, lease.leaseToken), frames)
-    assert.deepEqual(engineTasks, ['ai.preview'], 'staged frames survive cleanup until completion')
+    assert.deepEqual(engineTasks, ['ai.preview'], 'staged frames survive cleanup between attempts')
+    assert.equal(s3.mock.calls.length, 0, 'retry never accesses the provider or its validators')
     engineTasks.length = 0
-    const { s3ObjectProof } = await import('../../src/modules/ai/s3-proof.js')
-    const proof = s3ObjectProof({ etag: '"adaptive-synthetic-etag"', versionId: undefined, size: Number(file.sizeBytes) })
-    assert.ok(proof)
-    const frameSourceVersion = canonicalSourceVersion(file)
 
     const observationBox = [0.1, 0.1, 0.9, 0.9]
     const observations = manifest.map((_, frameIndex) => ({
@@ -227,15 +244,27 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     assert.equal(face.resultId, result.id)
     assert.deepEqual(face.frames, Array.from({ length: 12 }, (_, index) => index))
 
-    const preview = await getCanonicalPreview(prisma, {
-      proof,
-      userId: user.id,
-      fileId: file.id,
-      sourceVersion: frameSourceVersion,
-      digest: manifest[11]!.digest,
+    const preview = await getPublishedCanonicalPreview(prisma, {
+      userId: user.id, fileId: file.id, digest: manifest[11]!.digest,
     })
     assert.deepEqual(preview, frames[11])
-    await prisma.aiCanonicalPreview.updateMany({ where: { userId: user.id, fileId: file.id }, data: { expiresAt: new Date(0) } })
+    const retiredId = 'f'.repeat(64)
+    const retiredRevision = 'synthetic-retired'
+    await prisma.$transaction(async tx => {
+      await tx.aiProfile.create({ data: { id: retiredId, task: profile.task, modelId: profile.modelId,
+        modelRevision: retiredRevision, spec: {}, specDigest: retiredId, retiredAt: new Date() } })
+      await tx.aiOwnerProfile.create({ data: { userId: user.id, profileId: retiredId, disposition: 'erasing' } })
+      const oldOnly = await tx.aiCanonicalPreview.create({ data: { userId: user.id, fileId: file.id,
+        sourceVersion: retiredId, digest: 'c'.repeat(64), bytes: frames[0]!, sizeBytes: frames[0]!.length, expiresAt: tomorrow } })
+      const oldJob = await tx.aiJob.create({ data: { userId: user.id, fileId: file.id, profileId: retiredId, task: profile.task,
+        modelId: profile.modelId, modelRevision: retiredRevision, frameDigests: [manifest[11]!, { digest: oldOnly.digest, timestampMs: 2000 }] } })
+      assert.equal(await purgeProfileCanonicalPreviews(tx, { userId: user.id, profileId: retiredId }), 1)
+      assert.equal(await tx.aiCanonicalPreview.count({ where: { id: oldOnly.id } }), 0)
+      assert.equal(await tx.aiCanonicalPreview.count({ where: { userId: user.id, fileId: file.id } }), frames.length)
+      await tx.aiJob.delete({ where: { id: oldJob.id } })
+      await tx.aiOwnerProfile.deleteMany({ where: { userId: user.id, profileId: retiredId } })
+      await tx.aiProfile.delete({ where: { id: retiredId } })
+    })
     await sweepCanonicalPreviews(prisma, { now: tomorrow })
     assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), frames.length)
     s3.mockClear()
@@ -258,5 +287,8 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     } })
     onTestFinished(() => prisma.user.delete({ where: { id: foreignUserId } }))
     await assert.rejects(thumbnails.peopleThumbnailCache.getForFace({ userId: foreignUserId, faceId: face.id }), { code: 'PEOPLE_NOT_FOUND' })
+    await prisma.aiResult.delete({ where: { id: result.id } })
+    await sweepCanonicalPreviews(prisma, { now: tomorrow })
+    assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 0)
   }, 45_000)
 })

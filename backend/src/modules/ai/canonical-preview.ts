@@ -157,7 +157,7 @@ async function lockOwner(tx: Tx, userId: string): Promise<boolean> {
   return owners.length > 0
 }
 
-/* WHY: A lease pins its exact canvases until publication; a published result pins them
+/* WHY: A retryable job pins its exact canvases through publication; a published result pins them
  * for its lifetime. The TTL and quota only apply to disposable, unreferenced inputs. */
 const unreferenced = Prisma.sql`
   NOT EXISTS (
@@ -168,10 +168,25 @@ const unreferenced = Prisma.sql`
       AND JSON_CONTAINS(r.frame_digests, JSON_OBJECT('digest', c.digest))
   ) AND NOT EXISTS (
     SELECT 1 FROM ai_jobs j
-    WHERE j.user_id = c.user_id AND j.file_id = c.file_id AND j.task = 'face.analysis' AND j.status = 'leased'
-      AND j.lease_expires_at > UTC_TIMESTAMP(3) AND j.automatic_revoked = FALSE
+    JOIN ai_profiles p ON p.id = j.profile_id AND p.retired_at IS NULL
+    JOIN ai_owner_profiles o ON o.user_id = j.user_id AND o.profile_id = j.profile_id AND o.disposition <> 'erasing'
+    WHERE j.user_id = c.user_id AND j.file_id = c.file_id AND j.task = 'face.analysis'
+      AND j.status IN ('queued', 'leased') AND j.automatic_revoked = FALSE
       AND JSON_CONTAINS(j.frame_digests, JSON_OBJECT('digest', c.digest))
   )`
+
+/* DESIGN: Run before clearing the erased scope's manifests, after marking that scope
+ * erasing. Shared bytes remain pinned by other active profiles. */
+export async function purgeProfileCanonicalPreviews(tx: Tx, { userId, profileId }: {
+  userId: string; profileId: string
+}): Promise<number> {
+  return await tx.$executeRaw`
+    DELETE c FROM ai_canonical_previews c WHERE c.user_id = ${userId} AND ${unreferenced}
+      AND (EXISTS (SELECT 1 FROM ai_results r WHERE r.user_id = c.user_id AND r.file_id = c.file_id
+        AND r.profile_id = ${profileId} AND JSON_CONTAINS(r.frame_digests, JSON_OBJECT('digest', c.digest)))
+      OR EXISTS (SELECT 1 FROM ai_jobs j WHERE j.user_id = c.user_id AND j.file_id = c.file_id
+        AND j.profile_id = ${profileId} AND JSON_CONTAINS(j.frame_digests, JSON_OBJECT('digest', c.digest))))`
+}
 
 async function makeRoom(tx: Tx, { userId, size, now }: { userId: string; size: number; now: Date }): Promise<void> {
   await tx.$executeRaw`DELETE c FROM ai_canonical_previews c
@@ -192,30 +207,49 @@ async function makeRoom(tx: Tx, { userId, size, now }: { userId: string; size: n
   }
 }
 
-export async function putCanonicalPreview(db: Database, input: CanonicalPreviewKey & { bytes: Buffer; jobId: string; leaseHash: string }): Promise<boolean> {
-  if (!validDigest(input.digest) || !validWebp(input.bytes) || frameDigest(input.bytes) !== input.digest) return false
-  const key = canonicalIdentity(input)
-  return await db.$transaction(async (tx) => {
-    if (!await lockOwner(tx, input.userId)) return false
-    const sources = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM files WHERE id = ${input.fileId} AND user_id = ${input.userId}
-      AND status = 'active' FOR SHARE`
-    if (!sources.length) return false
-    const file = await tx.file.findFirst({ where: { id: input.fileId, userId: input.userId, status: 'active', deletedAt: null } })
-    if (!file || resultSourceVersion(file) !== input.sourceVersion) return false
-    // WHY: This is staging before result publication. Lock the exact lease and owner profile through persistence.
-    const live = await tx.$queryRaw<{ id: string }[]>`
-      SELECT j.id FROM ai_jobs j JOIN ai_owner_profiles p ON p.user_id = j.user_id AND p.profile_id = j.profile_id
-      WHERE j.id = ${input.jobId} AND j.user_id = ${input.userId} AND j.file_id = ${input.fileId}
-      AND j.task = 'face.analysis' AND j.status = 'leased' AND j.source_version = ${resultSourceVersion(file)}
-      AND p.disposition = 'available' AND p.scope_epoch = j.scope_epoch
-      AND j.automatic_revoked = FALSE AND j.lease_hash = ${input.leaseHash}
-      AND j.lease_expires_at > UTC_TIMESTAMP(3) FOR UPDATE`
-    if (!live.length) return false
+type StageCanvas = { digest: string; bytes: Buffer }
+type StageCanvases = Omit<CanonicalPreviewKey, 'digest'> & {
+  jobId: string; leaseHash: string; frames: readonly StageCanvas[]; bind?: (tx: Tx) => Promise<boolean>
+}
+
+function canStageCanvas({ digest, bytes }: StageCanvas): boolean {
+  return validDigest(digest) && validWebp(bytes) && frameDigest(bytes) === digest
+}
+
+async function lockCanvasSource(tx: Tx, input: StageCanvases): Promise<boolean> {
+  if (!await lockOwner(tx, input.userId)) return false
+  const sources = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM files WHERE id = ${input.fileId} AND user_id = ${input.userId}
+    AND status = 'active' FOR SHARE`
+  if (!sources.length) return false
+  const file = await tx.file.findFirst({ where: { id: input.fileId, userId: input.userId, status: 'active', deletedAt: null } })
+  if (!file || resultSourceVersion(file) !== input.sourceVersion) return false
+  // WHY: Lock the exact lease and consent scope through manifest and canvas persistence.
+  const live = await tx.$queryRaw<{ id: string }[]>`
+    SELECT j.id FROM ai_jobs j JOIN ai_owner_profiles p ON p.user_id = j.user_id AND p.profile_id = j.profile_id
+    WHERE j.id = ${input.jobId} AND j.user_id = ${input.userId} AND j.file_id = ${input.fileId}
+    AND j.task = 'face.analysis' AND j.status = 'leased' AND j.source_version = ${input.sourceVersion}
+    AND p.disposition = 'available' AND p.scope_epoch = j.scope_epoch
+    AND j.automatic_revoked = FALSE AND j.lease_hash = ${input.leaseHash}
+    AND j.lease_expires_at > UTC_TIMESTAMP(3) FOR UPDATE`
+  return live.length > 0
+}
+
+export async function putCanonicalPreviews(db: Database, input: StageCanvases): Promise<boolean> {
+  if (input.frames.length === 0 || !input.frames.every(canStageCanvas)) return false
+  // WHY: A manifest must never commit without all its canvases, including on crash or retry.
+  return await db.$transaction(async tx => {
+    if (!await lockCanvasSource(tx, input) || (input.bind !== undefined && !await input.bind(tx))) return false
     const now = new Date()
-    await tx.aiCanonicalPreview.deleteMany({ where: key })
-    await makeRoom(tx, { userId: input.userId, size: input.bytes.length, now })
-    await tx.aiCanonicalPreview.create({ data: { ...key, bytes: Uint8Array.from(input.bytes), sizeBytes: input.bytes.length, createdAt: now, expiresAt: new Date(now.getTime() + CANONICAL_PREVIEW_TTL_MS) } })
+    const frames = [...new Map(input.frames.map(frame => [frame.digest, frame])).values()]
+    const rows = frames.map(({ digest, bytes }) => ({
+      ...canonicalIdentity({ ...input, digest }), bytes: Uint8Array.from(bytes), sizeBytes: bytes.length,
+      createdAt: now, expiresAt: new Date(now.getTime() + CANONICAL_PREVIEW_TTL_MS),
+    }))
+    const { userId, fileId, sourceVersion } = canonicalIdentity({ ...input, digest: '' })
+    await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId, sourceVersion, digest: { in: rows.map(row => row.digest) } } })
+    await makeRoom(tx, { userId, size: rows.reduce((size, row) => size + row.sizeBytes, 0), now })
+    await tx.aiCanonicalPreview.createMany({ data: rows })
     return true
   })
 }

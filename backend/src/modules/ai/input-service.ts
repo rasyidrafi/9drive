@@ -1,5 +1,6 @@
+import { coalesceFlight, type Flight } from './canvas-flight.js'
 import { captureProviderProof } from './preview-proof.js'
-import { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreview } from './canonical-preview.js'
+import { canonicalSourceVersion, getPublishedCanonicalPreview, putCanonicalPreviews } from './canonical-preview.js'
 import { parseFrameSamplesForProfile } from './frame-samples.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { withinBudgets } from './frame-wire.js'
@@ -173,14 +174,14 @@ type RenderRequest = {
   signal: AbortSignal
 }
 
-async function faceFrames({ job, file, profile }: LeaseSnapshot, proof: string): Promise<SelectedFrame[] | null> {
+async function faceFrames({ job, file, profile }: LeaseSnapshot): Promise<SelectedFrame[] | null> {
   if (job.task !== 'face.analysis') return null
   const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
   if (!samples.length) return null
   const frames: SelectedFrame[] = []
   for (const sample of samples) {
-    const encoded = await getCanonicalPreview(prisma, {
-      userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file), proof, digest: sample.digest,
+    const encoded = await getPublishedCanonicalPreview(prisma, {
+      userId: file.userId, fileId: file.id, digest: sample.digest,
     })
     if (!encoded) return null
     frames.push({ encoded, timestampMs: sample.timestampMs })
@@ -194,15 +195,11 @@ async function bindFrames(
   { worker, id, leaseHash, signal }: RenderRequest,
 ) {
   const { file, job, profile } = snapshot
+  const cached = await faceFrames(snapshot)
+  if (cached !== null) return cached
   const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
-  const canvasProof = job.task === 'face.analysis' ? proof ?? 'lease-canvas-v1' : null
-  const cached = canvasProof === null ? null : await faceFrames(snapshot, canvasProof)
   const { edge, adaptiveFace } = inputRendition(job.task, profile)
   const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
-  if (cached) {
-    assertBoundedFrames(cached, limit)
-    return cached
-  }
 
   return await createVisualFrames({
     file,
@@ -219,10 +216,8 @@ async function bindFrames(
       const frames = adaptiveFace ? rendered : rendered.slice(0, limit)
       if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
       if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
-      if (!await bindFrameManifest({ job, frames }, { id, worker, leaseHash })) return null
-      if (canvasProof !== null && !await storeCanonicalFrames({ file, frames, proof: canvasProof },
-        { id, leaseHash, signal })) return null
-      return frames
+      const bind = bindFaceInput({ job, frames }, { id, worker, leaseHash })
+      return await persistBoundInput({ file, frames, bind, proof, face: job.task === 'face.analysis' }, { id, leaseHash }) ? frames : null
     })
     .catch((error: unknown) => ({ error }))
 }
@@ -242,9 +237,9 @@ function assertBoundedFrames(frames: SelectedFrame[], limit: number) {
 }
 
 // WHY: A concurrent input fetch cannot replace the coordinate basis for the same attempt.
-async function bindFrameManifest({ job, frames }: { job: AiJob; frames: SelectedFrame[] }, { id, worker, leaseHash }: Pick<RenderRequest, 'id' | 'worker' | 'leaseHash'>) {
+function bindFaceInput({ job, frames }: { job: AiJob; frames: SelectedFrame[] }, { id, worker, leaseHash }: Pick<RenderRequest, 'id' | 'worker' | 'leaseHash'>) {
   const frameDigests = frames.map(({ encoded, timestampMs }) => ({ digest: frameDigest(encoded), timestampMs }))
-  const bound = await prisma.aiJob.updateMany({
+  return async (tx: Pick<Prisma.TransactionClient, 'aiJob'>) => (await tx.aiJob.updateMany({
     where: {
       id,
       workerId: worker.id,
@@ -261,24 +256,18 @@ async function bindFrameManifest({ job, frames }: { job: AiJob; frames: Selected
       ],
     },
     data: { frameDigests },
-  })
-  return bound.count === 1
+  })).count === 1
 }
 
-async function storeCanonicalFrames(
-  { file, frames, proof }: { file: PreviewFile; frames: SelectedFrame[]; proof: string },
-  { id, leaseHash, signal }: Pick<RenderRequest, 'id' | 'leaseHash' | 'signal'>,
-) {
-  const sourceVersion = canonicalSourceVersion(file)
-  for (const { encoded } of frames) {
-    signal.throwIfAborted()
-    const stored = await putCanonicalPreview(prisma, {
-      userId: file.userId, fileId: file.id, sourceVersion,
-      jobId: id, leaseHash, proof, digest: frameDigest(encoded), bytes: encoded,
-    })
-    if (!stored) return false
-  }
-  return true
+type BoundInput = { file: PreviewFile; frames: SelectedFrame[]; bind: ReturnType<typeof bindFaceInput>; proof: string | null; face: boolean }
+
+async function persistBoundInput({ file, frames, bind, proof, face }: BoundInput, { id, leaseHash }: Pick<RenderRequest, 'id' | 'leaseHash'>): Promise<boolean> {
+  if (!face) return await bind(prisma)
+  return await putCanonicalPreviews(prisma, {
+    userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file),
+    jobId: id, leaseHash, proof: proof ?? 'lease-canvas-v1', bind,
+    frames: frames.map(({ encoded }) => ({ digest: frameDigest(encoded), bytes: encoded })),
+  })
 }
 
 function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
@@ -300,11 +289,32 @@ function isAborted(signal: AbortSignal): boolean {
   return signal.aborted
 }
 
+const inputFlights = new Map<string, Flight<Awaited<ReturnType<typeof bindFrames>>>>()
+const MAX_INPUT_FLIGHTS = 32
+
+async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
+  const { worker, id, leaseHash, signal } = request
+  const key = JSON.stringify([id, before.job.attempt, before.job.sourceVersion, leaseHash])
+  try {
+    return await coalesceFlight({
+      map: inputFlights, key, limit: MAX_INPUT_FLIGHTS, callerSignal: signal,
+      overflow: () => new HttpError(HTTP.TOO_MANY_REQUESTS, 'AI_INPUT_BUSY', 'Retry preview later.'),
+      produce: async workSignal => {
+        const current = await loadLease(id)
+        if (!leaseIsLive(current, { worker, leaseHash, now: new Date() }) || !sameJob(before.job, current.job)) return null
+        return await bindFrames(current, { ...request, signal: workSignal })
+      },
+    })
+  } catch (error) {
+    if (!isAborted(signal)) throw error
+  }
+}
+
 export async function leasedFrames({ worker, id, leaseHash, signal }: RenderRequest) {
   const before = await loadLease(id)
   if (!leaseIsLive(before, { worker, leaseHash, now: new Date() })) return null
   if (isAborted(signal)) return
-  const rendered = await bindFrames(before, { worker, id, leaseHash, signal })
+  const rendered = await sharedInput(before, { worker, id, leaseHash, signal })
   if (isAborted(signal)) return
   const after = await loadLease(id)
   if (

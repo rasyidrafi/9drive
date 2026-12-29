@@ -111,9 +111,10 @@ function stubDatabase(sequenceRows: any[], scopeEpoch = 0) {
     $queryRaw: async (sql: TemplateStringsArray) => sql.join('').includes('SUM(c.size_bytes)') ? [{ bytes: 0n }] : [{ id: JOB_ID }],
     $executeRaw: async () => 0,
     file: { findFirst: async () => sequenceRows[0].file },
+    aiJob: { updateMany: (...args: any[]) => Reflect.apply(prisma.aiJob.updateMany, prisma.aiJob, args) },
     aiCanonicalPreview: {
       deleteMany: async () => ({ count: 0 }),
-      create: async ({ data }: any) => previews.set(data.digest, data),
+      createMany: async ({ data }: any) => { for (const item of data) previews.set(item.digest, item) },
     },
   }))
   Reflect.set(prisma.aiJob, 'updateMany', async () => ({ count: 1 }))

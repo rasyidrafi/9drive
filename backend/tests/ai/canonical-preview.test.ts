@@ -8,7 +8,7 @@ import {
   canonicalSourceVersion,
   getCanonicalPreview,
   getPublishedCanonicalPreview,
-  putCanonicalPreview,
+  putCanonicalPreviews,
   purgeCanonicalPreviews,
   sweepCanonicalPreviews,
   webpDimensions,
@@ -58,22 +58,22 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
     file: { findFirst: async () => owned ? file : null },
     aiCanonicalPreview: {
       deleteMany: async () => { events.push('deleteMany'); return { count: 0 } },
-      create: async ({ data }: any) => { events.push('create'); created = data },
+      createMany: async ({ data }: any) => { events.push('create'); created = data[0] },
     },
   }
   const db = { $transaction: async (fn: any) => fn(tx) } as unknown as PrismaClient
-  assert.equal(await putCanonicalPreview(db, { ...key, bytes: Buffer.from('bad') }), false)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes: Buffer.from('bad') }] }), false)
   assert.equal(events.length, 0)
-  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), true)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), true)
   assert.equal(events[0], 'lock')
   assert.ok(events.indexOf('evict') < events.indexOf('create'))
   assert.ok(created.expiresAt > created.createdAt)
   live = false
   const writes = events.filter(event => event === 'create').length
-  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), false)
   assert.equal(events.filter(event => event === 'create').length, writes)
   owned = false
-  assert.equal(await putCanonicalPreview(db, { ...key, bytes }), false)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), false)
 })
 
 test('purges deleted data by owner and file; eviction checks both active leases and published references', async () => {
@@ -95,7 +95,7 @@ test('purges deleted data by owner and file; eviction checks both active leases 
     assert.match(statement, /c\.expires_at <=/)
     assert.match(statement, /JSON_CONTAINS\(r.frame_digests/)
     assert.match(statement, /JSON_CONTAINS\(j.frame_digests/)
-    assert.match(statement, /j.lease_expires_at > UTC_TIMESTAMP/)
+    assert.match(statement, /j.status IN \('queued', 'leased'\)/)
   }
   await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
 })
