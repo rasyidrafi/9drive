@@ -206,7 +206,7 @@ test('choosing Unassigned from Split / move submits unassign instead of creating
   })))
   await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent.includes('Split / move')).click())
   const unassigned = [...window.document.querySelectorAll('dialog input[type="radio"]')]
-    .find(input => input.closest('label').textContent.includes('Unassigned'))
+    .find(input => input.closest('label').textContent.trim() === 'Unassign')
   assert.ok(unassigned)
   await act(async () => unassigned.click())
   await act(async () => window.document.querySelector('dialog button[type="submit"]').click())

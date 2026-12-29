@@ -1473,7 +1473,7 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   const row = (index) => container.querySelectorAll('ol li')[index]
   const clickRow = (index, text) => act(async () => [...row(index).querySelectorAll('button')].find(control => control.textContent === text).click())
   await clickRow(1, 'Assign Face')
-  assert.match(document.querySelector('dialog').textContent, /Assign faces.*Existing person.*New person.*Ignore.*Assign faces/)
+  assert.match(document.querySelector('dialog').textContent, /Assign faces.*Existing.*New person.*Ignore.*Assign faces/)
   await act(async () => [...document.querySelectorAll('dialog button')].find(control => control.textContent === 'Cancel').click())
   await clickRow(1, 'Show')
   assert.deepEqual(boxes.map(box => box.label), ['Ada'])

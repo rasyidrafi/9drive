@@ -148,7 +148,7 @@ function DestinationAction({ faces, candidate, grouped, mode, description, run, 
   const initialChoice = mode === 'move' ? 'existing' : mode === 'create' ? 'new' : source ? 'existing' : null
   return <FaceAssignmentDialog ids={faces.map(face => face.id)} assigned={faces.map(face => face.personId !== null)} profileId={profileId}
     description={description} onClose={onClose} onIgnore={onIgnore} onSubmit={action => run(action)} busy={busy}
-    source={source} excluded={excluded} initialChoice={initialChoice} grouped={grouped} title={title}
+    source={source} excluded={excluded} initialChoice={initialChoice} title={title}
     emptySubmitLabel={splitTitle} />
 }
 

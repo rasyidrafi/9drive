@@ -109,6 +109,7 @@ test('frame assignment and split pin the current cluster and disable moving back
     assert.equal(submit().disabled, true)
     await act(async () => second.click())
     assert.equal(submit().disabled, false)
+    assert.doesNotMatch(window.document.querySelector('dialog').textContent, /The selected faces will be confirmed|Other faces in the same photos/)
     await act(async () => first.click())
     assert.equal(submit().disabled, true)
   }
@@ -123,7 +124,7 @@ test('frame assignment and split pin the current cluster and disable moving back
   await verify('Unnamed person')
 })
 
-test('file-frame Unassigned submits unassign and Ignore opens the existing confirmation first', async () => {
+test('file-frame Unassign submits unassign and Ignore opens the existing confirmation first', async () => {
   const { AssignFaceDialog } = await vite.ssrLoadModule('/src/modules/ai/file-frame-actions.tsx')
   const { window, root } = reviewDom()
   const requests = []
@@ -135,7 +136,7 @@ test('file-frame Unassigned submits unassign and Ignore opens the existing confi
   const target = { ...face, personId: main.id, name: main.name, frameIndex: 3, revision: 1 }
   await act(async () => root.render(createElement(AssignFaceDialog, { target, onClose() {}, onDone() { done++ } })))
   const unassign = [...window.document.querySelectorAll('dialog input[type="radio"]')]
-    .find(input => input.closest('label').textContent.includes('Unassigned'))
+    .find(input => input.closest('label').textContent.trim() === 'Unassign')
   assert.ok(unassign)
   await act(async () => unassign.click())
   await act(async () => window.document.querySelector('dialog button[type="submit"]').click())
@@ -173,13 +174,16 @@ test('Review Move and Create dialogs share the destination row and keep the sugg
   await act(async () => root.render(createElement(FaceControls, { context: 'review', faces: [face], person: null, busy: false, run: async () => true })))
   await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Choose another person').click())
   await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)) })
-  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
+  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing', 'New person', 'Ignore'])
+  const existing = window.document.querySelector('dialog input[type="radio"][aria-label="Existing person"]')
+  assert.ok(existing?.checked)
+  assert.ok(existing.closest('label').querySelector('svg[aria-hidden="true"]'))
   assert.match(window.document.querySelector('dialog').textContent, /Grace/)
   assert.doesNotMatch(window.document.querySelector('dialog').textContent, /Ada/)
   await act(async () => [...window.document.querySelectorAll('dialog button')].find(button => button.textContent.trim() === 'Cancel').click())
   await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Create person').click())
   const destinationLabels = [...window.document.querySelectorAll('dialog form > fieldset > fieldset label')]
-  assert.deepEqual(destinationLabels.map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
+  assert.deepEqual(destinationLabels.map(label => label.textContent.trim()), ['Existing', 'New person', 'Ignore'])
   assert.equal(window.document.querySelector('dialog input[type="radio"]').checked, false)
   assert.equal([...window.document.querySelectorAll('dialog input[type="radio"]')][1].checked, true)
   assert.ok(window.document.querySelector('dialog input[type="search"]') === null)
@@ -193,7 +197,7 @@ test('unassigned uses the compact selection bar with the eligible destination ro
   const buttons = [...window.document.querySelectorAll('.folio-selection button')]
   assert.deepEqual(buttons.map(button => button.textContent.trim()), ['Move / create faces', 'Ignore faces', 'Clear'])
   await act(async () => buttons[0].click())
-  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing person', 'New person', 'Ignore'])
+  assert.deepEqual([...window.document.querySelectorAll('dialog form > fieldset > fieldset label')].map(label => label.textContent.trim()), ['Existing', 'New person', 'Ignore'])
 })
 
 test('confirming or rejecting the alternative sends its ID, not the primary suggestion', async () => {
