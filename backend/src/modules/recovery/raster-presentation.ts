@@ -8,6 +8,7 @@ import { collect } from '../compression/validate-io.js'
 import type { Asset } from '../compression/validate.js'
 import { proveBaselineJpeg } from './jpeg-proof.js'
 import { runRecoveryDecoder } from './sandbox.js'
+import { appendRasterTerminal, eoi, iend } from './raster-terminal.js'
 
 const MAX_SOURCE = 16_777_216n
 const MAX_PIXELS = 16_000_000
@@ -33,8 +34,6 @@ const DEPTH_16 = 16
 const CHANNELS = new Map([[0, 1], [RGB, RGB_CHANNELS], [GRAYSCALE_ALPHA, 2], [RGBA, RGBA_CHANNELS]])
 const SUPPORTED_DEPTHS = new Set([DEPTH_8, DEPTH_16])
 const signature = Buffer.from('89504e470d0a1a0a', 'hex')
-const iend = Buffer.from('0000000049454e44ae426082', 'hex')
-const eoi = Buffer.from('ffd9', 'hex')
 
 type Dimensions = { width: number; height: number; rowBytes: number }
 type Chunk = { type: string; data: Buffer; next: number }
@@ -208,7 +207,8 @@ function planRaster(input: { bytes: Buffer; hash: string }, profile: RasterForma
   const dimensions = profile.dimensions(input.bytes)
   if (dimensions !== null) return { original: input, dimensions, repaired: false }
   if (BigInt(input.bytes.length + profile.terminal.length) > MAX_SOURCE) return null
-  const bytes = Buffer.concat([input.bytes, profile.terminal])
+  const bytes = appendRasterTerminal(input.bytes, profile.mime)
+  if (bytes === null) return null
   const verified = profile.dimensions(bytes)
   if (verified === null) return null
   return { original: { bytes, hash: createHash('sha256').update(bytes).digest('hex') }, dimensions: verified, repaired: true }

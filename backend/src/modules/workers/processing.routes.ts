@@ -1,4 +1,4 @@
-import { serveProviderInput, processingSource } from './processing-source.js'
+import { serveProviderInput, processingSource, assertStagedRenditionAllowed } from './processing-source.js'
 import { offerInput } from './signed-input.js'
 import { readProcessingRange } from './processing-range.js'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
@@ -17,7 +17,7 @@ import { privateResponse } from '../../middleware/private-response.middleware.js
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { availableProcessingTasks, processingDir, processingTasks } from './processing-store.js'
-import { canProcess, needsRange, scratchInputBytes } from './processing-capabilities.js'
+import { canProcess, isRecoveryTask, needsRange, scratchInputBytes } from './processing-capabilities.js'
 import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-builtin.js'
 import { allowsExecutor } from './executor-mode.js'
@@ -461,7 +461,7 @@ function isClaimable(job: ProcessingJob, options: ClaimOptions): boolean {
 }
 
 function workerCanClaim(job: ProcessingJob, options: ClaimOptions): boolean {
-  return (options.worker.builtin === true || job.userId === options.worker.userId) &&
+  return !isRecoveryTask(job.task) && (options.worker.builtin === true || job.userId === options.worker.userId) &&
     options.tasks.includes(job.task) &&
     (options.maxInputBytes === undefined || scratchInputBytes(job) <= options.maxInputBytes) &&
     (options.worker.capabilities == null ? !needsRange(job) : canProcess(options.worker.capabilities, job))
@@ -764,12 +764,17 @@ async function serveRange({ res, worker, proof }: InputRequest, job: ProcessingJ
   try {
     const signal = AbortSignal.any([guard.signal, disconnect.signal])
     const header = res.req.get('range') ?? ''
+    const originalSource = await processingSource(job)
     const range = await readProcessingRange(job.id, { header, signal, offer: res.req.get('X-9Drive-Input') !== 's3' ? undefined : async () => {
       const source = await processingSource(job)
-      return source !== null && await offerInput(res, { ...source, range: header, check: () => requireLease({ worker, proof }) })
+      return source !== null && await offerInput(res, { ...source, range: header, check: async () => {
+        await requireLease({ worker, proof })
+        if (!await processingSource(job)) notFound()
+      } })
     } })
     if (!range) return
     await requireLease({ worker, proof })
+    if (originalSource && !await processingSource(job)) notFound()
     signal.throwIfAborted()
     res.status(HTTP.PARTIAL_CONTENT).set({
       'Content-Type': 'application/octet-stream', 'Content-Range': range.contentRange,
@@ -799,6 +804,8 @@ async function serveStagedInput({ res, worker, proof }: InputRequest, job: Proce
   const info = await stat(inputPath).catch(() => null)
   if (info === null || !info.isFile()) notFound()
   if (res.destroyed) return
+  await assertStagedRenditionAllowed(job)
+  await requireLease({ worker, proof })
   res.set({
     'Content-Type': 'application/octet-stream',
     'Content-Length': String(info.size),

@@ -41,13 +41,17 @@ async function backfillFailure(job: Failure): Promise<void> {
   })
 }
 
-export async function backfillRecoveryFailures(options: { afterId?: string; limit: number }): Promise<string | null> {
+export async function backfillRecoveryFailures(options: { afterId?: string; limit: number; ownerId?: string }): Promise<string | null> {
   if (!recoveryEnabled()) return null
-  if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > MAX_BACKFILL_PAGE) throw new RangeError('Invalid backfill limit')
+  validateBackfillLimit(options.limit)
   const jobs = await prisma.compressionJob.findMany({
-    where: { errorCode: 'RECOVERY_FAILED', ...(options.afterId !== undefined ? { id: { gt: options.afterId } } : {}) },
+    where: { errorCode: 'RECOVERY_FAILED', ...(options.ownerId === undefined ? {} : { userId: options.ownerId }), ...(options.afterId !== undefined ? { id: { gt: options.afterId } } : {}) },
     orderBy: { id: 'asc' }, take: options.limit, select: { id: true, fileId: true, userId: true, sourceVersion: true },
   })
   for (const job of jobs) await backfillFailure(job)
   return jobs.length === options.limit ? jobs.at(-1)?.id ?? null : null
+}
+
+function validateBackfillLimit(limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_BACKFILL_PAGE) throw new RangeError('Invalid backfill limit')
 }

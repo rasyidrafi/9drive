@@ -85,10 +85,11 @@ async function discardClaim(db: PrismaClient, claim: Claim) {
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${claim.fileId} FOR UPDATE`
     const file = await tx.file.findUnique({ where: { id: claim.fileId } })
     // WHY: Retry if the source changed back while we waited for the lock.
-    await tx.thumbnailOverride.updateMany({ where: claimWhere(claim), data: isCurrentSource(file, claim)
+    const retry = isCurrentSource(file, claim) && !await requiresRecoveryPresentation(file, tx)
+    await tx.thumbnailOverride.updateMany({ where: claimWhere(claim), data: retry
       ? { requestStatus: 'queued', availableAt: new Date(), claimToken: null, claimExpiresAt: null }
       : clearRequest })
-  })
+  }, { isolationLevel: 'ReadCommitted' })
 }
 
 async function failClaim(db: PrismaClient, { claim, shutdown }: { claim: Claim; shutdown: boolean }) {
@@ -111,6 +112,10 @@ function hasLiveClaim<T extends LeaseRow>(row: T | null, claim: Claim): row is T
     && row.requestStatus === 'running' && row.claimExpiresAt !== null && row.claimExpiresAt.getTime() > Date.now()
 }
 
+function hasLivePublication<T extends LeaseRow>(row: T | null, { claim, signal }: Pick<Publication, 'claim' | 'signal'>): row is T {
+  return !signal.aborted && hasLiveClaim(row, claim)
+}
+
 function isOwnedConnectedSource(file: SourceFile): boolean {
   return file.connectedAccount.status === 'connected' && file.connectedAccount.userId === file.userId
 }
@@ -126,8 +131,14 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
       requestId: true, requestSource: true, requestStatus: true, requestTimestampMs: true,
       requestX: true, requestY: true, claimToken: true, claimExpiresAt: true,
     } })
-    if (!hasLiveClaim(row, claim) || signal.aborted) return false
+    if (!hasLivePublication(row, { claim, signal })) return false
     if (!isCurrentSource(file, claim) || row.requestSource !== claim.source) {
+      await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: clearRequest })
+      return false
+    }
+    const restricted = await requiresRecoveryPresentation(file, tx)
+    if (!hasLivePublication(row, { claim, signal })) return false
+    if (restricted) {
       await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: clearRequest })
       return false
     }
@@ -143,7 +154,7 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
       thumbnailPositionX: row.requestX, thumbnailPositionY: row.requestY,
     } })
     return true
-  })
+  }, { isolationLevel: 'ReadCommitted' })
 }
 
 function startLeaseHeartbeat(db: PrismaClient, { claim, abort }: { claim: Claim; abort: AbortController }) {
@@ -184,7 +195,7 @@ function startClaimRun(db: PrismaClient, { claim, shutdown }: { claim: Claim; sh
 }
 
 type ClaimRun = ReturnType<typeof startClaimRun>
-type FrameAttempt = { claim: Claim; deps: ManualFrameDependencies; run: ClaimRun }
+type FrameAttempt = { claim: Claim; deps: ManualFrameDependencies; run: ClaimRun; db: PrismaClient }
 
 function isStageableSource(file: SourceFile): boolean {
   const kind = manualFrameKind(file)
@@ -227,6 +238,8 @@ async function renderRemoteClaim(
       mimeType: file.mimeType,
       sizeBytes: file.sizeBytes.toString(),
       timestampMs: claim.timestampMs,
+      sourceId: file.id,
+      sourceVersion: sourceVersion(file),
     },
     signal: run.signal,
     maxBytes: MAX_FRAME_BYTES,
@@ -234,7 +247,9 @@ async function renderRemoteClaim(
     check: async () => {
       if (run.signal.aborted) return false
       try {
-        return deps.ownsLock === undefined || await deps.ownsLock()
+        if (deps.ownsLock !== undefined && !await deps.ownsLock()) return false
+        const current = await attempt.db.file.findUnique({ where: { id: claim.fileId }, include: { connectedAccount: true } })
+        return isCurrentSource(current, claim) && isStageableSource(current) && !await requiresRecoveryPresentation(current)
       } catch {
         return false
       }
@@ -250,14 +265,11 @@ async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: Sou
     const staged = await lstat(input)
     if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
   }
+  const current = await run.guarded(attempt.db.file.findUnique({ where: { id: attempt.claim.fileId }, include: { connectedAccount: true } }))
+  if (!isCurrentSource(current, attempt.claim) || !isStageableSource(current) || await requiresRecoveryPresentation(current)) throw new Error('source unavailable')
   const result = await run.guarded(renderRemoteClaim(attempt, { file, input, scratch }))
   if (!isBoundedFrame(result.thumbnail) || !isBoundedFrame(result.poster)) throw new Error('invalid frame output')
   return result
-}
-
-async function publishClaim(db: PrismaClient, { claim, output, run, file }: { claim: Claim; output: FrameOutput; run: ClaimRun; file: SourceFile }) {
-  if (await run.guarded(requiresRecoveryPresentation(file))) await discardClaim(db, claim)
-  else await publish(db, { claim, output, signal: run.signal })
 }
 
 // DESIGN: False means cancelled work did not stop; exit the worker.
@@ -270,7 +282,7 @@ type ProcessManualFrameOptions = {
 
 export async function processManualFrame(root: string, { db, claim, deps, shutdown }: ProcessManualFrameOptions): Promise<boolean> {
   const run = startClaimRun(db, { claim, shutdown })
-  const attempt = { claim, deps, run }
+  const attempt = { claim, deps, run, db }
   let scratch: string | undefined
   try {
     const file = await loadClaimSource(db, attempt)
@@ -279,7 +291,7 @@ export async function processManualFrame(root: string, { db, claim, deps, shutdo
     scratch = await mkdtemp(path.join(root, 'scratch', `video-${claim.requestId}-manual-`))
     const output = await renderClaim(attempt, { file, scratch })
     if (run.signal.aborted || (deps.ownsLock && !await deps.ownsLock())) throw new Error('worker stopped')
-    await publishClaim(db, { claim, output, run, file })
+    await publish(db, { claim, output, signal: run.signal })
   } catch {
     await failClaim(db, { claim, shutdown: shutdown.aborted }).catch(() => undefined)
   } finally {

@@ -256,4 +256,33 @@ test('manual frame queue uses remote extraction before the built-in renderer', a
   assert.ok(published?.thumbnail)
   assert.ok(published?.poster)
   assert.equal((await sharp(Buffer.from(published.thumbnail)).metadata()).format, 'webp')
+
+  // The recovery can publish after source loading, while the remote frame is rendering.
+  const { prisma } = await import('../src/config/prisma.js')
+  const original = prisma.mediaRecoveryJob.findFirst
+  const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  let restrictedReads = 0
+  let cleared = false
+  const recoveryTx = { ...tx,
+    mediaRecoveryJob: { findFirst: async () => {
+      restrictedReads += 1
+      return { sourceSha256: 'a'.repeat(64), file: { contentSha256: 'a'.repeat(64) } }
+    } },
+    thumbnailOverride: { ...tx.thumbnailOverride, update: async ({ data }: { data: { requestStatus?: string | null } }) => {
+      cleared = data.requestStatus === null
+    } },
+  }
+  try {
+    process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => null)
+    const fencedDb = { ...db, $transaction: async (run: (client: typeof recoveryTx) => Promise<boolean>) => await run(recoveryTx) }
+    assert.equal(await processManualFrame(root, { db: fencedDb as never, claim: claim as never,
+      deps: { stageSource: async () => assert.fail('S3 must not be staged'), dispatch }, shutdown: new AbortController().signal }), true)
+    assert.equal(restrictedReads, 1)
+    assert.equal(cleared, true)
+  } finally {
+    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', original)
+    if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
+  }
 })

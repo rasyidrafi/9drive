@@ -2,6 +2,14 @@
 
 The OpenAPI contract is [`openapi.json`](./openapi.json). The AI enrollment, task result and consent contract is in [`AI.md`](./AI.md).
 
+## Trusted external recovery (separate coordinator)
+
+The internal Bun recovery client speaks a distinct, pinned-worker protocol, described by [`recovery-openapi.json`](./recovery-openapi.json) and the [recovery operations guide](../../../docs/storage/media-recovery.md). It is not a public v2 namespace, is absent from discovery, and does not add recovery to the processing tasks below or confer an AI grant or generic SDK entitlement. Its dedicated TLS coordinator runs separately from the public API. The configured URL supplies the base path; the coordinator itself mounts `/claim`, `/input`, `/renew`, and `/complete` at its root. A tunnel or proxy may supply a prefix.
+
+Every request carries a pinned processing-worker bearer. All but claim also carry `X-Recovery-Lease`; neither belongs in a URL or log. Claim accepts strict bounded capability descriptors for `image.recovery` and/or `video.recovery`, version 1, profiles and positive safe-integer byte ceilings. It returns 204 when no matching work is pending, otherwise a 200 claim containing `lease`, `task`, `profile`, `recoveryVersion`, numeric `inputBytes`, lowercase SHA-256 `inputDigest`, `maxOutputBytes`, and optionally `mimeType`. There is no heartbeat or job ID. The bridge admits one pending render, waits 15 seconds for a claim, and issues a 60-second renewable lease; the Bun client renews every 10 seconds and aborts on loss.
+
+`GET /input` streams exact source bytes; the client checks length and digest before processing. `POST /renew` returns 204. `POST /complete` sends raw octets with `Content-Type: application/octet-stream` and `X-Recovery-Result`: unpadded base64url JSON `{result, proof?}`. Results are `UNCHANGED`, `UNAVAILABLE` or `NOT_MEDIA` (with a stable uppercase `reason`), `NORMAL` or `REPAIRED` (with `mime`), or `PARTIAL` GIF (with verified coverage). Output-bearing results require `proof` with positive `bytes` and lowercase SHA-256 `digest`; others have an empty body and no proof. Output is capped at input size plus 12 bytes. A 204 completion is not a general publication entitlement: the coordinator checks lease, worker authorization, exact length and digest, source identity and independently computed repair, and the publication transaction rechecks authorization. Remote partial GIF output currently fails independent verification even when partial GIFs are enabled locally. Rejected or stale work must be discarded; do not log media, metadata, tokens or leases.
+
 ## Namespaces and discovery
 
 | Namespace | Internal mount | Authentication | Lease header |

@@ -141,7 +141,7 @@ async function writeCrop(
       where: { userId, profileId: source.profileId, faceId, identity: replaceIdentity },
       data,
     })
-  })
+  }, { isolationLevel: 'ReadCommitted' })
 }
 
 async function persistCrop(

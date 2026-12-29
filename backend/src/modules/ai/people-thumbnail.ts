@@ -4,7 +4,7 @@ import type { ConnectedAccount, File, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
+import { assertLegacyPreviewAllowed, requiresRecoveryPresentation } from '../recovery/restrictions.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { frameDigest, inputRendition } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
@@ -86,7 +86,9 @@ export async function loadOwnedActiveFile(input: FileKey): Promise<OwnedFile> {
 
 export async function loadOwnedActiveFileTx(tx: Prisma.TransactionClient, input: FileKey): Promise<OwnedFile> {
   const file = await findOwnedActiveFile(tx, input)
-  await assertLegacyPreviewAllowed(file)
+  if (await requiresRecoveryPresentation(file, tx)) {
+    throw new HttpError(HTTP.NOT_FOUND, 'PREVIEW_UNAVAILABLE', 'This preview is not available.')
+  }
   return file
 }
 

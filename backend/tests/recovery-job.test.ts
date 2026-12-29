@@ -6,6 +6,7 @@ Object.assign(process.env, {
 })
 const { prisma } = await import('../src/config/prisma.js')
 const { claimRecoveryJob, finishRecoveryJob, eligibleRecoverySource, enqueueRecoveryInTransaction, heartbeatRecoveryJob, RECOVERY_MAX_BYTES, sourceVerifiedInTransaction } = await import('../src/modules/recovery/job.js')
+const { sourceVersion } = await import('../src/modules/media/version.js')
 
 const file = { id: 'file', userId: 'owner', provider: 's3', connectedAccountId: 'account', providerFileId: 'object',
   checksum: null, mimeType: 'application/octet-stream', status: 'active', deletedAt: null,
@@ -52,15 +53,15 @@ describe('recovery registration', () => {
       Reflect.set(prisma.mediaRecoveryJob, 'updateMany', async (args: unknown) => { queries.push(args); return { count: 1 } })
       const claim = { file, token: 'secret-token', job: { id: 'job', userId: file.userId, fileId: file.id,
         sourceVersion: 'version' } as MediaRecoveryJob }
-      expect(await heartbeatRecoveryJob(claim, 3000)).toBe(true)
+      expect(await heartbeatRecoveryJob(claim, { leaseMs: 3000 })).toBe(true)
       const heartbeat = JSON.stringify(queries[1], (_, value) => typeof value === 'bigint' ? value.toString() : value)
       expect(heartbeat).toContain('leaseToken')
       expect(heartbeat).not.toContain('secret-token')
       expect(heartbeat).toContain('leaseExpiresAt')
       expect(heartbeat).toContain('connectedAccount')
       Reflect.set(prisma.mediaRecoveryJob, 'updateMany', async () => ({ count: 0 }))
-      expect(await heartbeatRecoveryJob(claim, 3000)).toBe(false)
-      await expect(heartbeatRecoveryJob(claim, 0)).rejects.toThrow()
+      expect(await heartbeatRecoveryJob(claim, { leaseMs: 3000 })).toBe(false)
+      await expect(heartbeatRecoveryJob(claim, { leaseMs: 0 })).rejects.toThrow()
     } finally {
       Reflect.set(prisma.mediaRecoveryJob, 'findMany', find)
       Reflect.set(prisma.mediaRecoveryJob, 'updateMany', update)
@@ -68,18 +69,72 @@ describe('recovery registration', () => {
   })
   test('capacity deferral preserves attempts and partial publication requires evidence', async () => {
     const original = prisma.mediaRecoveryJob.updateMany
+    const transaction = prisma.$transaction
     const updates: Array<{ data: { status: string; attempt?: { decrement: number } } }> = []
+    const order: string[] = []
     const claim = { file, token: 'token', job: { id: 'job', userId: file.userId, fileId: file.id,
       sourceVersion: 'version', attempt: 5 } as MediaRecoveryJob }
     try {
-      Reflect.set(prisma.mediaRecoveryJob, 'updateMany', async (args: typeof updates[number]) => { updates.push(args); return { count: 1 } })
+      Reflect.set(prisma.mediaRecoveryJob, 'updateMany', async (args: typeof updates[number]) => { order.push('update'); updates.push(args); return { count: 1 } })
+      Reflect.set(prisma, '$transaction', async (callback: (tx: unknown) => Promise<unknown>) => await callback({
+        $queryRaw: async () => { order.push('file lock') }, mediaRecoveryJob: prisma.mediaRecoveryJob,
+      }))
       expect(await finishRecoveryJob(claim, { kind: 'capacity', reasonCode: 'CAPACITY', delayMs: 1000 })).toBe(true)
+      expect(order).toEqual(['file lock', 'update'])
       expect(updates[0]?.data.status).toBe('RETRY_WAIT')
       expect(updates[0]?.data.attempt?.decrement).toBe(1)
-      await expect(finishRecoveryJob(claim, { kind: 'terminal', outcome: 'PARTIAL', outputMime: 'image/gif' })).rejects.toThrow()
+      order.length = 0
+      expect(await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'NOT_MEDIA', authorize: async (_tx, ownerId) => {
+        order.push(`authorize ${ownerId}`)
+        return false
+      } })).toBe(false)
+      expect(order).toEqual(['authorize owner'])
       expect(updates.length).toBe(1)
+      expect(await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'NORMAL', authorize: async () => {
+        order.push('authorized')
+        return true
+      } })).toBe(true)
+      expect(order).toEqual(['authorize owner', 'authorized', 'file lock', 'update'])
+      await expect(finishRecoveryJob(claim, { kind: 'terminal', outcome: 'PARTIAL', outputMime: 'image/gif' })).rejects.toThrow()
+      expect(updates.length).toBe(2)
     } finally {
       Reflect.set(prisma.mediaRecoveryJob, 'updateMany', original)
+      Reflect.set(prisma, '$transaction', transaction)
+    }
+  })
+
+  test('heartbeat stops when remote authorization is revoked', async () => {
+    const transaction = prisma.$transaction
+    let updates = 0
+    const claim = { file, token: 'token', job: { id: 'job', userId: file.userId, fileId: file.id,
+      sourceVersion: 'version' } as MediaRecoveryJob }
+    try {
+      Reflect.set(prisma, '$transaction', async (callback: (tx: unknown) => Promise<unknown>) => await callback({
+        mediaRecoveryJob: { updateMany: async () => { updates++; return { count: 1 } } },
+      }))
+      expect(await heartbeatRecoveryJob(claim, { leaseMs: 3000, authorize: async (_tx, ownerId) => ownerId !== 'owner' })).toBe(false)
+      expect(updates).toBe(0)
+      expect(await heartbeatRecoveryJob(claim, { leaseMs: 3000, authorize: async () => true })).toBe(true)
+      expect(updates).toBe(1)
+    } finally { Reflect.set(prisma, '$transaction', transaction) }
+  })
+
+  test('claim does not mutate a candidate after remote authorization is revoked', async () => {
+    const find = prisma.mediaRecoveryJob.findMany
+    const transaction = prisma.$transaction
+    let updates = 0
+    const candidate = { id: 'job', userId: file.userId, sourceVersion: sourceVersion(file), sourceBytes: file.sizeBytes,
+      sourceSha256: file.contentSha256, attempt: 0, file: { ...file, connectedAccount: { userId: file.userId, provider: file.provider } } }
+    try {
+      Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => [candidate])
+      Reflect.set(prisma, '$transaction', async (callback: (tx: unknown) => Promise<unknown>) => await callback({
+        mediaRecoveryJob: { updateMany: async () => { updates++; return { count: 1 } } },
+      }))
+      expect(await claimRecoveryJob(3000, { ownerId: 'owner', authorize: async () => false })).toBeNull()
+      expect(updates).toBe(0)
+    } finally {
+      Reflect.set(prisma.mediaRecoveryJob, 'findMany', find)
+      Reflect.set(prisma, '$transaction', transaction)
     }
   })
 

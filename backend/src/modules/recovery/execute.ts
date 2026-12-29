@@ -7,9 +7,10 @@ import type { Asset } from '../compression/validate.js'
 import { identifyRecoveryCandidate } from './presentation.js'
 import type { RecoveryCoverage } from './coverage.js'
 import { prepareRecoveryArtifact } from './artifacts.js'
-import { finishRecoveryJob, updateRecoveryJob, type RecoveryClaim } from './job.js'
+import { finishRecoveryJob, updateRecoveryJob, type RecoveryClaim, type RecoveryPublicationFence } from './job.js'
 import { openRecoveryGeneration } from './provider-source.js'
 import { RecoverySourceError, stageVerifiedRecoverySource } from './staged-source.js'
+import { RemoteCapacityError } from './remote-capacity-error.js'
 
 const emptyBytes = 0n
 const marginBytes = 1_073_741_824n
@@ -20,12 +21,19 @@ const progressIntervalMs = 2000
 type Presentation = { kind: 'NORMAL' | 'REPAIRED'; mime: string } |
   { kind: 'PARTIAL'; mime: 'image/gif'; coverage: RecoveryCoverage } |
   { kind: 'NOT_MEDIA' | 'UNAVAILABLE'; reason: string } | { kind: 'UNCHANGED' }
-export type RenderPresentation = (asset: Asset, options: VerifiedOutputOptions) => Promise<Presentation>
+export type RenderPresentation = (asset: Asset, options: VerifiedOutputOptions & {
+  recovery?: { format: string; detectedKind: string; inputDigest: string }
+}) => Promise<Presentation>
 
 type Execution = {
   claim: RecoveryClaim; root: string; signal: AbortSignal; render: RenderPresentation
   policy?: ReturnType<typeof workerRecoveryPolicy>
   openGeneration?: typeof openRecoveryGeneration
+  authorizePublication?: RecoveryPublicationFence
+}
+
+function finish(options: Execution, result: Parameters<typeof finishRecoveryJob>[1]) {
+  return finishRecoveryJob(options.claim, { ...result, authorize: options.authorizePublication })
 }
 
 async function report({ claim, signal }: Execution, progress: Parameters<typeof updateRecoveryJob>[1]) {
@@ -39,7 +47,7 @@ async function stageForRecovery(options: Execution, { source, destination }: { s
   const { claim, root, signal } = options
   const fs = await statfs(root, { bigint: true })
   if (fs.bavail * fs.bsize < claim.job.sourceBytes * stagedCopies + marginBytes) {
-    await finishRecoveryJob(claim, { kind: 'capacity', reasonCode: 'INSUFFICIENT_SCRATCH', delayMs: retryDelayMs })
+    await finish(options, { kind: 'capacity', reasonCode: 'INSUFFICIENT_SCRATCH', delayMs: retryDelayMs })
     return null
   }
   await report(options, { stage: 'READING_SOURCE', progressBytes: emptyBytes })
@@ -54,12 +62,12 @@ async function stageForRecovery(options: Execution, { source, destination }: { s
 }
 
 async function publish(options: Execution, { result, output, source, proof }: { result: Presentation; output: string; source: Generation; proof?: VerifiedOutput }) {
-  const { claim, root, signal } = options
+  const { root, signal } = options
   if (result.kind === 'UNCHANGED' || 'reason' in result) {
     await source.recheck()
     signal.throwIfAborted()
-    if ('reason' in result) await finishRecoveryJob(claim, { kind: 'terminal', outcome: result.kind, reasonCode: result.reason })
-    else await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'NORMAL' })
+    if ('reason' in result) await finish(options, { kind: 'terminal', outcome: result.kind, reasonCode: result.reason })
+    else await finish(options, { kind: 'terminal', outcome: 'NORMAL' })
     return
   }
   if (proof === undefined) throw new Error('Missing verification proof')
@@ -68,7 +76,7 @@ async function publish(options: Execution, { result, output, source, proof }: { 
   if (artifact.digest !== proof.digest || artifact.outputBytes !== proof.bytes) throw new Error('Verified artifact changed')
   await source.recheck()
   signal.throwIfAborted()
-  await finishRecoveryJob(claim, { kind: 'terminal', outcome: result.kind, outputMime: result.mime,
+  await finish(options, { kind: 'terminal', outcome: result.kind, outputMime: result.mime,
     artifactKey: artifact.artifactKey, outputBytes: artifact.outputBytes, outputDigest: artifact.digest,
     coverage: result.kind === 'PARTIAL' ? result.coverage : undefined })
 }
@@ -80,18 +88,29 @@ async function deferDisabledProfile(options: Execution, { allowed, source, forma
   if (allowed) return false
   await source.recheck()
   options.signal.throwIfAborted()
-  await finishRecoveryJob(options.claim, { kind: 'profile', reasonCode, detectedFormat: format, detectedKind })
+  await finish(options, { kind: 'profile', reasonCode, detectedFormat: format, detectedKind })
   return true
 }
 
 async function runIfPermitted(options: Execution, { asset, source, output }: { asset: Asset; source: Generation; output: string }) {
+  const identity = await identifyRecoveryCandidate(asset, options.signal)
+  if (!identity.attempt) {
+    await report(options, { stage: 'IDENTIFYING', detectedKind: identity.detectedKind, detectedFormat: identity.format })
+    await publish(options, { result: { kind: identity.outcome, reason: identity.reason }, output, source })
+    return
+  }
+  await renderIdentified(options, { asset, source, output, identity })
+}
+
+async function renderIdentified(options: Execution, { asset, source, output, identity }: { asset: Asset; source: Generation; output: string; identity: { format: string; detectedKind: string } }) {
   const { render, signal, policy } = options
-  const identity = await identifyRecoveryCandidate(asset, signal)
-  if (identity.attempt && await deferDisabledProfile(options, { allowed: policy?.profiles.has(identity.format) ?? true,
+  if (await deferDisabledProfile(options, { allowed: policy?.profiles.has(identity.format) ?? true,
     source, format: identity.format, detectedKind: identity.detectedKind, reasonCode: 'RECOVERY_PROFILE_DISABLED' })) return
   await report(options, { stage: 'RECOVERING', progressBytes: asset.size, detectedKind: identity.detectedKind, detectedFormat: identity.format })
   const verification: { proof?: VerifiedOutput } = {}
-  const result = await render(asset, { output, signal, onVerified(proof) { verification.proof = proof } })
+  const result = await render(asset, { output, signal,
+    recovery: { format: identity.format, detectedKind: identity.detectedKind, inputDigest: options.claim.job.sourceSha256 ?? '' },
+    onVerified(proof) { verification.proof = proof } })
   signal.throwIfAborted()
   if (result.kind === 'PARTIAL' && await deferDisabledProfile(options, { allowed: policy?.partialGif ?? true,
     source, format: identity.format, detectedKind: identity.detectedKind, reasonCode: 'RECOVERY_PARTIAL_GIF_DISABLED' })) return
@@ -118,7 +137,7 @@ async function inspectAndPublish(options: Execution, directory: string) {
 }
 
 export async function executeRecoveryJob(options: Execution): Promise<void> {
-  const { claim, root, signal } = options
+  const { root, signal } = options
   let directory: string | undefined
   try {
     signal.throwIfAborted()
@@ -126,11 +145,15 @@ export async function executeRecoveryJob(options: Execution): Promise<void> {
     await inspectAndPublish(options, directory)
   } catch (error) {
     if (signal.aborted) return
-    if (error instanceof RecoverySourceError && error.code === 'SOURCE_CHANGED') {
-      await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'UNAVAILABLE', reasonCode: error.code })
+    if (error instanceof RemoteCapacityError) {
+      await finish(options, { kind: 'capacity', reasonCode: 'REMOTE_CAPACITY', delayMs: retryDelayMs })
       return
     }
-    await finishRecoveryJob(claim, { kind: 'retry', reasonCode: 'RECOVERY_WORK_UNAVAILABLE', delayMs: retryDelayMs })
+    if (error instanceof RecoverySourceError && error.code === 'SOURCE_CHANGED') {
+      await finish(options, { kind: 'terminal', outcome: 'UNAVAILABLE', reasonCode: error.code })
+      return
+    }
+    await finish(options, { kind: 'retry', reasonCode: 'RECOVERY_WORK_UNAVAILABLE', delayMs: retryDelayMs })
   } finally {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }

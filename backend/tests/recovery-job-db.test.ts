@@ -23,6 +23,33 @@ const { prisma } = await import('../src/config/prisma.js')
 const { enqueueRecoveryInTransaction, claimRecoveryJob, heartbeatRecoveryJob, finishRecoveryJob } = await import('../src/modules/recovery/job.js')
 afterAll(async () => { await prisma.$disconnect() })
 
+test.skipIf(!testDatabase)('recovery publication is visible to a fenced legacy writer in an existing transaction', async () => {
+  const { requiresRecoveryPresentation } = await import('../src/modules/recovery/restrictions.js')
+  const owner = await prisma.user.create({ data: { name: 'test', email: `${randomUUID()}@example.test`, passwordHash: 'test' } })
+  const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  try {
+    const account = await prisma.connectedAccount.create({ data: { userId: owner.id, provider: 's3',
+      providerAccountId: randomUUID(), email: 'test@example.test', scopes: [] } })
+    const file = await prisma.file.create({ data: { userId: owner.id, connectedAccountId: account.id, provider: 's3',
+      providerFileId: randomUUID(), name: 'x', mimeType: 'image/gif', sizeBytes: 10n, contentSha256: 'a'.repeat(64) } })
+    await prisma.$transaction(tx => enqueueRecoveryInTransaction(tx, { file, enabled: true }))
+    const claim = await claimRecoveryJob(15_000)
+    assert.ok(claim)
+    await prisma.$transaction(async tx => {
+      assert.equal(await requiresRecoveryPresentation(file, tx), false)
+      assert.equal(await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'REPAIRED', artifactKey: 'b'.repeat(64),
+        outputDigest: 'c'.repeat(64), outputMime: 'image/png', outputBytes: 10n }), true)
+      await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
+      assert.equal(await requiresRecoveryPresentation(file, tx), true)
+    }, { isolationLevel: 'ReadCommitted' })
+  } finally {
+    if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
+    await prisma.user.deleteMany({ where: { id: owner.id } })
+  }
+})
+
 test.skipIf(!testDatabase)('migration enforces owner identity and claims enforce source, account, owner and lease fences', async () => {
   const owner = await prisma.user.create({ data: { name: 'test', email: `${randomUUID()}@example.test`, passwordHash: 'test' } })
   const other = await prisma.user.create({ data: { name: 'test', email: `${randomUUID()}@example.test`, passwordHash: 'test' } })
@@ -58,14 +85,14 @@ test.skipIf(!testDatabase)('migration enforces owner identity and claims enforce
     await prisma.user.update({ where: { id: owner.id }, data: { status: 'active' } })
     const claim = await claimRecoveryJob(5000)
     assert.ok(claim)
-    assert.equal(await heartbeatRecoveryJob(claim, 5000), true)
-    assert.equal(await heartbeatRecoveryJob({ ...claim, token: 'wrong' }, 5000), false)
+    assert.equal(await heartbeatRecoveryJob(claim, { leaseMs: 5000 }), true)
+    assert.equal(await heartbeatRecoveryJob({ ...claim, token: 'wrong' }, { leaseMs: 5000 }), false)
     await prisma.file.update({ where: { id: file.id }, data: { checksum: 'changed' } })
-    assert.equal(await heartbeatRecoveryJob(claim, 5000), false)
+    assert.equal(await heartbeatRecoveryJob(claim, { leaseMs: 5000 }), false)
     assert.equal(await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'NOT_MEDIA' }), false)
     await prisma.file.update({ where: { id: file.id }, data: { checksum: null } })
     await prisma.mediaRecoveryJob.update({ where: { id: claim.job.id }, data: { leaseExpiresAt: new Date(0) } })
-    assert.equal(await heartbeatRecoveryJob(claim, 5000), false)
+    assert.equal(await heartbeatRecoveryJob(claim, { leaseMs: 5000 }), false)
     const next = await claimRecoveryJob(5000)
     assert.ok(next)
     assert.notEqual(next.token, claim.token)
@@ -153,10 +180,36 @@ test.skipIf(!testDatabase)('backfill only registers failures for the still-curre
   }
 })
 
-test.skipIf(!testDatabase)('pending S3 upload verifies through private publication for strong, weak, and absent validators', async () => {
+async function runLocalSandboxWorker(root: string, fileId: string) {
+  const { startRecoveryWorker } = await import('../src/modules/recovery/runtime.js')
+  const { setTimeout: wait } = await import('node:timers/promises')
+  const shutdown = new AbortController()
+  const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(10_000)])
+  const worker = startRecoveryWorker({ root, signal, policy: { profiles: new Set(['png']), partialGif: false },
+    wait: async (ms, until) => {
+      try { await wait(ms, undefined, { signal: until }) } catch (error) { if (!until.aborted) throw error }
+    } })
+  async function observe() {
+    while (!signal.aborted) {
+      const job = await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId } })
+      if (job.status === 'READY' || job.status === 'UNAVAILABLE') return job
+      await wait(25, undefined, { signal })
+    }
+    throw new Error('Local recovery worker did not publish')
+  }
+  try {
+    return await Promise.race([observe(), worker.then(() => { throw new Error('Local recovery worker exited early') })])
+  } finally {
+    shutdown.abort()
+    await worker
+  }
+}
+
+test.skipIf(!testDatabase)('pending S3 upload reaches private publication and original attachment through the local sandbox worker', async () => {
   const express = (await import('express')).default
   const { streamOriginalAttachment } = await import('../src/modules/files/file-route-preview.js')
-  const { issueOriginalAttachment } = await import('../src/modules/renditions/session.js')
+  const { issueOriginalAttachment, issuePreview } = await import('../src/modules/renditions/session.js')
+  const { deliverRecovery } = await import('../src/modules/recovery/delivery.js')
   const { errorMiddleware } = await import('../src/middleware/error.middleware.js')
   const { createServer } = await import('node:http')
   const { once } = await import('node:events')
@@ -165,7 +218,10 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
   const { verifyFileContent } = await import('../src/modules/uploads/content-verification.js')
   const { renderPresentation } = await import('../src/modules/recovery/presentation.js')
   const root = await mkdtemp(join(tmpdir(), 'recovery-s3-fixture-'))
-  const png = await (await import('sharp')).default({ create: { width: 2, height: 2, channels: 4, background: '#ace0' } }).png().toBuffer()
+  const sharp = (await import('sharp')).default
+  const oldRoot = process.env.MEDIA_RECOVERY_DIRECTORY
+  process.env.MEDIA_RECOVERY_DIRECTORY = root
+  const png = await sharp({ create: { width: 2, height: 2, channels: 4, background: '#ace0' } }).png().toBuffer()
   const original = png.subarray(0, -12)
   const digest = createHash('sha256').update(original).digest('hex')
   let objectPath = ''
@@ -196,6 +252,7 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
   assert.ok(bound && typeof bound !== 'string')
   const owner = await prisma.user.create({ data: { name: 'test', email: `${randomUUID()}@example.test`, passwordHash: 'test' } })
   const app = express()
+  app.get('/files/preview/:token/recovery/:artifactKey', deliverRecovery)
   app.get('/files/original-attachment/:token', streamOriginalAttachment)
   app.use(errorMiddleware)
   const api = app.listen(0, '127.0.0.1')
@@ -220,10 +277,13 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
       await prisma.$transaction(tx => enqueueRecoveryInTransaction(tx, { file, enabled: true }))
       assert.equal(await claimRecoveryJob(15_000), null)
       await verifyFileContent(file, AbortSignal.timeout(10_000))
-      const claim = await claimRecoveryJob(15_000)
-      assert.ok(claim)
-      await executeRecoveryJob({ root, claim, signal: AbortSignal.timeout(10_000), render: renderPresentation })
-      const job = await prisma.mediaRecoveryJob.findUniqueOrThrow({ where: { id: claim.job.id } })
+      async function runStagedClaim() {
+        const claim = await claimRecoveryJob(15_000)
+        assert.ok(claim)
+        await executeRecoveryJob({ root, claim, signal: AbortSignal.timeout(10_000), render: renderPresentation })
+        return await prisma.mediaRecoveryJob.findUniqueOrThrow({ where: { id: claim.job.id } })
+      }
+      const job = etag === null && !changed ? await runLocalSandboxWorker(root, file.id) : await runStagedClaim()
       assert.equal(job.outcome, changed ? 'UNAVAILABLE' : 'REPAIRED', `${job.stage}:${job.reasonCode}:${reads}`)
       if (changed) {
         assert.equal(job.reasonCode, 'SOURCE_CHANGED')
@@ -234,7 +294,15 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
         const session = await prisma.userSession.create({ data: { userId: owner.id,
           refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } })
         const current = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
-        const url: string = `http://127.0.0.1:${apiBound.port}${issueOriginalAttachment(current, session.id).path}`
+        const base: string = `http://127.0.0.1:${apiBound.port}`
+        assert.ok(job.artifactKey)
+        const playback = `${base}${issuePreview(current, session.id).path}/recovery/${job.artifactKey}`
+        const preview = await fetch(playback)
+        assert.equal(preview.status, 200)
+        assert.equal(preview.headers.get('content-type'), 'image/png')
+        const pixels = await sharp(Buffer.from(await preview.arrayBuffer())).raw().toBuffer()
+        assert.deepEqual(pixels, await sharp(png).raw().toBuffer())
+        const url: string = `${base}${issueOriginalAttachment(current, session.id).path}`
         const response: Response = await fetch(url)
         assert.equal(response.status, 200)
         assert.match(response.headers.get('content-disposition') ?? '', /^attachment;/)
@@ -242,6 +310,9 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
         assert.equal(createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex'), digest)
         assert.equal(reads, 4)
         await prisma.userSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } })
+        const revokedPreview = await fetch(playback)
+        assert.equal(revokedPreview.status, 404)
+        await revokedPreview.arrayBuffer()
         const rejected = await fetch(url)
         assert.equal(rejected.status, 404)
         await rejected.arrayBuffer()
@@ -249,6 +320,8 @@ test.skipIf(!testDatabase)('pending S3 upload verifies through private publicati
       }
     }
   } finally {
+    if (oldRoot === undefined) delete process.env.MEDIA_RECOVERY_DIRECTORY
+    else process.env.MEDIA_RECOVERY_DIRECTORY = oldRoot
     api.closeAllConnections()
     await new Promise<void>(resolve => api.close(() => resolve()))
     upstream.closeAllConnections()
@@ -269,17 +342,17 @@ test.skipIf(!testDatabase)('disabled format or partial outcome stays deferred un
     await prisma.$transaction(tx => enqueueRecoveryInTransaction(tx, { file, enabled: true }))
     const unrelated = { profiles: new Set(['png']), partialGif: false }
     const matching = { profiles: new Set(['gif']), partialGif: false }
-    const first = await claimRecoveryJob(5000, unrelated)
+    const first = await claimRecoveryJob(5000, { policy: unrelated })
     assert.ok(first)
     await finishRecoveryJob(first, { kind: 'profile', reasonCode: 'RECOVERY_PROFILE_DISABLED', detectedFormat: 'gif', detectedKind: 'image' })
-    assert.equal(await claimRecoveryJob(5000, unrelated), null)
-    assert.equal(await claimRecoveryJob(5000, unrelated), null)
-    const next = await claimRecoveryJob(5000, matching)
+    assert.equal(await claimRecoveryJob(5000, { policy: unrelated }), null)
+    assert.equal(await claimRecoveryJob(5000, { policy: unrelated }), null)
+    const next = await claimRecoveryJob(5000, { policy: matching })
     assert.ok(next)
     assert.equal(next.job.attempt, 1)
     await finishRecoveryJob(next, { kind: 'profile', reasonCode: 'RECOVERY_PARTIAL_GIF_DISABLED', detectedFormat: 'gif', detectedKind: 'image' })
-    assert.equal(await claimRecoveryJob(5000, matching), null)
-    const last = await claimRecoveryJob(5000, { ...matching, partialGif: true })
+    assert.equal(await claimRecoveryJob(5000, { policy: matching }), null)
+    const last = await claimRecoveryJob(5000, { policy: { ...matching, partialGif: true } })
     assert.ok(last)
     assert.equal(last.job.attempt, 1)
   } finally { await prisma.user.delete({ where: { id: owner.id } }) }

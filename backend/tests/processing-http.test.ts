@@ -464,6 +464,49 @@ test('range-only AI preview requires an explicit capable worker and live produce
 })
 
 
+test('range relay rejects bytes when recovery becomes restricted during the read', async () => {
+  const { env } = await import('../src/config/env.js')
+  const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
+  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
+  const { sourceVersion } = await import('../src/modules/media/version.js')
+  const previous = env.AI_ENABLED
+  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  const findFile = prisma.file.findFirst
+  const findRecovery = prisma.mediaRecoveryJob.findFirst
+  env.AI_ENABLED = true
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  let restricted = false
+  const file = { id: 'file', userId: OWNER_ID, connectedAccountId: 'account', provider: 's3', providerFileId: 'key',
+    mimeType: 'video/mp4', sizeBytes: 4n, checksum: null, status: 'active', deletedAt: null,
+    connectedAccount: { id: 'account', userId: OWNER_ID, status: 'connected', provider: 's3' } }
+  prisma.file.findFirst = (async () => file) as unknown as typeof findFile
+  prisma.mediaRecoveryJob.findFirst = (async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null) as typeof findRecovery
+  onTestFinished(() => {
+    env.AI_ENABLED = previous
+    prisma.file.findFirst = findFile
+    prisma.mediaRecoveryJob.findFirst = findRecovery
+    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
+    discardRange(JOB_ID)
+  })
+  const row = jobs.get(JOB_ID)
+  assert.ok(row)
+  Object.assign(row, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: 4 }, inputBytes: 4n })
+  currentWorker.processingGrants = ['ai.preview']
+  await writeFile(join(root, 'processing-v2', JOB_ID, 'source.json'), JSON.stringify({ id: file.id, version: sourceVersion(file as any), etag: 'etag' }))
+  registerRange(JOB_ID, { size: 4, signal: new AbortController().signal, check: async () => {},
+    read: async () => { restricted = true; return Buffer.from('data') } })
+  const tasks = ['ai.preview']
+  const capabilities = { tasks: [{ task: 'ai.preview', rangeInput: true, maxInputBytes: '8388608' }] }
+  assert.equal((await heartbeat({ tasks, capabilities })).status, 200)
+  const client = new ProcessingWorkerClient(base, TOKEN)
+  const signal = new AbortController().signal
+  const leased = await client.claim(signal, '8388608')
+  assert.ok(leased)
+  await assert.rejects(client.readRange(leased, { start: 0, end: 3, total: 4, signal }))
+})
+
+
 const { promisify } = await import('node:util')
 const { execFile } = await import('node:child_process')
 const exec = promisify(execFile)

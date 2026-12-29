@@ -1,0 +1,104 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Internal pinned external recovery coordinator",
+    "version": "1",
+    "description": "Separate from public worker v2 discovery and SDKs. The configured base URL may have a proxy prefix. See PROTOCOL.md for trust, transport, verification and operational requirements."
+  },
+  "security": [{ "workerBearer": [] }],
+  "paths": {
+    "/claim": {
+      "post": {
+        "description": "Advertise supported recovery capabilities; claim the single matching pending render if available. JSON body limit is 16 KiB.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Capabilities" } } } },
+        "responses": {
+          "200": { "description": "Claimed lease", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Claim" } } } },
+          "204": { "description": "No matching work" },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/input": {
+      "get": {
+        "description": "Stream the exact leased source. Verify byte count and SHA-256 against the claim.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": {
+          "200": { "description": "Source bytes", "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+          "401": { "$ref": "#/components/responses/Error" },
+          "409": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/renew": {
+      "post": {
+        "description": "Extend a live lease by 60 seconds.",
+        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
+        "responses": { "204": { "description": "Renewed" }, "401": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/complete": {
+      "post": {
+        "description": "Stream output or an empty body. Metadata is base64url-encoded JSON in X-Recovery-Result, not the request body. Completion is subject to independent verification and publication authorization.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Lease" },
+          { "name": "X-Recovery-Result", "in": "header", "required": true, "description": "Unpadded base64url JSON matching CompletionMetadata; at most 16384 encoded characters.", "schema": { "type": "string", "maxLength": 16384, "pattern": "^[A-Za-z0-9_-]+$" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+        "responses": { "204": { "description": "Accepted after verification" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": { "workerBearer": { "type": "http", "scheme": "bearer" } },
+    "parameters": { "Lease": { "name": "X-Recovery-Lease", "in": "header", "required": true, "schema": { "type": "string", "minLength": 1 } } },
+    "responses": { "Error": { "description": "Request rejected; discard work on lease or authorization loss.", "content": { "application/json": { "schema": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" } } } } } } },
+    "schemas": {
+      "Capabilities": {
+        "type": "object", "additionalProperties": false, "required": ["tasks"],
+        "properties": { "tasks": { "type": "array", "minItems": 1, "maxItems": 2, "description": "Task names must be unique.", "items": { "$ref": "#/components/schemas/Capability" } } }
+      },
+      "Capability": {
+        "type": "object", "additionalProperties": false, "required": ["task", "recoveryVersion", "profiles", "maxInputBytes", "maxOutputBytes"],
+        "properties": {
+          "task": { "type": "string", "enum": ["image.recovery", "video.recovery"] },
+          "recoveryVersion": { "type": "integer", "enum": [1] },
+          "profiles": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+          "maxInputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
+          "maxOutputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" }
+        }
+      },
+      "PositiveSafeInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+      "Digest": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "SHA-256 lowercase hexadecimal" },
+      "Claim": {
+        "type": "object", "additionalProperties": false, "required": ["lease", "task", "profile", "recoveryVersion", "inputBytes", "inputDigest", "maxOutputBytes"],
+        "properties": {
+          "lease": { "type": "string" }, "task": { "type": "string", "enum": ["image.recovery", "video.recovery"] },
+          "profile": { "type": "string", "enum": ["gif", "png", "jpeg", "webp", "bmff"] },
+          "recoveryVersion": { "type": "integer", "enum": [1] }, "inputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
+          "inputDigest": { "$ref": "#/components/schemas/Digest" }, "maxOutputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
+          "mimeType": { "type": "string", "maxLength": 255 }
+        }
+      },
+      "CompletionMetadata": {
+        "type": "object", "required": ["result"],
+        "description": "Proof required exactly when result carries output; body length and digest must match. Output MIME must match the claimed profile. Remote PARTIAL is presently rejected by independent verification.",
+        "properties": { "result": { "$ref": "#/components/schemas/Result" }, "proof": { "$ref": "#/components/schemas/Proof" } }
+      },
+      "Proof": {
+        "type": "object", "required": ["bytes", "digest"], "properties": {
+          "bytes": { "oneOf": [{ "$ref": "#/components/schemas/PositiveSafeInteger" }, { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" }] },
+          "digest": { "$ref": "#/components/schemas/Digest" }
+        }
+      },
+      "Result": {
+        "oneOf": [
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "type": "string", "enum": ["UNCHANGED"] } } },
+          { "type": "object", "required": ["kind", "reason"], "properties": { "kind": { "type": "string", "enum": ["UNAVAILABLE", "NOT_MEDIA"] }, "reason": { "type": "string", "pattern": "^[A-Z0-9_]{1,64}$" } } },
+          { "type": "object", "required": ["kind", "mime"], "properties": { "kind": { "type": "string", "enum": ["NORMAL", "REPAIRED"] }, "mime": { "type": "string", "pattern": "^(image|video)/[a-z0-9.+-]{1,64}$" } } },
+          { "type": "object", "required": ["kind", "mime", "coverage"], "properties": { "kind": { "type": "string", "enum": ["PARTIAL"] }, "mime": { "type": "string", "enum": ["image/gif"] }, "coverage": { "type": "object", "required": ["frames", "totalFrames", "missingTail"], "properties": { "frames": { "type": "integer", "minimum": 2, "maximum": 4096 }, "totalFrames": { "type": "integer", "nullable": true, "enum": [null] }, "missingTail": { "type": "boolean", "enum": [true] } } } } }
+        ]
+      }
+    }
+  }
+}

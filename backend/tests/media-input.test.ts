@@ -200,6 +200,20 @@ afterAll(async () => {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
 })
 
+test('restricted source is refused before opening an origin', async () => {
+  const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  replace(prisma.mediaRecoveryJob, 'findFirst', async () => ({ sourceSha256: 'digest', file: { contentSha256: 'digest' } }))
+  try {
+    const response = await request()
+    assert.equal(response.status, 404)
+    assert.equal(state.requests.length, 0)
+  } finally {
+    if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
+  }
+})
+
 for (const provider of ['google_drive', 's3']) {
   test(`${provider} serves full and normalized single ranges with correct headers`, async () => {
     state.provider = provider

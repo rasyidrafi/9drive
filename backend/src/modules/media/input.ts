@@ -8,6 +8,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { recordCaptureDate } from '../files/capture-date.js'
+import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import { abortable, openOrigin, type Origin, type Selection, type Source, unavailable, validateOrigin } from './input-origin.js'
 import { checkLease } from './scheduler.js'
 import type { WorkerIdentity } from './types.js'
@@ -71,13 +72,20 @@ function sameFileSource(first: File, current: File) {
     && first.mimeType === current.mimeType && first.checksum === current.checksum
 }
 
+async function restrictedLease(access: InputLease): Promise<Job> {
+  const job = await prisma.$transaction(tx => checkLease(tx, access))
+  await assertLegacyPreviewAllowed(job.file)
+  return job
+}
+
 function verifySource(first: Job, { worker, id, lease }: InputLease): Verify {
   let inFlight: Promise<Job> | undefined
   return () => {
-    inFlight ??= prisma.$transaction(tx => checkLease(tx, { worker, id, lease })).then(current => {
+    inFlight ??= prisma.$transaction(tx => checkLease(tx, { worker, id, lease })).then(async current => {
       if (first.id !== current.id || first.task !== current.task || first.sourceVersion !== current.sourceVersion || !sameFileSource(first.file, current.file)) {
         throw new HttpError(HTTP.CONFLICT, 'MEDIA_SOURCE_CHANGED', 'The media source has changed.')
       }
+      await assertLegacyPreviewAllowed(current.file)
       return current
     }).finally(() => { inFlight = undefined })
     return inFlight
@@ -245,7 +253,7 @@ export async function serveInput(http: { req: Request; res: Response }, access: 
   http.res.once('close', onClose)
   let releaseCapture: (() => void) | undefined
   try {
-    const first = await prisma.$transaction(tx => checkLease(tx, access))
+    const first = await restrictedLease(access)
     const verify = verifySource(first, access)
     const file = first.file
     const selection = requestedSelection(http, file.sizeBytes)

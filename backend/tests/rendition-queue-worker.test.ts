@@ -355,3 +355,42 @@ test('backfill checkpoints and waits for reserved capacity rather than skipping'
   await runImageBackfillBatch(root, mock)
   assert.deepEqual(cursors, [undefined, '1'])
 })
+
+
+test('recovery restriction arriving during staging or rendering prevents dispatch or publication', async () => {
+  const { prisma } = await import('../src/config/prisma.js')
+  const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  const findJob = prisma.mediaRecoveryJob.findFirst
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  let restricted = false
+  prisma.mediaRecoveryJob.findFirst = (async () => restricted
+    ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null) as typeof findJob
+  try {
+    for (const phase of ['stage', 'render'] as const) {
+      restricted = false
+      const root = await tempRoot()
+      const source = file(`restricted-${phase}`, { provider: 'google_drive' })
+      await requestRendition(source)
+      let dispatched = false
+      const deps = dependencies(source, {
+        stageSource: async (_file, { destination }) => {
+          await writeFile(destination, 'abc')
+          if (phase === 'stage') restricted = true
+        },
+        dispatch: async ({ outputDir }) => {
+          dispatched = true
+          await writeFile(path.join(outputDir, 'preview.webp'), await sharp({ create: { width: 32, height: 32, channels: 3, background: '#336699' } }).webp().toBuffer())
+          restricted = true
+          return { state: 'ready', image: 'preview.webp' }
+        },
+      })
+      await processNext(root, source, deps)
+      assert.equal(dispatched, phase === 'render')
+      assert.equal(await readManifest(artifactDirectory(source), renditionVersion(source)), undefined)
+    }
+  } finally {
+    prisma.mediaRecoveryJob.findFirst = findJob
+    if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
+  }
+})

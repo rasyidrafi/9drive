@@ -58,9 +58,9 @@ function fileFence(file: File): Prisma.FileWhereInput {
 }
 
 // WHY: Verification can finish while enrollment is paused; resume only existing jobs.
-export async function resumeVerifiedRecoveryJobs(afterId: string | undefined): Promise<string | undefined> {
+export async function resumeVerifiedRecoveryJobs(afterId: string | undefined, ownerId?: string): Promise<string | undefined> {
   const jobs = await prisma.mediaRecoveryJob.findMany({
-    where: { status: 'WAITING_SOURCE', policyVersion: RECOVERY_POLICY_VERSION,
+    where: { status: 'WAITING_SOURCE', policyVersion: RECOVERY_POLICY_VERSION, ...(ownerId === undefined ? {} : { userId: ownerId }),
       ...(afterId === undefined ? {} : { id: { gt: afterId } }),
       file: { status: 'active', deletedAt: null, pendingSha256: null, contentSha256: { not: null },
         user: { status: 'active' }, connectedAccount: { status: 'connected' } } },
@@ -90,7 +90,7 @@ function validateLeaseMs(leaseMs: number): void {
 
 function candidateIsStale(candidate: RecoveryCandidate): boolean {
   const { file } = candidate
-  return file.connectedAccount.userId !== file.userId || file.connectedAccount.provider !== file.provider ||
+  return candidate.userId !== file.userId || file.connectedAccount.userId !== file.userId || file.connectedAccount.provider !== file.provider ||
     !eligibleRecoverySource(file) || file.contentSha256 === null || file.contentSha256 === '' || file.pendingSha256 !== null ||
     sourceVersion(file) !== candidate.sourceVersion || candidate.sourceSha256 !== file.contentSha256
 }
@@ -103,33 +103,40 @@ function staleFileFence(file: RecoveryCandidate['file']): Prisma.FileWhereInput 
     connectedAccount: { userId: file.connectedAccount.userId, provider: file.connectedAccount.provider } }
 }
 
-async function claimCandidate(candidate: RecoveryCandidate, { now, leaseMs }: { now: Date; leaseMs: number }): Promise<RecoveryClaim | null> {
+async function claimCandidate(candidate: RecoveryCandidate, { now, leaseMs, authorize }: { now: Date; leaseMs: number; authorize?: RecoveryPublicationFence }): Promise<RecoveryClaim | null> {
   if (candidateIsStale(candidate) || candidate.attempt >= MAX_ATTEMPTS) {
     const exhausted = candidate.attempt >= MAX_ATTEMPTS
-    await prisma.mediaRecoveryJob.updateMany({ where: { id: candidate.id, updatedAt: candidate.updatedAt, policyVersion: candidate.policyVersion, sourceVersion: candidate.sourceVersion, sourceSha256: candidate.sourceSha256,
+    await prisma.$transaction(async tx => {
+      if (authorize !== undefined && !await authorize(tx, candidate.userId)) return
+      await tx.mediaRecoveryJob.updateMany({ where: { id: candidate.id, updatedAt: candidate.updatedAt, policyVersion: candidate.policyVersion, sourceVersion: candidate.sourceVersion, sourceSha256: candidate.sourceSha256,
       status: candidate.status, leaseToken: candidate.leaseToken, file: staleFileFence(candidate.file) },
       data: { status: exhausted ? 'UNAVAILABLE' : 'SUPERSEDED',
         reasonCode: exhausted ? 'ATTEMPTS_EXHAUSTED' : 'SOURCE_CHANGED',
         leaseToken: null, leaseExpiresAt: null, completedAt: now } })
+    })
     return null
   }
   const { file } = candidate
   const token = randomBytes(LEASE_TOKEN_BYTES).toString('hex')
   const tokenHash = createHash('sha256').update(token).digest('hex')
-  const changed = await prisma.mediaRecoveryJob.updateMany({ where: { id: candidate.id, updatedAt: candidate.updatedAt, policyVersion: candidate.policyVersion, sourceVersion: candidate.sourceVersion, sourceSha256: candidate.sourceSha256, detectedFormat: candidate.detectedFormat, reasonCode: candidate.reasonCode,
+  const update = (db: Prisma.TransactionClient) => db.mediaRecoveryJob.updateMany({ where: { id: candidate.id, updatedAt: candidate.updatedAt, policyVersion: candidate.policyVersion, sourceVersion: candidate.sourceVersion, sourceSha256: candidate.sourceSha256, detectedFormat: candidate.detectedFormat, reasonCode: candidate.reasonCode,
     status: candidate.status, leaseToken: candidate.leaseToken, file: fileFence(file) }, data: {
       status: 'LEASED', leaseToken: tokenHash, leaseExpiresAt: new Date(now.getTime() + leaseMs), attempt: { increment: 1 },
   } })
+  const changed = authorize === undefined ? await update(prisma) : await prisma.$transaction(async tx => {
+    if (!await authorize(tx, candidate.userId)) return { count: 0 }
+    return await update(tx)
+  })
   if (changed.count !== 1) return null
   const job = await prisma.mediaRecoveryJob.findFirst({ where: { id: candidate.id, leaseToken: tokenHash } })
   return job !== null ? { job, file, token } : null
 }
 
-export async function claimRecoveryJob(leaseMs: number, policy?: ReturnType<typeof workerRecoveryPolicy>): Promise<RecoveryClaim | null> {
+export async function claimRecoveryJob(leaseMs: number, { policy, ownerId, authorize }: { policy?: ReturnType<typeof workerRecoveryPolicy>; ownerId?: string; authorize?: RecoveryPublicationFence } = {}): Promise<RecoveryClaim | null> {
   validateLeaseMs(leaseMs)
   const now = new Date()
   const candidates = await prisma.mediaRecoveryJob.findMany({
-    where: { policyVersion: RECOVERY_POLICY_VERSION, file: { user: { status: 'active' }, connectedAccount: { status: 'connected' } },
+    where: { policyVersion: RECOVERY_POLICY_VERSION, ...(ownerId === undefined ? {} : { userId: ownerId }), file: { user: { status: 'active' }, connectedAccount: { status: 'connected' } },
       OR: [{ status: { in: ['QUEUED', 'RETRY_WAIT'] }, availableAt: { lte: now } },
         { status: 'LEASED', leaseExpiresAt: { lte: now } },
         ...(policy === undefined ? [] : [
@@ -139,7 +146,7 @@ export async function claimRecoveryJob(leaseMs: number, policy?: ReturnType<type
     orderBy: [{ priority: 'desc' }, { availableAt: 'asc' }, { id: 'asc' }], take: CLAIM_SCAN_LIMIT, include: { file: { include: { connectedAccount: true } } },
   })
   for (const candidate of candidates) {
-    const claim = await claimCandidate(candidate, { now, leaseMs })
+    const claim = await claimCandidate(candidate, { now, leaseMs, authorize })
     if (claim !== null) return claim
   }
   return null
@@ -151,10 +158,14 @@ function ownership(claim: RecoveryClaim): Prisma.MediaRecoveryJobWhereInput {
     leaseExpiresAt: { gt: new Date() }, file: fileFence(claim.file) }
 }
 
-export async function heartbeatRecoveryJob(claim: RecoveryClaim, leaseMs: number): Promise<boolean> {
+export async function heartbeatRecoveryJob(claim: RecoveryClaim, { leaseMs, authorize }: { leaseMs: number; authorize?: RecoveryPublicationFence }): Promise<boolean> {
   validateLeaseMs(leaseMs)
-  const changed = await prisma.mediaRecoveryJob.updateMany({ where: ownership(claim),
+  const update = (db: Prisma.TransactionClient) => db.mediaRecoveryJob.updateMany({ where: ownership(claim),
     data: { leaseExpiresAt: new Date(Date.now() + leaseMs) } })
+  const changed = authorize === undefined ? await update(prisma) : await prisma.$transaction(async tx => {
+    if (!await authorize(tx, claim.job.userId)) return { count: 0 }
+    return await update(tx)
+  })
   return changed.count === 1
 }
 
@@ -191,12 +202,20 @@ function retryUpdate(result: Extract<RecoveryResult, { kind: 'retry' | 'capacity
     ...(result.kind === 'capacity' ? { attempt: { decrement: 1 } } : {}) }
 }
 
-export async function finishRecoveryJob(claim: RecoveryClaim, result: RecoveryResult): Promise<boolean> {
+export type RecoveryPublicationFence = (tx: Prisma.TransactionClient, ownerId: string) => Promise<boolean>
+
+export async function finishRecoveryJob(claim: RecoveryClaim, result: RecoveryResult & { authorize?: RecoveryPublicationFence }): Promise<boolean> {
+  if (claim.file.userId !== claim.job.userId) return false
   const data: Prisma.MediaRecoveryJobUpdateManyMutationInput = result.kind === 'terminal' ? terminalUpdate(result) : result.kind === 'profile'
     ? { status: 'PROFILE_DEFERRED', reasonCode: result.reasonCode, detectedFormat: result.detectedFormat,
       detectedKind: result.detectedKind, attempt: { decrement: 1 } }
     : retryUpdate(result, claim.job.attempt)
-  const changed = await prisma.mediaRecoveryJob.updateMany({ where: ownership(claim),
-    data: { ...data, leaseToken: null, leaseExpiresAt: null } })
-  return changed.count === 1
+  return await prisma.$transaction(async tx => {
+    if (result.authorize !== undefined && !await result.authorize(tx, claim.job.userId)) return false
+    // WHY: Serialize presentation changes with legacy thumbnail publication using file-first lock order.
+    await tx.$queryRaw`SELECT id FROM files WHERE id = ${claim.job.fileId} FOR UPDATE`
+    const changed = await tx.mediaRecoveryJob.updateMany({ where: ownership(claim),
+      data: { ...data, leaseToken: null, leaseExpiresAt: null } })
+    return changed.count === 1
+  })
 }

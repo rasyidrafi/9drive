@@ -10,9 +10,13 @@ const { claimRecoveryJob, finishRecoveryJob, RECOVERY_POLICY_VERSION } = await i
 
 test('profile deferrals release the lease without consuming an attempt and fence source and policy', async () => {
   const original = prisma.mediaRecoveryJob.updateMany
+  const transaction = prisma.$transaction
   const updates: Array<{ where: Record<string, unknown>; data: Record<string, unknown> }> = []
   try {
     Reflect.set(prisma.mediaRecoveryJob, 'updateMany', async (args: typeof updates[number]) => { updates.push(args); return { count: 1 } })
+    Reflect.set(prisma, '$transaction', async (callback: (tx: unknown) => Promise<unknown>) => await callback({
+      $queryRaw: async () => [], mediaRecoveryJob: prisma.mediaRecoveryJob,
+    }))
     const claim = { token: 'secret', file: { id: 'file', userId: 'user' } as File,
       job: { id: 'job', userId: 'user', fileId: 'file', sourceVersion: 'v1', sourceSha256: 'digest', policyVersion: 1, attempt: 1 } as MediaRecoveryJob }
     for (const reasonCode of ['RECOVERY_PROFILE_DISABLED', 'RECOVERY_PARTIAL_GIF_DISABLED'] as const) {
@@ -23,7 +27,7 @@ test('profile deferrals release the lease without consuming an attempt and fence
         reasonCode: index === 0 ? 'RECOVERY_PROFILE_DISABLED' : 'RECOVERY_PARTIAL_GIF_DISABLED' })
       expect(update.where).toMatchObject({ status: 'LEASED', policyVersion: 1, sourceVersion: 'v1', sourceSha256: 'digest' })
     }
-  } finally { Reflect.set(prisma.mediaRecoveryJob, 'updateMany', original) }
+  } finally { Reflect.set(prisma.mediaRecoveryJob, 'updateMany', original); Reflect.set(prisma, '$transaction', transaction) }
 })
 
 test('repeated claims only select deferred jobs for their enabled format and partial policy', async () => {
@@ -32,11 +36,11 @@ test('repeated claims only select deferred jobs for their enabled format and par
   try {
     Reflect.set(prisma.mediaRecoveryJob, 'findMany', async (args: typeof queries[number]) => { queries.push(args); return [] })
     const disabled = { profiles: new Set<string>(), partialGif: false }
-    await claimRecoveryJob(3000, disabled)
-    await claimRecoveryJob(3000, disabled)
-    await claimRecoveryJob(3000, { profiles: new Set(['jpeg']), partialGif: true })
-    await claimRecoveryJob(3000, { profiles: new Set(['gif']), partialGif: false })
-    await claimRecoveryJob(3000, { profiles: new Set(['gif']), partialGif: true })
+    await claimRecoveryJob(3000, { policy: disabled })
+    await claimRecoveryJob(3000, { policy: disabled })
+    await claimRecoveryJob(3000, { policy: { profiles: new Set(['jpeg']), partialGif: true } })
+    await claimRecoveryJob(3000, { policy: { profiles: new Set(['gif']), partialGif: false } })
+    await claimRecoveryJob(3000, { policy: { profiles: new Set(['gif']), partialGif: true } })
     for (const query of queries) expect(query.where.policyVersion).toBe(RECOVERY_POLICY_VERSION)
     expect(queries[0]?.where.OR.slice(2)).toEqual(queries[1]?.where.OR.slice(2))
     expect(queries[2]?.where.OR).toContainEqual({ status: 'PROFILE_DEFERRED', reasonCode: 'RECOVERY_PROFILE_DISABLED', detectedFormat: { in: ['jpeg'] } })

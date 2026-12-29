@@ -64,6 +64,7 @@ async function runJobPhases(ctx: JobExecutionContext): Promise<void> {
   const initialSource = await loadCurrentSource(ctx)
   if (initialSource === undefined) return
   const prepared = await renderPrepared(ctx, initialSource)
+  if (prepared === undefined) return
   const staged = await stagePrepared(ctx, { source: initialSource, ...prepared })
   if (!(await publishStaged(ctx, staged))) return
   if (await ctx.holds()) await removeJob(ctx.root, ctx.job)
