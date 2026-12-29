@@ -228,13 +228,13 @@ function wrapEncodedMovie(original: Buffer): Buffer {
   return Buffer.concat([movie.subarray(0, stts + 16), extra, movie.subarray(stts + 16)])
 }
 
-test('recovers a sandbox-decoded AVC movie with the exact 932-sample 12-wrap timing and truncated outer header', async () => {
+test('recovers a sandbox-decoded level 5.1 AVC movie with the exact 932-sample 12-wrap timing and truncated outer header', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'recovery-avc-wrap-'))
   try {
     const original = join(dir, 'source.mp4')
     const output = join(dir, 'presentation.mp4')
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=18', '-frames:v', '932',
-      '-c:v', 'libx264', '-threads', '1', '-bf', '0', '-pix_fmt', 'yuv420p', '-video_track_timescale', '18000', original])
+      '-c:v', 'libx264', '-threads', '1', '-bf', '0', '-level:v', '5.1', '-pix_fmt', 'yuv420p', '-video_track_timescale', '18000', original])
     const wrapped = wrapEncodedMovie(await readFile(original))
     const source = { ...asset(wrapped), mimeType: 'application/octet-stream' }
     const signal = AbortSignal.timeout(15_000)
@@ -255,7 +255,7 @@ test('repairs a final oversized moov with rounded clocks and complete unwrapped 
   try {
     const source = join(dir, 'source.mp4')
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=30000/1001',
-      '-frames:v', '44', '-c:v', 'libx264', '-threads', '1', '-bf', '2', '-video_track_timescale', '30000', '-movie_timescale', '1000', source])
+      '-frames:v', '44', '-c:v', 'libx264', '-threads', '1', '-bf', '2', '-level:v', '6.2', '-video_track_timescale', '30000', '-movie_timescale', '1000', source])
     const movie = await readFile(source)
     const moov = movie.lastIndexOf('moov') - 4
     movie.writeUInt32BE(2_458_974_315, moov)

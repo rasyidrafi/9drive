@@ -39,12 +39,14 @@ const milliseconds = 1000n
 const millisecondsNumber = 1000
 const aacFrameSamples = 1024n
 const maxPixels = 8_294_400
-const maxAvcLevel = 42
+// WHY: An AVC level describes decoder capability. Bound the actual frames, pixels,
+// WHY: memory, and time independently even for encoders signalling levels 5 and 6.
+const avcLevel = z.int().refine(level => /^(?:9|1[0-3]|[2-6][0-2])$/.test(String(level)))
 const inputArgs = ['-format_whitelist', 'mov', '-codec_whitelist', 'h264,aac', '-enable_drefs', '0',
   '-use_absolute_path', '0', '-max_streams', '2', '-max_pixels', '8294400', '-threads', '1', '-f', 'mov', '-i', 'pipe:0']
 const videoSchema = z.object({ codec_type: z.literal('video'), codec_name: z.literal('h264'),
   disposition: z.object({ attached_pic: z.literal(0) }), profile: z.enum(['Baseline', 'Constrained Baseline', 'Main', 'High', 'High 4:4:4 Predictive']),
-  pix_fmt: z.literal('yuv420p'), field_order: z.literal('progressive'), level: z.number().int().positive().max(maxAvcLevel),
+  pix_fmt: z.literal('yuv420p'), field_order: z.literal('progressive'), level: avcLevel,
   width: z.number().int().positive(), height: z.number().int().positive() })
 const audioSchema = z.object({ codec_type: z.literal('audio'), codec_name: z.literal('aac'), profile: z.literal('LC'),
   channel_layout: z.enum(['mono', 'stereo']), channels: z.union([z.literal(1), z.literal(2)]),
@@ -207,7 +209,9 @@ function expectedTiming(timeline: Timeline, options: RecoveryVideoOptions) {
 async function probeTracks(source: Asset, options: { signal: AbortSignal; tracks: number }) {
   const probe = await runRecoveryDecoder({ program: 'ffprobe', asset: source, signal: options.signal, outputLimit: 65_536,
     args: [...inputArgs, '-count_packets', '-show_entries', 'stream=codec_name,codec_type,width,height,profile,pix_fmt,level,field_order,sample_rate,channels,channel_layout:stream_disposition=attached_pic', '-of', 'json'] })
-  const parsed = probeSchema.parse(JSON.parse(probe.stdout) as unknown)
+  const result = probeSchema.safeParse(JSON.parse(probe.stdout) as unknown)
+  if (!result.success) throw new Error('Unsupported video stream')
+  const parsed = result.data
   const video = parsed.streams.filter(stream => stream.codec_type === 'video')
   const audio = parsed.streams.filter(stream => stream.codec_type === 'audio')
   if (parsed.streams.length !== options.tracks || video.length !== 1 || audio.length !== options.tracks - 1) throw new Error('Unsupported track inventory')
