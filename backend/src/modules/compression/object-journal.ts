@@ -1,3 +1,4 @@
+import { recoveryOriginalRetentionEnabled } from '../../config/recovery.js'
 import { keepClip } from './review-clips.js'
 import { randomUUID } from 'node:crypto'
 import type { CompressionJob, CompressionObject, File } from '@prisma/client'
@@ -62,21 +63,30 @@ async function reconcileReference(
   return await reconcileUnreferenced(storage, { row, job })
 }
 
+async function protectRetiredOriginal(userId: string, job: { fileId: string; sourceVersion: string } | null) {
+  if (recoveryOriginalRetentionEnabled()) return true
+  // WHY: Keep a tracked original even after disabling recovery enrollment.
+  return job !== null && (await prisma.mediaRecoveryJob.findFirst({ where: { userId, fileId: job.fileId,
+    sourceVersion: job.sourceVersion }, select: { id: true } })) !== null
+}
+
+async function markUnreferencedDiscard({ row, job }: { row: CompressionObject; job: JournalJob }) {
+  // WHY: Persist discard intent before removing an object whose job may no longer exist.
+  if (row.state === 'clip' && keepClip(row, job)) return
+  if (job?.objectId !== row.objectId) {
+    await prisma.compressionObject.updateMany({ where: { id: row.id, state: row.state }, data: { state: 'discard' } })
+  }
+}
+
 async function reconcileUnreferenced(
   storage: JournalStorage,
   { row, job }: { row: CompressionObject; job: JournalJob },
 ) {
   if (row.state === 'retire') {
+    if (await protectRetiredOriginal(row.userId, job)) return false
     await verifyReplacement(storage, { row, job })
   } else if (row.state !== 'discard') {
-    // WHY: Persist discard intent before removing an object whose job may no longer exist.
-    if (row.state === 'clip' && keepClip(row, job)) return false
-    if (job?.objectId !== row.objectId) {
-      await prisma.compressionObject.updateMany({
-        where: { id: row.id, state: row.state },
-        data: { state: 'discard' },
-      })
-    }
+    await markUnreferencedDiscard({ row, job })
     return false
   }
   const sha256 = row.state === 'retire' && row.etag === '""' ? job?.file.originalSha256 : undefined

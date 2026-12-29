@@ -4,6 +4,7 @@ import type { ConnectedAccount, File, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { frameDigest, inputRendition } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
@@ -78,11 +79,15 @@ async function findOwnedActiveFile(db: Pick<Prisma.TransactionClient, 'file'>, {
 }
 
 export async function loadOwnedActiveFile(input: FileKey): Promise<OwnedFile> {
-  return await findOwnedActiveFile(prisma, input)
+  const file = await findOwnedActiveFile(prisma, input)
+  await assertLegacyPreviewAllowed(file)
+  return file
 }
 
 export async function loadOwnedActiveFileTx(tx: Prisma.TransactionClient, input: FileKey): Promise<OwnedFile> {
-  return await findOwnedActiveFile(tx, input)
+  const file = await findOwnedActiveFile(tx, input)
+  await assertLegacyPreviewAllowed(file)
+  return file
 }
 
 export function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
@@ -184,6 +189,7 @@ export async function reconstructSourceFrame(
   file: OwnedFile,
   { digest, signal, profileId }: { digest: string; signal: AbortSignal; profileId?: string },
 ): Promise<Buffer> {
+  await assertLegacyPreviewAllowed(file)
   faceProfile(profileId)
   const proof = await captureProviderProof(file, signal)
   const retained = proof === null ? null : await getCanonicalPreview(prisma, {

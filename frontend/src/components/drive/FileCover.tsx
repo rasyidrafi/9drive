@@ -55,7 +55,16 @@ function VideoIcon({ mime, visible }: { mime: string; visible: boolean }) {
   return <span className="file-cover-video-icon absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>
 }
 
-export function FileCover({ file, showVideoIcon = true }: { file: CoverFile; showVideoIcon?: boolean }) {
+function coverThumbnailPath({ file, version, suppressThumbnail }: {
+  file: CoverFile; version: string | null | undefined; suppressThumbnail: boolean
+}) {
+  if (suppressThumbnail || file.id === undefined || file.id === '' || version == null || version === '') return undefined
+  const mime = file.mimeType ?? ''
+  if (!/^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)) return undefined
+  return thumbnailPath({ id: file.id, thumbnailVersion: version })
+}
+
+export function FileCover({ file, showVideoIcon = true, suppressThumbnail = false }: { file: CoverFile; showVideoIcon?: boolean; suppressThumbnail?: boolean }) {
   const presentation = useThumbnailPresentation({
     id: file.id ?? '',
     thumbnailVersion: file.thumbnailVersion,
@@ -63,12 +72,12 @@ export function FileCover({ file, showVideoIcon = true }: { file: CoverFile; sho
     thumbnailPositionY: file.thumbnailPositionY,
   })
   const mime = file.mimeType ?? ''
-  const canPreview = /^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)
+  const path = coverThumbnailPath({ file, version: presentation.thumbnailVersion, suppressThumbnail })
   const artwork = <FileArtwork file={file} />
   return (
     <span aria-hidden="true" className="relative block size-full overflow-hidden">
-      {canPreview && file.id !== undefined && file.id !== '' && presentation.thumbnailVersion != null && presentation.thumbnailVersion !== ''
-        ? <PrivateThumbnail path={thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion })} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={artwork} />
+      {path !== undefined
+        ? <PrivateThumbnail path={path} alt="" objectPosition={thumbnailObjectPosition(presentation)} fallback={artwork} />
         : artwork}
       <VideoIcon mime={mime} visible={showVideoIcon} />
     </span>

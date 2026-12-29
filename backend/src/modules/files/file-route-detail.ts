@@ -7,6 +7,7 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { createAuditLog } from '../../utils/audit.js'
 import { getAuthedGoogleClient, syncGoogleAppFolderFiles } from '../google/google.service.js'
 import { fileDto } from './file-dto.js'
+import { ownerPresentations } from './file-route-presentation.js'
 
 const MAX_FILE_NAME_LENGTH = 255
 
@@ -25,11 +26,13 @@ const syncGoogleSchema = z.object({
 })
 
 export async function getFile(req: AuthRequest, res: Response) {
+  res.set('Cache-Control', 'private, no-store')
   const file = await prisma.file.findFirstOrThrow({
     where: { id: String(req.params.id), userId: authenticatedUser(req).id },
     include: FILE_VIEW_INCLUDE,
   })
-  return res.json({ file: fileDto(file) })
+  const presentation = (await ownerPresentations(authenticatedUser(req).id, [file])).get(file.id)
+  return res.json({ file: { ...fileDto(file), ...(presentation ? { presentation } : {}) } })
 }
 
 export async function updateFile(req: AuthRequest, res: Response) {

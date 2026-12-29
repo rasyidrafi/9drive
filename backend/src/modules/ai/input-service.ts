@@ -28,6 +28,7 @@ import { createVisualFrames } from './still-preview.js'
 import { isModelAgnostic, permitsExecution } from './tasks.js'
 import { allowsExecutor } from '../workers/executor-mode.js'
 import { isBuiltinAiWorker } from './routing.js'
+import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
@@ -226,7 +227,8 @@ async function bindFrames(
 async function canContinueRendering({ job, file }: LeaseSnapshot, { worker, id, leaseHash }: RenderRequest) {
   const current = await loadLease(id)
   return leaseIsLive(current, { worker, leaseHash, now: new Date() }) &&
-    sameJob(job, current.job) && sameFileVersion(file, current.file)
+    sameJob(job, current.job) && sameFileVersion(file, current.file) &&
+    !await requiresRecoveryPresentation(current.file)
 }
 
 function assertBoundedFrames(frames: SelectedFrame[], limit: number) {
@@ -302,7 +304,8 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
       overflow: () => new HttpError(HTTP.TOO_MANY_REQUESTS, 'AI_INPUT_BUSY', 'Retry preview later.'),
       produce: async (workSignal, beginCommit) => {
         const current = await loadLease(id)
-        if (!leaseIsLive(current, { worker, leaseHash, now: new Date() }) || !sameJob(before.job, current.job)) return null
+        if (!leaseIsLive(current, { worker, leaseHash, now: new Date() }) || !sameJob(before.job, current.job) ||
+          await requiresRecoveryPresentation(current.file)) return null
         return await bindFrames(current, { ...request, signal: workSignal, beginCommit })
       },
     })
@@ -311,20 +314,28 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
   }
 }
 
+async function previewLeaseIsLive(snapshot: LeaseSnapshot | null, { request, signal }: { request: LeaseRequest; signal: AbortSignal }): Promise<boolean> {
+  return !isAborted(signal) && leaseIsLive(snapshot, request) && !await requiresRecoveryPresentation(snapshot.file)
+}
+
+function samePreviewLease(before: LeaseSnapshot, after: LeaseSnapshot): boolean {
+  return sameFileVersion(before.file, after.file) && sameJob(before.job, after.job)
+}
+
 export async function leasedFrames({ worker, id, leaseHash, signal }: RenderRequest) {
   const before = await loadLease(id)
   if (!leaseIsLive(before, { worker, leaseHash, now: new Date() })) return null
-  if (isAborted(signal)) return
+  if (!await previewLeaseIsLive(before, { request: { worker, leaseHash, now: new Date() }, signal })) return null
   const rendered = await sharedInput(before, { worker, id, leaseHash, signal })
   if (isAborted(signal)) return
   const after = await loadLease(id)
   if (
     !leaseIsLive(after, { worker, leaseHash, now: new Date() }) ||
-    !sameFileVersion(before.file, after.file) ||
-    !sameJob(before.job, after.job)
+    !samePreviewLease(before, after)
   ) {
     return null
   }
+  if (!await previewLeaseIsLive(after, { request: { worker, leaseHash, now: new Date() }, signal })) return null
   if (isAborted(signal)) return
   if (rendered && 'error' in rendered) throw rendered.error
   return rendered

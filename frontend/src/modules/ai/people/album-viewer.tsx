@@ -37,7 +37,7 @@ function AlbumViewerReady({ data, person, state, stars, current }: {
   const { refreshing } = state
   const availableAt = refreshing ? undefined : state.availableAt
   const count = data.nav.frameMode ? person.photoCount : state.page.data.total
-  return <MediaViewer index={refreshing ? 0 : state.index} count={refreshing ? 1 : count}
+  return <MediaViewer preferRecovery={false} index={refreshing ? 0 : state.index} count={refreshing ? 1 : count}
     fileAt={position => availableAt?.(position) ?? current} availableAt={availableAt}
     initialTimestampMs={state.openedFrame?.fileId === current.id ? state.openedFrame.timestampMs ?? undefined : undefined}
     caption={`${date.source === 'captured' ? 'Taken' : 'Added'} ${date.label}`}

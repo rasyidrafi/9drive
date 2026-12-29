@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { requireAuth } from '../../middleware/auth.middleware.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
+import { deliverRecovery } from '../recovery/delivery.js'
 import { getFileAvailability } from './file-route-availability.js'
 import { moveBatchFiles, trashBatchFiles } from './file-route-batch.js'
 import { downloadBatchFiles } from './file-route-batch-download.js'
@@ -12,6 +13,8 @@ import {
   deliverFileMedium,
   deliverPreviewAsset,
   downloadFile,
+  createOriginalAttachment,
+  streamOriginalAttachment,
   streamPreview,
 } from './file-route-preview.js'
 import {
@@ -30,7 +33,9 @@ export const fileRouter = Router()
 // WHY: Authentication failures must not become cacheable thumbnail responses.
 const cacheGuard = privateResponse({ vary: ['Authorization'] })
 
+fileRouter.get('/original-attachment/:token', streamOriginalAttachment)
 fileRouter.get('/preview/:token', streamPreview)
+fileRouter.get('/preview/:token/recovery/:artifactKey', deliverRecovery)
 fileRouter.get('/preview/:token/*asset', deliverPreviewAsset)
 fileRouter.use('/:id/thumbnail', cacheGuard)
 fileRouter.use('/:id/availability', cacheGuard)
@@ -56,6 +61,7 @@ fileRouter.delete('/:id/share', revokeShareLink)
 fileRouter.post('/:id/preview-token', createPreviewToken)
 fileRouter.get('/:id/view-url', getViewUrl)
 fileRouter.get('/:id/thumbnail', getFileThumbnail)
+fileRouter.post('/:id/original-attachment-token', createOriginalAttachment)
 fileRouter.get('/:id/download', downloadFile)
 fileRouter.delete('/:id', trashFile)
 fileRouter.post('/batch-download', downloadBatchFiles)

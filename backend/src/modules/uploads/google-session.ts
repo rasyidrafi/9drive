@@ -1,3 +1,4 @@
+import { enqueueRecoveryInTransaction, recoveryEnabled } from '../recovery/job.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ConnectedAccount, File, Prisma, UploadSession } from '@prisma/client'
 import { z } from 'zod'
@@ -180,6 +181,7 @@ async function publishExistingGoogleFile(tx: Prisma.TransactionClient, options: 
     const publication = await resumablePublication(tx, options.session)
     await tx.file.updateMany({ where: { id: file.id, uploadedAt: null, contentSha256: null }, data: publication })
   }
+  await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled() })
   await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
   if (first) await enqueueAutomaticInTransaction(tx, file)
   return { file, first }
@@ -207,6 +209,7 @@ export async function commitGoogleSession(session: UploadSession, { accountId, r
       ...source, ...await resumablePublication(tx, session), folderId: session.folderId, localPlacement: true, name: providerMetadata(metadata.name, session.fileName),
       mimeType: providerMetadata(metadata.mimeType, session.mimeType), sizeBytes: session.sizeBytes, checksum: metadata.md5Checksum ?? null,
     } })
+    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled() })
     await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, file)
     return { file, first: true }

@@ -53,6 +53,7 @@ function mockDatabase(source: File | null) {
     writes.push(args)
     return { count: 1 }
   } })
+  replaceMethod({ model: prisma, name: '$transaction', fn: async (run: (tx: unknown) => Promise<unknown>) => run({ file: prisma.file }) })
   return { reads, writes }
 }
 

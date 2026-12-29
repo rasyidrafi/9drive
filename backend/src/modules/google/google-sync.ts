@@ -1,3 +1,4 @@
+import { enqueueRecoveryInTransaction, recoveryEnabled, RECOVERY_BACKFILL_PRIORITY } from '../recovery/job.js'
 import { type File, Prisma } from '@prisma/client'
 import { type drive_v3, google } from './google-sdk.js'
 import { prisma } from '../../config/prisma.js'
@@ -69,6 +70,7 @@ async function importFile(owner: SyncOwner, remote: LocatedFile) {
         providerFileId: remote.id, ...fileProperties(remote), status: 'active', folderId: remote.folderId, verifyAfter: remote.checksum === null ? null : new Date(),
       },
     })
+    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
     await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
   })
 }
@@ -133,6 +135,7 @@ async function updateFile(existing: File, remote: LocatedFile) {
       await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId: existing.userId, sourceVersion: { not: version } } })
       await tx.aiCanonicalPreview.deleteMany({ where: { fileId: file.id, userId: existing.userId } })
     }
+    if (sourceChanged || plan.rediscovered) await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
     if (sourceChanged || plan.rediscovered) await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
     return { sourceChanged }
   })

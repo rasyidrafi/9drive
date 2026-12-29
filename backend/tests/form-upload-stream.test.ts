@@ -110,3 +110,25 @@ test('empty, destroyed and errored inputs terminate without hanging', async () =
   const upload = await prepareFormUpload({ ...largeLimits, stream: failed })
   await assert.rejects(async () => { for await (const _chunk of upload.body) { /* drain */ } }, /incomplete multipart body/)
 })
+
+test.skipIf(process.env.NINE_DRIVE_TEST_10_GIB !== '1')('streams exactly 10 GiB through form validation to a digesting sink', async () => {
+  const size = 10_737_418_240
+  const block = Buffer.alloc(mib)
+  const count = size / block.length
+  // Independent OpenSSL reference for 10 GiB of zero bytes.
+  const sha256 = '732377e7f4a2abdc13ddfa1eb4c9c497fd2a2b294674d056cf51581b47dd586d'
+  const stream = Readable.from((function* () {
+    for (let index = 0; index < count; index++) yield block
+  })(), { objectMode: false, highWaterMark: block.length })
+  const upload = await prepareFormUpload({ stream, expected: BigInt(size), max: BigInt(size),
+    declaredMimeType: 'application/octet-stream', expectedSha256: sha256 })
+  const saved = createHash('sha256')
+  let bytes = 0n
+  for await (const chunk of upload.body) {
+    bytes += BigInt(chunk.length)
+    saved.update(chunk)
+  }
+  assert.deepEqual(upload.assertValidated(), { sha256, sizeBytes: BigInt(size) })
+  assert.equal(bytes, BigInt(size))
+  assert.equal(saved.digest('hex'), sha256)
+}, 150_000)

@@ -7,6 +7,7 @@ const { act, createElement } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { MemoryRouter, useLocation } = await import('react-router')
 const { useFilePreview } = await import('../src/modules/files/preview.ts')
+const { mapFile } = await import('../src/modules/files/mapping.ts')
 
 async function mount(overrides = {}) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
@@ -74,4 +75,22 @@ test('a preview already resolved closes when it disappears from the listing', as
   await view.update({ files: [] })
   assert.equal(view.location.search, '?folderId=parent')
   assert.equal(view.notices.length, 1)
+})
+
+
+test('file listing presentation routes a generic or misdeclared source to its effective media viewer', async () => {
+  const file = mapFile({ id: 'missing', name: 'unknown.bin', mimeType: 'application/octet-stream',
+    sizeBytes: '10', createdAt: '2026-01-01T00:00:00Z', thumbnailVersion: 'v1',
+    presentation: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } })
+  const view = await mount({ files: [file] })
+  assert.equal(file.mimeType, 'application/octet-stream')
+  assert.equal(file.kind, 'doc')
+  assert.equal(view.selectedKind, 'video')
+  assert.equal(view.isMedia, true)
+  assert.equal(view.mediaIndex, 0)
+  assert.equal(view.media[0].presentation.version, 'artifact-v1')
+  await view.update({ files: [{ ...file, mimeType: 'video/mp4',
+    presentation: { mimeType: 'image/jpeg', outcome: 'REPAIRED', version: 'artifact-v2' } }] })
+  assert.equal(view.selectedKind, 'image')
+  assert.equal(view.isMedia, true)
 })

@@ -21,7 +21,7 @@ function PreviewFrame({ fileId, name, kind }: DocumentSource) {
   useEffect(() => {
     const request = createLatestDriveRequest()
     void request.run({
-      load: (signal) => requestPreviewAccess(fileId, signal),
+      load: (signal) => requestPreviewAccess(fileId, { signal }),
       onSuccess: ({ url }) => setResult({ url }),
       onError: (error) =>
         setResult({ error: error instanceof Error ? error.message : 'Failed to load preview' }),

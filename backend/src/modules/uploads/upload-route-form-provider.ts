@@ -1,3 +1,4 @@
+import { enqueueRecoveryInTransaction, recoveryEnabled } from '../recovery/job.js'
 import { google } from '../google/google-sdk.js'
 import { prisma } from '../../config/prisma.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient } from '../google/google.service.js'
@@ -84,6 +85,7 @@ async function publishS3Upload(options: { input: PreparedS3Upload; provisionalFi
     })
     await enqueueInTransaction(tx, { file: updated, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, updated)
+    await enqueueRecoveryInTransaction(tx, { file: updated, enabled: recoveryEnabled() })
     signal.throwIfAborted()
     await tx.uploadSession.update({ where: { id: sessionId }, data: { status: 'completed', completedAt: new Date() } })
     return updated
@@ -147,6 +149,7 @@ export async function completeGoogleUpload(input: PreparedUpload) {
     })
     await enqueueInTransaction(tx, { file: published, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, published)
+    await enqueueRecoveryInTransaction(tx, { file: published, enabled: recoveryEnabled() })
     signal.throwIfAborted()
     await tx.uploadSession.update({ where: { id: sessionId }, data: { status: 'completed', completedAt: new Date() } })
     return published

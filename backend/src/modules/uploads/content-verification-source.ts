@@ -6,6 +6,7 @@ import { provider, type ObjectInfo, type Source } from '../compression/provider.
 import { normalizeHeaders } from '../files/stream-google-file.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
 import { abortable } from '../renditions/source-provider.js'
+import { inspectS3ForRecovery } from '../recovery/provider-s3.js'
 import { createS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 
 type SourceOptions = { file: Source; signal: AbortSignal }
@@ -18,12 +19,17 @@ export function invalidContent(): Error {
 
 export function hasUsableEtag(etag: string): boolean {
   const value = etag.trim()
-  return value !== '' && value !== '""'
+  return value !== '' && value !== '""' && !/^W\//i.test(value)
+}
+
+function hasPendingS3Digest(file: Source): boolean {
+  return file.provider === 's3' && file.pendingSha256 !== null && /^[a-f\d]{64}$/i.test(file.pendingSha256)
 }
 
 export async function inspectContent({ file, signal }: SourceOptions): Promise<ObjectInfo> {
   const store = provider(file)
-  const info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
+  const info = hasPendingS3Digest(file) ? await inspectS3ForRecovery(file, signal)
+    : await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
   if (!info || info.id !== file.providerFileId || info.size !== file.sizeBytes) throw invalidContent()
   const expected = file.provider === 'google_drive' ? file.checksum?.toLowerCase() : file.checksum
   if (expected != null && expected !== '' && expected !== info.checksum) throw invalidContent()

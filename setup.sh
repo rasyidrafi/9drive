@@ -33,7 +33,7 @@ if [ ! -f "$backend_dir/.env" ]; then
     printf 'TOKEN_ENCRYPTION_KEY="%s"\n' "$(random_key)"
     printf 'ACCESS_TOKEN_TTL_SECONDS=900\n'
     printf 'REFRESH_TOKEN_TTL_DAYS=30\n'
-    printf 'MAX_UPLOAD_BYTES=5368709120\n'
+    printf 'MAX_UPLOAD_BYTES=10737418240\n'
     printf 'RECAPTCHA_SECRET_KEY=""\n'
     printf 'GOOGLE_CLIENT_ID=""\n'
     printf 'GOOGLE_CLIENT_SECRET=""\n'

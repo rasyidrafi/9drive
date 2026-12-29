@@ -25,7 +25,22 @@ export const RESTRICTED_MOV_INPUT_ARGS = [
   '-max_pixels', String(MAX_VIDEO_PIXELS), '-err_detect', 'explode', '-f', 'mov',
 ]
 
+function decoderCommand(program: ProcessOptions['program'], isolated: boolean | undefined) {
+  if (!isolated) return { command: program, prefix: [] }
+  return { command: '/usr/bin/bwrap', prefix: [
+    '--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
+    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+    '--dev', '/dev', '--chdir', '/', '--clearenv', '--setenv', 'LC_ALL', 'C',
+    '--setenv', 'PATH', '/usr/bin', '--setenv', 'LD_LIBRARY_PATH', '/usr/lib/x86_64-linux-gnu/blas:/usr/lib/x86_64-linux-gnu/lapack',
+    '--', '/usr/bin/prlimit',
+    '--as=1610612736:1610612736', '--cpu=7200:7200', '--nofile=32:32', '--fsize=0:0', '--core=0:0',
+    '--', `/usr/bin/${program}`,
+  ] }
+}
+
 export type ProcessOptions = {
+  isolated?: boolean
   program: 'ffmpeg' | 'ffprobe'
   logSettings?: Record<`${string}_LOG`, string>
   args: string[]
@@ -68,7 +83,8 @@ type ProcessContext = {
 function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
   let child: ReturnType<typeof spawn>
   try {
-    child = spawn(options.program, options.args, {
+    const { command, prefix } = decoderCommand(options.program, options.isolated)
+    child = spawn(command, [...prefix, ...options.args], {
       stdio: options.assets.length === 2 ? [PIPE, PIPE, PIPE, PIPE] : [PIPE, PIPE, PIPE],
       env: { ...options.logSettings, PATH: mediaConfig.executablePath ?? PROCESS_PATH_FALLBACK, LANG: 'C', LC_ALL: 'C' },
     })

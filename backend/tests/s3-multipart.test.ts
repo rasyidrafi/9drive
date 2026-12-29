@@ -131,6 +131,12 @@ function fixture(quotaBytes: bigint | null = null) {
 
 test('S3 browser parts start at 8 MiB and respect the S3 part-count limit', () => {
   assert.equal(s3MultipartPartSize(size), Number(part))
+  const tenGiB = 10n * 1024n ** 3n
+  for (const bytes of [tenGiB - 1n, tenGiB, tenGiB + 1n]) {
+    const partSize = BigInt(s3MultipartPartSize(bytes))
+    assert.equal(partSize, 8n * 1024n ** 2n)
+    assert.ok((bytes + partSize - 1n) / partSize <= 10_000n)
+  }
   const max = 5n * 1024n ** 4n
   const largePart = BigInt(s3MultipartPartSize(max))
   assert.ok(largePart * 10_000n >= max)

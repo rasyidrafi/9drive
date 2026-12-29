@@ -14,6 +14,7 @@ import { uploadCaptureFields, uploadMimeType } from './upload-media.js'
 import { UPLOAD_LEASE_MS } from './upload-state.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { enqueueAutomaticInTransaction } from '../compression/queue.js'
+import { enqueueRecoveryInTransaction, recoveryEnabled } from '../recovery/job.js'
 
 const OPERATION_MS = 600_000
 const INLINE_CAPTURE_LIMIT_BYTES = 16_777_216n
@@ -61,6 +62,7 @@ async function publish(session: UploadSession, { config, key, mimeType, capture 
     } })
     await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, file)
+    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled() })
     return file
   })
   await createAuditLog(session.userId, { action: 'UPLOAD_FILE', entityType: 'file', entityId: file.id, metadata: { name: file.name, size: String(file.sizeBytes) } })

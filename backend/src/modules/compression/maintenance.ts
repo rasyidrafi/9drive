@@ -1,3 +1,4 @@
+import { recoveryOriginalRetentionEnabled } from '../../config/recovery.js'
 import { prisma } from '../../config/prisma.js'
 import { syncS3Quota } from '../s3/s3.service.js'
 import { reconcile } from './object-journal.js'
@@ -34,6 +35,7 @@ async function refreshS3Quotas() {
 
 export async function maintainCompression() {
   const now = new Date()
+  const retainOriginals = recoveryOriginalRetentionEnabled()
   // WHY: Only compression leases expire here; validating jobs are drained by the trusted queue.
   const expired = await prisma.compressionJob.findMany({
     where: { status: 'leased', leaseExpiresAt: { lte: now } },
@@ -47,7 +49,7 @@ export async function maintainCompression() {
     where: {
       status: 'review',
       availableAt: { lte: now },
-      OR: [{ expiresAt: { lte: now } }, { mode: 'replace' }],
+      OR: [{ expiresAt: { lte: now } }, ...(retainOriginals ? [] : [{ mode: 'replace' }])] ,
     },
     take: 30,
     orderBy: { availableAt: 'asc' },
@@ -65,7 +67,7 @@ export async function maintainCompression() {
     })
   }
   const rows = await prisma.compressionObject.findMany({
-    where: { nextCheck: { lte: new Date() } },
+    where: { nextCheck: { lte: new Date() }, ...(retainOriginals ? { state: { not: 'retire' } } : {}) },
     take: 50,
     orderBy: { nextCheck: 'asc' },
   })

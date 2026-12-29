@@ -272,6 +272,17 @@ test('prefers HLS, lazily supplies the local HLS engine, and downloads the origi
   assert.ok(video().engine)
 })
 
+test('a recovered video keeps the original download separate from playback', async () => {
+  let downloads = 0
+  await render({ src: '/preview/recovered', downloadUrl: null, onDownloadOriginal: () => { downloads++ }, title: 'Movie.mp4' })
+  assert.equal(source(), '/preview/recovered')
+  assert.ok(container.querySelector('a') === null)
+  const download = [...container.querySelectorAll('button')].find(node => node.textContent.includes('Download original'))
+  assert.ok(download)
+  await act(async () => download.click())
+  assert.equal(downloads, 1)
+})
+
 test('places subtitle and settings controls in the player toolbar and restores focus on Escape', async () => {
   await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner', onPrevious() {}, onNext() {} })
   assert.ok(![...container.querySelectorAll('.folio-video-popup button')].some(node => ['Previous', 'Next'].includes(node.textContent)))

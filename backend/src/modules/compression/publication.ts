@@ -1,3 +1,4 @@
+import { recoveryOriginalRetentionEnabled } from '../../config/recovery.js'
 import { threeArgumentCallback } from '../../utils/positional-callback.js'
 import { Writable } from 'node:stream'
 import { HTTP } from '../../utils/http-status.js'
@@ -14,6 +15,7 @@ import { discardClips } from './review-clips.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { hasValue, leaseWhere } from './transfer.js'
 import { transfer } from './validate-io.js'
+import { fenceRecoveryReplacement } from './recovery-fence.js'
 
 import { delayAi, retireAi } from './dependencies.js'
 
@@ -103,6 +105,7 @@ async function updateAnalysis(tx: Prisma.TransactionClient, { job, next, origina
 }
 
 async function replace(job: Job) {
+  if (job.mode === 'replace' && recoveryOriginalRetentionEnabled()) conflict()
   const { original, output, originalSha256, contentSha256 } = await prepareReplacement(job)
   await workerTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
@@ -112,6 +115,7 @@ async function replace(job: Job) {
       live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
     current(live)
     const file = live.file
+    await fenceRecoveryReplacement(tx, file)
     const name = await nameFor(tx, live)
     await completeReview(tx, { job, output })
     const accountId = file.connectedAccountId

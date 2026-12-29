@@ -1,3 +1,4 @@
+import { recoveryOriginalRetentionEnabled } from '../../config/recovery.js'
 import type { File, Prisma } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
@@ -80,12 +81,16 @@ function aboveAutomaticThreshold(file: CompressionFile, { task, policy }: {
   return file.sizeBytes > BigInt(limitMiB) * BYTES_PER_MIB
 }
 
+function permitsAutomaticMode<T extends { automatic: boolean; mode: string }>(policy: T | null): policy is T {
+  return policy?.automatic === true && (policy.mode !== 'replace' || !recoveryOriginalRetentionEnabled())
+}
+
 // DESIGN: Only upload publication enqueues automatically; sync and worker replacements do not.
 export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient, file: CompressionFile): Promise<number> {
   if (!eligibleTask(file)) return 0
 
   const policy = await tx.compressionPolicy.findUnique({ where: { userId: file.userId } })
-  if (!policy?.automatic) return 0
+  if (!permitsAutomaticMode(policy)) return 0
 
   const user = await tx.user.findUnique({ where: { id: file.userId }, select: { status: true } })
   if (user?.status !== 'active') return 0

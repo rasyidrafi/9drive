@@ -8,7 +8,14 @@ export type FolderItem = {
   providerFolderId?: string | null
 }
 
+export type FilePresentation = {
+  mimeType: string
+  outcome: 'NORMAL' | 'REPAIRED' | 'PARTIAL'
+  version: string
+}
+
 export type FileItem = {
+  presentation?: FilePresentation
   thumbnailVersion?: string
   // DESIGN: Focal coordinates are normalized (0–1); missing coordinates default to center.
   thumbnailPositionX?: number | null

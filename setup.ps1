@@ -40,7 +40,7 @@ if (-not (Test-Path -LiteralPath $backendEnv)) {
         "TOKEN_ENCRYPTION_KEY=`"$(New-RandomHexKey)`""
         "ACCESS_TOKEN_TTL_SECONDS=900"
         "REFRESH_TOKEN_TTL_DAYS=30"
-        "MAX_UPLOAD_BYTES=5368709120"
+        "MAX_UPLOAD_BYTES=10737418240"
         "RECAPTCHA_SECRET_KEY=`"`""
         "GOOGLE_CLIENT_ID=`"`""
         "GOOGLE_CLIENT_SECRET=`"`""

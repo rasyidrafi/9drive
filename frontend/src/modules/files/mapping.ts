@@ -1,6 +1,6 @@
+import type { FileItem, FolderItem } from '@/data/drive-data'
 import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FilePage } from '@/lib/file-pages'
-import type { FileItem, FolderItem } from '@/data/drive-data'
 
 export type BackendFile = {
   thumbnailVersion: string
@@ -9,6 +9,7 @@ export type BackendFile = {
   id: string
   name: string
   mimeType: string
+  presentation?: FileItem['presentation']
   compressed?: boolean
   sizeBytes: string
   mediaWidth?: number | null
@@ -53,6 +54,7 @@ export function mapFile(file: BackendFile): FileItem {
     thumbnailPositionY: file.thumbnailPositionY,
     name: file.name,
     mimeType: file.mimeType,
+    presentation: file.presentation,
     compressed: file.compressed,
     sizeBytes: file.sizeBytes,
     mediaWidth: file.mediaWidth,

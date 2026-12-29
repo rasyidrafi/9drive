@@ -1,3 +1,4 @@
+import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import type { File } from '@prisma/client'
 import type { Response } from 'express'
 import { HttpError } from '../../utils/http-error.js'
@@ -123,6 +124,7 @@ export async function deliverMedia(
   { parts, res, thumbnail }: { parts: readonly string[]; res: Response; thumbnail?: string },
 ) {
   res.set('Cache-Control', 'private, no-store')
+  await assertLegacyPreviewAllowed(file)
   const name = parts.length === 1 ? parts[0] : undefined
   if (name === 'media.json') return await sendManifest(file, { res, thumbnail })
   const manualPoster = name === undefined ? null : /^manual-poster-([a-f0-9]{64})\.webp$/.exec(name)
@@ -143,6 +145,7 @@ export async function deliverMedia(
 }
 
 export async function deliverMedium(file: File, res: Response) {
+  await assertLegacyPreviewAllowed(file)
   const result = await requestRendition(file)
   if (result.image !== undefined && result.image !== '')
     return await sendArtifact(file, { parts: [result.image], res })

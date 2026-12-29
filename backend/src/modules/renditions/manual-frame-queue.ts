@@ -1,3 +1,4 @@
+import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -194,7 +195,7 @@ function isStageableSource(file: SourceFile): boolean {
 
 async function loadClaimSource(db: PrismaClient, { claim, run }: FrameAttempt): Promise<SourceFile | undefined> {
   const file = await run.guarded(db.file.findUnique({ where: { id: claim.fileId }, include: { connectedAccount: true } }))
-  if (!isCurrentSource(file, claim)) {
+  if (!isCurrentSource(file, claim) || await run.guarded(requiresRecoveryPresentation(file))) {
     await discardClaim(db, claim)
     return undefined
   }
@@ -254,6 +255,11 @@ async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: Sou
   return result
 }
 
+async function publishClaim(db: PrismaClient, { claim, output, run, file }: { claim: Claim; output: FrameOutput; run: ClaimRun; file: SourceFile }) {
+  if (await run.guarded(requiresRecoveryPresentation(file))) await discardClaim(db, claim)
+  else await publish(db, { claim, output, signal: run.signal })
+}
+
 // DESIGN: False means cancelled work did not stop; exit the worker.
 type ProcessManualFrameOptions = {
   db: PrismaClient
@@ -273,7 +279,7 @@ export async function processManualFrame(root: string, { db, claim, deps, shutdo
     scratch = await mkdtemp(path.join(root, 'scratch', `video-${claim.requestId}-manual-`))
     const output = await renderClaim(attempt, { file, scratch })
     if (run.signal.aborted || (deps.ownsLock && !await deps.ownsLock())) throw new Error('worker stopped')
-    await publish(db, { claim, output, signal: run.signal })
+    await publishClaim(db, { claim, output, run, file })
   } catch {
     await failClaim(db, { claim, shutdown: shutdown.aborted }).catch(() => undefined)
   } finally {

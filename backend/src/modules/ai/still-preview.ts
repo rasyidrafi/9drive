@@ -1,4 +1,5 @@
 import { isCurrentSourceCompressed } from '../media/version.js'
+import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import { hasVerifiedPeopleSource, stageVerifiedPeopleSource } from './verified-people-source.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -126,6 +127,7 @@ export async function createVisualFrames({
   authorize,
   stage,
 }: VisualFrameOptions): Promise<SelectedFrame[]> {
+  await assertLegacyPreviewAllowed(file)
   const mimeType = validateSource(file, task)
   if (adaptiveFace !== (task === 'face.analysis' && !singleFrame)) throw unsupported()
   const verifiedStage = stage ?? compressedVideoStage(file, { adaptiveFace, authorize })

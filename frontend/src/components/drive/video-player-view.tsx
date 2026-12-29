@@ -76,7 +76,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
         <button type="button" key={action} onClick={() => thumbnailAction(action)}>{label}</button>)}
     </div>
   </div>
-  return <MediaControls downloadUrl={props.downloadUrl} title={props.title} video={{ ...video, children: tracks }}
+  return <MediaControls downloadUrl={props.downloadUrl} onDownloadOriginal={props.onDownloadOriginal} title={props.title} video={{ ...video, children: tracks }}
     subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}
     overlay={frames.overlay} timeline={frames.timeline}>
     {levels.length > 0 && <QualitySelect levels={levels} quality={quality} hlsRef={hlsRef} onQuality={setQuality} />}
@@ -186,20 +186,21 @@ type VideoMessageInput = {
   refreshing: boolean
   processing: boolean
   embed?: string
-  base: string
+  base?: string
   title: string
   onRetry: () => void
   onDrive: () => void
+  onDownloadOriginal?: () => void
 }
 
-function VideoMessage({ error, refreshing, processing, embed, base, title, onRetry, onDrive }: VideoMessageInput) {
+function VideoMessage({ error, refreshing, processing, embed, base, title, onRetry, onDrive, onDownloadOriginal }: VideoMessageInput) {
   const hasError = hasText(error)
   if (!hasError && !refreshing) return null
   return <div className="folio-video-message" role={hasError ? 'alert' : 'status'}>
     <p>{processing ? 'Preparing a compatible video…' : hasError ? error : 'Renewing video access…'}</p>
     {hasError && <><button type="button" onClick={onRetry} disabled={refreshing}>Retry</button>
       {hasText(embed) && <button type="button" onClick={onDrive}>Google Drive player</button>}
-      <a href={base} download={title} referrerPolicy="no-referrer">Download original</a></>}
+      {onDownloadOriginal ? <button type="button" onClick={onDownloadOriginal}>Download original</button> : hasText(base) && <a href={base} download={title} referrerPolicy="no-referrer">Download original</a>}</>}
   </div>
 }
 
@@ -226,10 +227,11 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
   const tools = <VideoTools session={session} loop={loop} onToggleLoop={toggleLoop} />
   const subtitleTools = <SubtitleTools captions={captions.captions} captionError={captions.captionError}
     captionInput={captions.captionInput} selectCaption={captions.selectCaption} />
+  const downloadUrl = props.downloadUrl === null ? undefined : props.downloadUrl ?? selection.base
   const engine: EngineProps = {
-    navigation, tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, captureRef: props.captureRef,
+    navigation, tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, onDownloadOriginal: props.onDownloadOriginal, captureRef: props.captureRef,
     url: sources.currentUrl, kind: sources.kind, captions: captions.captions, poster: sources.posterUrl, title: props.title,
-    storyboard: sources.storyboardUrl, downloadUrl: selection.base, saveBandwidth: sources.effective === 'bandwidth',
+    storyboard: sources.storyboardUrl, downloadUrl, saveBandwidth: sources.effective === 'bandwidth',
     settings: settings.settings, hlsRef: refs.hlsEngine, nativeRef: refs.native, onReady: events.ready, onProgress: events.onProgress,
     onPause: events.paused, onEnded: () => { if (progress.revision === refs.revisionRef.current) progress.saveProgress(true) },
     onSettings: settingsActions.updateSettings, onError: code => void failures.failed(code, sources.kind), onQualities: events.restoreQuality,
@@ -244,7 +246,7 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
           </Suspense>
         </PlayerBoundary>}
       <VideoMessage error={progress.error} refreshing={renewal.refreshing} processing={processing} embed={sources.embed}
-        base={selection.base} title={props.title} onRetry={() => void failures.retry()} onDrive={() => sourceActions.choose('drive')} />
+        base={downloadUrl} title={props.title} onDownloadOriginal={props.onDownloadOriginal} onRetry={() => void failures.retry()} onDrive={() => sourceActions.choose('drive')} />
     </div>
     {sources.showDrive && <div className="folio-video-tools">{navigation}{tools}</div>}
   </section>

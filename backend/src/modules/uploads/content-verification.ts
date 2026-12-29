@@ -1,3 +1,4 @@
+import { recoveryEnabled, sourceVerifiedInTransaction } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
 import { createHash } from 'node:crypto'
 import { addAbortSignal, type Readable } from 'node:stream'
@@ -46,7 +47,8 @@ function assertVerifiedVersion({ before, after, expectedDigest, result }: {
 }) {
   if (expectedDigest === undefined) return requireSameVersion(before, after)
   // WHY: An empty ETag is not a validator. Only the expected bytes can prove this upload.
-  if (result !== expectedDigest || after.mimeType !== before.mimeType ||
+  requireSameVersion(before, after)
+  if (result !== expectedDigest || after.id !== before.id || after.size !== before.size ||
       after.modifiedMs !== before.modifiedMs || after.versionId !== before.versionId) throw invalidContent()
 }
 
@@ -82,8 +84,13 @@ export async function verifyFileContent(file: File, signal: AbortSignal): Promis
 
   const contentSha256 = await readVerifiedContent({ file: current, signal })
   signal.throwIfAborted()
-  await prisma.file.updateMany({ where, data: {
-    contentSha256, pendingSha256: null, verifyAfter: null,
-    ...(file.compressedVersion === null ? { originalSha256: contentSha256, originalSizeBytes: file.sizeBytes } : {}),
-  } })
+  await prisma.$transaction(async tx => {
+    const updated = await tx.file.updateMany({ where, data: {
+      contentSha256, pendingSha256: null, verifyAfter: null,
+      ...(file.compressedVersion === null ? { originalSha256: contentSha256, originalSizeBytes: file.sizeBytes } : {}),
+    } })
+    if (updated.count !== 1) return
+    const verified = await tx.file.findFirst({ where: { id: file.id, userId: file.userId } })
+    if (verified) await sourceVerifiedInTransaction(tx, { file: verified, enabled: recoveryEnabled() })
+  })
 }

@@ -14,10 +14,10 @@ export function MediaViewer(props: MediaViewerProps) {
   const viewer = useMediaViewerController(props)
   const [initial] = useState(() => ({ mediaKey: viewer.mediaKey, timestampMs: props.initialTimestampMs }))
   const availability = useFileAvailability(viewer.file.id)
-  return <MediaViewerDialog viewer={viewer} availability={availability} initial={initial} />
+  return <MediaViewerDialog viewer={viewer} availability={availability} initial={initial} preferRecovery={props.preferRecovery !== false} />
 }
 
-function MediaViewerDialog({ viewer, availability, initial }: { viewer: MediaViewerController; availability: ReturnType<typeof useFileAvailability>; initial: { mediaKey: string; timestampMs?: number } }) {
+function MediaViewerDialog({ viewer, availability, initial, preferRecovery }: { viewer: MediaViewerController; availability: ReturnType<typeof useFileAvailability>; initial: { mediaKey: string; timestampMs?: number }; preferRecovery: boolean }) {
   const { dialog, title, details, editingNow, onCancel, onKeyDown, toast } = viewer
   const ready = availability.status === 'available'
   const host = useRef<HTMLDivElement>(null)
@@ -46,7 +46,7 @@ function MediaViewerDialog({ viewer, availability, initial }: { viewer: MediaVie
       ref={dialog}
     >
       <div className="media-player-host" tabIndex={-1} ref={host}>
-      {ready ? <AvailableViewer viewer={viewer} initialTimestampMs={viewer.mediaKey === initial.mediaKey ? initial.timestampMs : undefined} /> : availability.status === 'loading' ? <MediaCompression file={viewer.file}>
+      {ready ? <AvailableViewer viewer={viewer} preferRecovery={preferRecovery} initialTimestampMs={viewer.mediaKey === initial.mediaKey ? initial.timestampMs : undefined} /> : availability.status === 'loading' ? <MediaCompression file={viewer.file}>
         <MediaViewerHeader viewer={viewer} pending />
         <div className="media-stage" role="status"><span className="media-loading-spinner" aria-hidden="true" /><span className="sr-only">Checking file…</span></div>
         <MediaViewerRail viewer={viewer} pending />
@@ -62,11 +62,11 @@ function MediaViewerDialog({ viewer, availability, initial }: { viewer: MediaVie
   )
 }
 
-function AvailableViewer({ viewer, initialTimestampMs }: { viewer: MediaViewerController; initialTimestampMs?: number }) {
+function AvailableViewer({ viewer, initialTimestampMs, preferRecovery }: { viewer: MediaViewerController; initialTimestampMs?: number; preferRecovery: boolean }) {
   return <MediaCompression file={viewer.file}>
           <TimedDetectionsProvider key={viewer.mediaKey} playable={viewer.playable} video={viewer.video} initialTimestampMs={initialTimestampMs}>
             <MediaViewerHeader viewer={viewer} />
-            <MediaStage key={viewer.mediaKey} viewer={viewer} />
+            <MediaStage key={viewer.mediaKey} viewer={viewer} preferRecovery={preferRecovery} />
             <MediaViewerDetails viewer={viewer} />
           </TimedDetectionsProvider>
           <MediaViewerRail viewer={viewer} />

@@ -9,21 +9,38 @@ import { sourceVersion } from '../media/version.js'
 
 // WHY: Never let a preview capability verify as an API login token (or vice versa).
 const signingKey = createHmac('sha256', env.JWT_ACCESS_SECRET).update('9drive:preview:v1').digest()
-const audience = 'file-preview'
+const previewAudience = 'file-preview'
+const attachmentAudience = 'file-original-attachment'
 const unavailable = () => new HttpError(HTTP.NOT_FOUND, 'PREVIEW_NOT_FOUND', 'Preview unavailable.')
 
-export function issuePreview(file: File, sessionId: string) {
+function capabilityVersion(file: File, audience: string): string {
   const version = sourceVersion(file)
+  if (audience === previewAudience) return version
+  return createHmac('sha256', signingKey).update(JSON.stringify([version, file.contentSha256, file.pendingSha256])).digest('hex')
+}
+
+function issueCapability(file: File, { sessionId, audience }: { sessionId: string; audience: string }) {
+  const version = capabilityVersion(file, audience)
   const token = jwt.sign({ version, sid: sessionId }, signingKey, {
     audience,
     algorithm: 'HS256',
     subject: file.id,
     expiresIn: '10m',
   })
+  return { token, version }
+}
+
+export function issuePreview(file: File, sessionId: string) {
+  const { token, version } = issueCapability(file, { sessionId, audience: previewAudience })
   return { path: `/files/preview/${token}`, version }
 }
 
-function verifyPreviewToken(token: string): unknown {
+export function issueOriginalAttachment(file: File, sessionId: string) {
+  const { token } = issueCapability(file, { sessionId, audience: attachmentAudience })
+  return { path: `/files/original-attachment/${token}` }
+}
+
+function verifyCapabilityToken(token: string, audience: string): unknown {
   try {
     return jwt.verify(token, signingKey, { audience, algorithms: ['HS256'] })
   } catch {
@@ -50,8 +67,8 @@ function hasPreviewClaims(
   )
 }
 
-export async function resolvePreview(token: string) {
-  const claims = verifyPreviewToken(token)
+async function resolveCapability(token: string, audience: string) {
+  const claims = verifyCapabilityToken(token, audience)
   if (!hasPreviewClaims(claims)) throw unavailable()
   const file = await prisma.file.findFirst({
     where: {
@@ -67,6 +84,14 @@ export async function resolvePreview(token: string) {
     include: { connectedAccount: true },
   })
   // WHY: The source version includes owner, provider identity and checksum; replacement invalidates old URLs.
-  if (!file || sourceVersion(file) !== claims.version) throw unavailable()
+  if (!file || capabilityVersion(file, audience) !== claims.version) throw unavailable()
   return file
+}
+
+export async function resolvePreview(token: string) {
+  return await resolveCapability(token, previewAudience)
+}
+
+export async function resolveOriginalAttachment(token: string) {
+  return await resolveCapability(token, attachmentAudience)
 }

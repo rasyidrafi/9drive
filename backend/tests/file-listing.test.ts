@@ -205,3 +205,28 @@ test('folderCounts returns unfiltered active owned counts only on the requested 
   assert.equal((await list({ ...query, folderId: 'folder' })).body.folderCounts, undefined)
   assert.equal(groups.length, 1)
 })
+
+
+test('owner list includes current recovery presentation without changing original metadata', async () => {
+  const { sourceVersion } = require('../src/modules/media/version.js')
+  const originalFind = prisma.mediaRecoveryJob.findMany
+  const oldRoot = process.env.MEDIA_RECOVERY_DIRECTORY
+  process.env.MEDIA_RECOVERY_DIRECTORY = '/tmp'
+  const current = row('media', { mimeType: 'application/octet-stream', deletedAt: null,
+    pendingSha256: null, contentSha256: 'a'.repeat(64) })
+  rows = [current]
+  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => [{ userId: 'owner', fileId: 'media',
+    sourceVersion: sourceVersion(current), sourceSha256: 'a'.repeat(64), artifactKey: 'b'.repeat(64),
+    outputDigest: 'c'.repeat(64), outputBytes: 10n, outputMime: 'image/gif', outcome: 'PARTIAL', coverageSummary: { frames: 2, totalFrames: null, missingTail: true } }])
+  try {
+    const { body } = await list({ limit: '10' })
+    assert.equal(body.files[0].mimeType, 'application/octet-stream')
+    assert.deepEqual(body.files[0].presentation, { mimeType: 'image/gif', outcome: 'PARTIAL', version: 'b'.repeat(64) })
+    assert.equal(body.files[0].contentSha256, undefined)
+    assert.equal(body.files[0].presentation.outputDigest, undefined)
+  } finally {
+    Reflect.set(prisma.mediaRecoveryJob, 'findMany', originalFind)
+    if (oldRoot === undefined) delete process.env.MEDIA_RECOVERY_DIRECTORY
+    else process.env.MEDIA_RECOVERY_DIRECTORY = oldRoot
+  }
+})

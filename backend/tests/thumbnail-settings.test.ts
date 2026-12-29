@@ -19,7 +19,7 @@ const { errorMiddleware } = require('../src/middleware/error.middleware.js')
 const { sourceVersion, thumbnailVersion } = require('../src/modules/media/version.js')
 
 test('thumbnail settings HTTP: auth, validation, pending/failed state, position and restore', async () => {
-  const original = { transaction: prisma.$transaction, session: prisma.userSession.findUnique }
+  const original = { transaction: prisma.$transaction, session: prisma.userSession.findUnique, recovery: prisma.mediaRecoveryJob.findFirst, enforce: process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS }
   const file: any = {
     id: 'video', userId: 'owner', provider: 's3', connectedAccountId: 'account', providerFileId: 'original',
     checksum: 'first', sizeBytes: 100n, mimeType: 'video/mp4', status: 'active', deletedAt: null,
@@ -61,6 +61,9 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
     await once(server, 'close')
     Reflect.set(prisma, '$transaction', original.transaction)
     Reflect.set(prisma.userSession, 'findUnique', original.session)
+    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', original.recovery)
+    if (original.enforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = original.enforce
   })
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
@@ -86,6 +89,13 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
   let result = await (await put({ x: 0, y: 1 })).json() as any
   assert.deepEqual(result, { x: 0, y: 1, timestampMs: null, status: 'ready', thumbnailVersion: initialVersion })
   assert.equal(row, null)
+
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => ({ sourceSha256: 'digest', file: { contentSha256: 'digest' } }))
+  assert.equal((await put({ x: 0.2, y: 0.3, timestampMs: 12.5 })).status, 404)
+  assert.equal(row, null)
+  assert.equal((await put({ x: 0, y: 1 })).status, 200)
+  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => null)
 
   result = await (await put({ x: 0.2, y: 0.3, timestampMs: 12.5 })).json() as any
   assert.deepEqual(result, { x: 0, y: 1, timestampMs: null, status: 'pending', thumbnailVersion: initialVersion })

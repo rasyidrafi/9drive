@@ -12,15 +12,17 @@ export type EngineProps = {
   navigation: ReactNode; tools: ReactNode; subtitleTools: ReactNode
   loop: boolean
   captions?: string
-  url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl: string; saveBandwidth: boolean
+  url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl?: string; saveBandwidth: boolean
   settings: Settings; hlsRef: RefObject<Hls | null>; nativeRef: RefObject<HTMLVideoElement | null>
   onReady: () => void; onProgress: () => void; onPause: () => void; onEnded: () => void; onSettings: () => void
   onError: (code?: number) => void; onQualities: () => void
   captureRef?: RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
+  onDownloadOriginal?: () => void
 }
 export type VideoPlayerProps = {
   src: string
+  downloadUrl?: string | null
   hls?: string
   poster?: string
   title: string
@@ -34,6 +36,7 @@ export type VideoPlayerProps = {
   directUrl?: string
   captureRef?: RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
+  onDownloadOriginal?: () => void
 }
 
 const defaults: Settings = { preference: 'auto', volume: 1, muted: false, rate: 1 }

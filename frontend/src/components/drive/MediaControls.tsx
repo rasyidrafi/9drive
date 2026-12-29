@@ -91,6 +91,7 @@ type MediaControlsProps = {
   onRateChange?: (rate: number) => void
   title: string
   downloadUrl?: string
+  onDownloadOriginal?: () => void
   children: ReactNode
   subtitleTools: ReactNode
   nativeRef: RefObject<HTMLVideoElement | HTMLCanvasElement | null>
@@ -206,7 +207,7 @@ function ControlPopup({
   props: MediaControlsProps
 }) {
   const { popup, id, panel, setPanel, trigger } = controls
-  const { rate, nativeRef, children, onThumbnailAction, downloadUrl, title, subtitleTools } = props
+  const { rate, nativeRef, children, onThumbnailAction, downloadUrl, onDownloadOriginal, title, subtitleTools } = props
   function chooseThumbnail(action: ThumbnailAction) {
     setPanel(null)
     trigger.current?.focus({ preventScroll: true })
@@ -237,7 +238,9 @@ function ControlPopup({
             ))}
           </div>
         )}
-        {downloadUrl !== undefined && <a href={downloadUrl} download={title} referrerPolicy="no-referrer">
+        {onDownloadOriginal ? <button type="button" onClick={onDownloadOriginal}>
+          Download original <Download size={16} />
+        </button> : downloadUrl !== undefined && <a href={downloadUrl} download={title} referrerPolicy="no-referrer">
           Download original <Download size={16} />
         </a>}
       </div>

@@ -1,3 +1,4 @@
+import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { MediaJob } from '@prisma/client'
 import { profileVersion } from './profile.js'
@@ -112,6 +113,7 @@ export async function getOverridePoster(file: QueueSource & ThumbnailSource, ver
 }
 
 export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<Buffer | null> {
+  await assertLegacyPreviewAllowed(file)
   // WHY: Manual frames support more containers than automatic thumbnails.
   if (activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -25,7 +25,8 @@ beforeAll(async () => {
       export function hasReadyThumbnail() { return false }`,
     '@/lib/medium-cache': `export function acquireMedium(path, priority) { return window.__media.lease('medium', path, priority) }
       export function mediumPath(f) { return '/files/' + encodeURIComponent(f.id) + '/medium?v=' + encodeURIComponent(f.thumbnailVersion) }`,
-    '@/lib/media-access': `export function requestPreviewAccess(id, signal) { return window.__media.access(id, signal) }`,
+    '@/lib/media-access': `export function requestPreviewAccess(id, { signal }) { return window.__media.access(id, signal) }`,
+    '@/lib/save-download': `export function saveDownload(blob, name) { window.__media.saved = { blob, name } }`,
     '@/lib/media-manifest': `export function useMediaManifest() { return window.__media.manifest }
       export function useInitialVideoSources(url, m) { return url ? { url, hls: m.hls, remux: m.remux } : undefined }`,
     '@/lib/use-drive-listing': `export function useDriveListing() { return { data: window.__media.publicFile, pending: false, reload() {} } }`,
@@ -91,6 +92,7 @@ function setup() {
 afterEach(async () => {
   if (root) await act(async () => root.unmount())
   root = undefined; container?.remove(); container = undefined
+  harness?.clock?.restore()
   localStorage.clear()
   globalThis.fetch.mockRestore()
 })
@@ -99,7 +101,7 @@ afterAll(async () => { await vite?.close(); dom?.window.close() })
 const photo = id => ({ id, thumbnailVersion: 'v1', name: `${id}.jpg`, mimeType: 'image/jpeg' })
 const video = id => ({ id, thumbnailVersion: 'v1', name: `${id}.mp4`, mimeType: 'video/mp4' })
 function props(files, index = 0) {
-  return { index, count: files.length, fileAt: i => files[i], caption: 'Today', onStar: async () => true, select() {}, close() {} }
+  return { preferRecovery: false, index, count: files.length, fileAt: i => files[i], caption: 'Today', onStar: async () => true, select() {}, close() {} }
 }
 function lease(type, id, priority = 'visible') {
   return harness.leases.find(item => item.type === type && item.path.includes(`/files/${id}/`) && item.priority === priority)
@@ -277,4 +279,400 @@ test('public images use manifest media before original and public videos have no
   assert.equal(harness.player.accountId, undefined)
   assert.equal(harness.player.driveUrl, undefined)
   assert.equal(harness.player.onRefresh, undefined)
+})
+
+
+test('owner viewer automatically uses a partial recovered image without original fallback', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  assert.equal(harness.requests.length, 1)
+  await act(async () => lease('thumbnail', 'a').resolve('blob:thumb-a'))
+  assert.ok(container.querySelector('img[src="blob:thumb-a"]') === null)
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovered', version: 'source-v1',
+    recovery: { mimeType: 'image/gif', outcome: 'PARTIAL', version: 'artifact-v1', coverage: { frames: 2, totalFrames: null, missingTail: true } } }))
+  const image = container.querySelector('img[src="/preview/recovered"]')
+  assert.ok(image)
+  await load(image)
+  assert.equal(image.dataset.visible, 'true')
+  assert.match(container.textContent, /Incomplete recovered preview/)
+  assert.match(container.textContent, /First 2 frames only/)
+  assert.ok(container.querySelector('img[src="blob:medium-a"]') === null)
+})
+
+test('owner viewer uses recovered video without direct, remux, HLS or embed fallback', async () => {
+  setup()
+  harness.manifest = { state: 'ready', hls: 'https://provider/hls', remux: 'https://provider/remux' }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovered', version: 'source-v1',
+    driveUrl: 'https://provider/embed', directUrl: 'https://provider/raw', originalUrl: '/preview/original',
+    recovery: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  assert.equal(harness.player.src, '/preview/recovered')
+  assert.equal(harness.player.downloadUrl, null)
+  assert.equal(typeof harness.player.onDownloadOriginal, 'function')
+  assert.equal(harness.player.directUrl, undefined)
+  assert.equal(harness.player.driveUrl, undefined)
+  assert.equal(harness.player.hls, undefined)
+  assert.match(container.textContent, /Incomplete recovered preview/)
+  let refreshed
+  await act(async () => { refreshed = harness.player.onRefresh(); await Promise.resolve() })
+  const changedOutcome = assert.rejects(refreshed, /replaced/)
+  await act(async () => harness.requests[1].resolve({ url: '/preview/recovered-new', version: 'source-v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'NORMAL', version: 'artifact-v1' } }))
+  await changedOutcome
+  await act(async () => { refreshed = harness.player.onRefresh(); await Promise.resolve() })
+  const rejected = assert.rejects(refreshed, /replaced/)
+  await act(async () => harness.requests[2].resolve({ url: '/preview/raw', version: 'source-v1' }))
+  await rejected
+})
+
+
+test('automatic owner lookup does not load the original image until requested', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  assert.equal(harness.requests.length, 1)
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original-a', version: 'source-v1' }))
+  assert.ok(container.querySelector('img[src="/preview/original-a"]') === null)
+  await click('Zoom in')
+  assert.equal(harness.requests.length, 2)
+  await act(async () => harness.requests[1].resolve({ url: '/preview/original-a', version: 'source-v1' }))
+  assert.ok(container.querySelector('img[src="/preview/original-a"]'))
+})
+
+
+test('an unavailable recovery lookup fails closed and retries instead of showing the original', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  await act(async () => lease('thumbnail', 'a').resolve('blob:thumb-a'))
+  await act(async () => harness.requests[0].reject(new Error('unavailable')))
+  assert.ok(container.querySelector('img[src="blob:thumb-a"]') === null)
+  assert.match(container.textContent, /Unable to check preview/)
+  await click('Retry')
+  assert.equal(harness.requests.length, 2)
+  await act(async () => harness.requests[1].resolve({ url: '/preview/recovery', version: 'v1',
+    recovery: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  assert.ok(container.querySelector('img[src="/preview/recovery"]'))
+})
+
+test('a selected recovery cannot silently switch to original on a later access request', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovery', version: 'v1',
+    recovery: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  await click('Zoom in')
+  await act(async () => harness.requests[1].resolve({ url: '/preview/raw', version: 'v1' }))
+  assert.ok(container.querySelector('img[src="/preview/raw"]') === null)
+  assert.ok(container.querySelector('img[src="/preview/recovery"]'))
+  assert.match(container.textContent, /Incomplete recovered preview/)
+})
+
+
+test('effective kind opens a generic source as recovered video, without changing its original mime', async () => {
+  setup()
+  const file = { ...photo('v'), mimeType: 'application/octet-stream',
+    presentation: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([file]), preferRecovery: true })))
+  assert.equal(file.mimeType, 'application/octet-stream')
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovered', originalUrl: '/preview/original', version: 'source-v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  assert.equal(harness.player.src, '/preview/recovered')
+  assert.equal(harness.player.downloadUrl, null)
+  assert.equal(typeof harness.player.onDownloadOriginal, 'function')
+  assert.match(container.textContent, /Incomplete recovered preview/)
+})
+
+test('a stale effective presentation never falls back to a misdeclared original', async () => {
+  setup()
+  const file = { ...photo('v'), mimeType: 'video/mp4',
+    presentation: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([file]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'source-v1' }))
+  assert.ok(container.querySelector('img[src="/preview/original"]') === null)
+  assert.ok(container.querySelector('[data-mock-player]') === null)
+  assert.match(container.textContent, /Unable to check preview/)
+})
+
+test('People-style viewers ignore effective-kind metadata when recovery is disabled', async () => {
+  setup()
+  const file = { ...photo('v'), mimeType: 'video/mp4',
+    presentation: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  await act(async () => root.render(createElement(MediaViewer, props([file]))))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'source-v1' }))
+  assert.equal(harness.player.src, '/preview/original')
+})
+
+
+test('recovered player starts a native original download without buffering file bytes', async () => {
+  setup()
+  await act(async () => auth.setAuthSession({ sessionId: 'session', accessToken: 'access', user: { id: 'owner' } }))
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovered', version: 'source-v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'NORMAL', version: 'artifact-v1' } }))
+  const clicks = []
+  const anchor = spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+    clicks.push({ href: this.href, name: this.download, referrerPolicy: this.referrerPolicy })
+  })
+  onTestFinished(() => anchor.mockRestore())
+  const requests = []
+  globalThis.fetch.mockImplementation(async (url, options) => {
+    requests.push({ url: String(url), options })
+    const response = Response.json({ path: '/files/original-attachment/header.payload.signature' })
+    response.blob = () => { throw new Error('file bytes must not be buffered') }
+    return response
+  })
+  await act(async () => { harness.player.onDownloadOriginal(); await new Promise(resolve => setTimeout(resolve, 0)) })
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].url, /\/files\/v\/original-attachment-token$/)
+  assert.equal(requests[0].options.method, 'POST')
+  assert.equal(requests[0].options.headers.get('Authorization'), 'Bearer access')
+  assert.equal(clicks.length, 1)
+  assert.match(clicks[0].href, /^http:\/\/localhost:4000\/files\/original-attachment\/header\.payload\.signature$/)
+  assert.equal(clicks[0].name, 'v.mp4')
+  assert.equal(clicks[0].referrerPolicy, 'no-referrer')
+  assert.equal(harness.saved, undefined)
+})
+
+test('owner viewer download rejects a non-attachment capability path', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'source-v1' }))
+  let clicked = false
+  const anchor = spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => { clicked = true })
+  onTestFinished(() => anchor.mockRestore())
+  globalThis.fetch.mockImplementation(async () => Response.json({ path: '//external.test/file' }))
+  await click('Download')
+  assert.equal(clicked, false)
+  assert.equal(harness.saved, undefined)
+})
+
+test('People viewer keeps its existing authenticated blob download', async () => {
+  setup()
+  await act(async () => auth.setAuthSession({ sessionId: 'session', accessToken: 'access', user: { id: 'owner' } }))
+  await act(async () => root.render(createElement(MediaViewer, props([photo('a')]))))
+  const requests = []
+  globalThis.fetch.mockImplementation(async (url, options) => {
+    requests.push({ url: String(url), options })
+    return new Response('original bytes')
+  })
+  await click('Download')
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].url, /\/files\/a\/download$/)
+  assert.equal(requests[0].options.headers.get('Authorization'), 'Bearer access')
+  assert.equal(await harness.saved.blob.text(), 'original bytes')
+  assert.equal(harness.saved.name, 'a.jpg')
+})
+
+
+function recoveryClock() {
+  const originalSet = globalThis.setTimeout
+  const originalClear = globalThis.clearTimeout
+  const pending = new Map()
+  let nextId = 0
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 30_000) return originalSet(callback, delay, ...args)
+    const id = { recoveryTimer: ++nextId }
+    pending.set(id, () => callback(...args))
+    return id
+  }
+  globalThis.clearTimeout = id => {
+    if (pending.has(id)) pending.delete(id)
+    else originalClear(id)
+  }
+  return {
+    get size() { return pending.size },
+    tick() {
+      const entry = pending.entries().next().value
+      assert.ok(entry, 'expected a recovery polling timer')
+      pending.delete(entry[0])
+      entry[1]()
+    },
+    restore() { globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear },
+  }
+}
+
+test('pending recovery leaves original video playing and switches automatically when ready', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'source-v1',
+    recoveryState: { state: 'checking', stage: 'reading', bytes: '1024', totalBytes: '2048' } }))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.match(container.textContent, /Reading media.*1.00 KB \/ 2.00 KB/)
+  assert.equal(harness.clock.size, 1)
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[1].resolve({ url: '/preview/new-original', version: 'source-v1',
+    recoveryState: { state: 'checking', stage: 'verifying' } }))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.match(container.textContent, /Verifying recovery/)
+  assert.equal(harness.clock.size, 1)
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[2].resolve({ url: '/preview/derivative', version: 'source-v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  assert.equal(harness.player.src, '/preview/derivative')
+  assert.match(container.textContent, /Incomplete recovered preview/)
+  assert.equal(harness.clock.size, 0)
+})
+
+test('unavailable recovery does not poll or block the original preview', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'unavailable' } }))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.match(container.textContent, /Recovery unavailable/)
+  assert.equal(harness.clock.size, 0)
+})
+
+test('pending polling aborts on navigation and does not apply late results', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  const files = [video('v'), video('w')]
+  await act(async () => root.render(createElement(MediaViewer, { ...props(files), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original-v', version: 'v1', recoveryState: { state: 'checking' } }))
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  const old = harness.requests[1]
+  await act(async () => root.render(createElement(MediaViewer, { ...props(files, 1), preferRecovery: true })))
+  assert.equal(old.signal.aborted, true)
+  assert.equal(harness.clock.size, 0)
+  await act(async () => harness.requests.at(-1).resolve({ url: '/preview/original-w', version: 'w1' }))
+  assert.equal(harness.player.src, '/preview/original-w')
+})
+
+test('a changed source during polling invalidates rather than switching content', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[1].resolve({ url: '/preview/other', version: 'v2',
+    recovery: { mimeType: 'video/mp4', outcome: 'NORMAL', version: 'other-artifact' } }))
+  assert.match(container.textContent, /no longer available/)
+  assert.equal(harness.clock.size, 0)
+})
+
+test('pending image automatically switches to a verified video presentation', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  assert.match(container.textContent, /Checking media/)
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[1].resolve({ url: '/preview/recovered-video', version: 'v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'NORMAL', version: 'artifact-v1' } }))
+  assert.equal(harness.player.src, '/preview/recovered-video')
+  assert.equal(harness.clock.size, 0)
+})
+
+test('People viewer never polls even if a response carries recovery state', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, props([video('v')]))))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.equal(harness.clock.size, 0)
+  assert.doesNotMatch(container.textContent, /Checking media/)
+})
+
+
+test('transient recovery polling failure is nonblocking and retries at the bounded interval', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[1].reject(new Error('offline')))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.match(container.textContent, /Checking media/)
+  assert.equal(harness.clock.size, 1)
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await act(async () => harness.requests[2].resolve({ url: '/preview/original-new', version: 'v1', recoveryState: { state: 'unavailable' } }))
+  assert.equal(harness.player.src, '/preview/original')
+  assert.match(container.textContent, /Recovery unavailable/)
+  assert.equal(harness.clock.size, 0)
+})
+
+test('closing a pending viewer cancels its scheduled recovery recheck', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  assert.equal(harness.clock.size, 1)
+  await act(async () => root.unmount())
+  root = undefined
+  assert.equal(harness.clock.size, 0)
+  assert.equal(harness.requests.length, 1)
+})
+
+
+test('descriptor without a listing hint immediately changes an image viewer into video', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  const oldThumbnail = lease('thumbnail', 'a')
+  const oldMedium = lease('medium', 'a')
+  await act(async () => harness.requests[0].resolve({ url: '/preview/video', version: 'v1',
+    recovery: { mimeType: 'video/mp4', outcome: 'NORMAL', version: 'artifact-v1' } }))
+  assert.equal(harness.player.src, '/preview/video')
+  assert.equal(harness.player.directUrl, undefined)
+  assert.equal(oldThumbnail.released, true)
+  assert.equal(oldMedium.released, true)
+  assert.ok(container.querySelector('button[aria-label="Zoom in"]') === null)
+})
+
+test('descriptor without a listing hint immediately changes a video viewer into image', async () => {
+  setup()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([video('v')]), preferRecovery: true })))
+  const oldThumbnail = lease('thumbnail', 'v')
+  await act(async () => harness.requests[0].resolve({ url: '/preview/image', version: 'v1',
+    recovery: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  const image = container.querySelector('img[src="/preview/image"]')
+  assert.ok(image)
+  await load(image)
+  assert.equal(image.dataset.visible, 'true')
+  assert.ok(container.querySelector('[data-mock-player]') === null)
+  assert.ok(container.querySelector('button[aria-label="Zoom in"]'))
+  assert.equal(oldThumbnail.released, true)
+  assert.equal(lease('medium', 'v'), undefined)
+  assert.match(container.textContent, /Incomplete recovered preview/)
+})
+
+test('a listing-marked recovery never acquires the old thumbnail or medium', async () => {
+  setup()
+  const file = { ...photo('a'), presentation: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([file]), preferRecovery: true })))
+  assert.equal(lease('thumbnail', 'a'), undefined)
+  assert.equal(lease('medium', 'a'), undefined)
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovered', version: 'v1',
+    recovery: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }))
+  assert.ok(container.querySelector('img[src="/preview/recovered"]'))
+})
+
+test('a listing-marked adjacent recovery is not prefetched as legacy thumbnail or medium', async () => {
+  setup()
+  const restricted = { ...photo('b'), presentation: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a'), restricted]), preferRecovery: true })))
+  assert.equal(lease('thumbnail', 'b', 'prefetch'), undefined)
+  assert.equal(lease('medium', 'b', 'prefetch'), undefined)
+  assert.equal(lease('thumbnail', 'b'), undefined)
+})
+
+
+test('a stale original access response cannot override a recovery accepted by a concurrent poll', async () => {
+  setup()
+  harness.clock = recoveryClock()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([photo('a')]), preferRecovery: true })))
+  await act(async () => harness.requests[0].resolve({ url: '/preview/original', version: 'v1', recoveryState: { state: 'checking' } }))
+  await act(async () => { harness.clock.tick(); await Promise.resolve() })
+  await click('Zoom in')
+  assert.equal(harness.requests.length, 3)
+  await act(async () => {
+    harness.requests[1].resolve({ url: '/preview/recovered', version: 'v1',
+      recovery: { mimeType: 'image/jpeg', outcome: 'PARTIAL', version: 'artifact-v1' } })
+    await Promise.resolve()
+    harness.requests[2].resolve({ url: '/preview/original-new', version: 'v1', recoveryState: { state: 'checking' } })
+    await Promise.resolve()
+  })
+  assert.ok(container.querySelector('img[src="/preview/recovered"]'))
+  assert.ok(container.querySelector('img[src="/preview/original-new"]') === null)
+  assert.doesNotMatch(container.textContent, /Unable to load original preview/)
+  assert.match(container.textContent, /Incomplete recovered preview/)
+  assert.equal(harness.clock.size, 0)
 })

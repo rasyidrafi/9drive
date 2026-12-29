@@ -4,6 +4,7 @@ import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
 import { fileDto } from './file-dto.js'
+import { ownerPresentations, type OwnerPresentation } from './file-route-presentation.js'
 import {
   buildFileListCursorWhere,
   buildFileListOrder,
@@ -79,12 +80,13 @@ async function loadFilePage(input: {
   return { rows, total, counts }
 }
 
-function fileResponse(file: FilePageRow, search: FileSearchResult | undefined) {
+function fileResponse(file: FilePageRow, { search, presentation }: { search: FileSearchResult | undefined; presentation: OwnerPresentation | undefined }) {
   const matchedTasks = search?.evidence.get(file.id)
-  return matchedTasks !== undefined ? { ...fileDto(file), matchedTasks } : fileDto(file)
+  return { ...fileDto(file), ...(presentation ? { presentation } : {}), ...(matchedTasks !== undefined ? { matchedTasks } : {}) }
 }
 
-function formatFileListResponse(input: {
+async function formatFileListResponse(input: {
+  userId: string
   rows: FilePageRow[]
   total: number | undefined
   counts: FolderCount[] | undefined
@@ -94,7 +96,8 @@ function formatFileListResponse(input: {
 }) {
   const { rows, limit, search } = input
   const page = limit === undefined ? rows : rows.slice(0, limit)
-  const files = page.map((file) => fileResponse(file, search))
+  const presentations = await ownerPresentations(input.userId, page)
+  const files = page.map((file) => fileResponse(file, { search, presentation: presentations.get(file.id) }))
   const pagination =
     input.pageNumber !== undefined
       ? { total: input.total, nextCursor: null, page: input.pageNumber }
@@ -118,12 +121,12 @@ function formatFileListResponse(input: {
 }
 
 export async function listFiles(req: AuthRequest, res: Response) {
+  res.set('Cache-Control', 'private, no-store')
   const query = parseFileListQuery(req.query)
   const userId = authenticatedUser(req).id
   const searchTerm = query.q
   const search =
     searchTerm !== undefined && searchTerm !== '' ? await fileSearch(userId, searchTerm) : undefined
-  if (search !== undefined) res.set('Cache-Control', 'private, no-store')
   const where = buildFileListWhere({ userId, query, search })
   if (query.idsOnly !== undefined) {
     const rows = await prisma.file.findMany({ where, select: { id: true } })
@@ -134,7 +137,7 @@ export async function listFiles(req: AuthRequest, res: Response) {
       loadNumberedPage({ where, query, requestedPage: query.page }),
       loadFolderCounts(userId, query),
     ])
-    return res.json(formatFileListResponse({ rows, total, counts, search, limit: undefined, pageNumber: page }))
+    return res.json(await formatFileListResponse({ userId, rows, total, counts, search, limit: undefined, pageNumber: page }))
   }
   const limit = resolveFileListLimit(query)
   const pageWhere = await buildFileListCursorWhere({ where, query })
@@ -145,5 +148,5 @@ export async function listFiles(req: AuthRequest, res: Response) {
     })
   }
   const { rows, total, counts } = await loadFilePage({ userId, query, where, pageWhere, limit })
-  return res.json(formatFileListResponse({ rows, total, counts, search, limit }))
+  return res.json(await formatFileListResponse({ userId, rows, total, counts, search, limit }))
 }

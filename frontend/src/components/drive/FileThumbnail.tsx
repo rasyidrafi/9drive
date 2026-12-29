@@ -8,13 +8,14 @@ type FileThumbnailProps = {
   size?: string
   metadata?: string
   starred?: boolean
+  suppressThumbnail?: boolean
 }
 
-export function FileThumbnail({ file, size, metadata, starred = false }: FileThumbnailProps) {
+export function FileThumbnail({ file, size, metadata, starred = false, suppressThumbnail = false }: FileThumbnailProps) {
   const video = file.mimeType?.startsWith('video/') === true
   return (
     <span className="file-thumbnail" data-video={video || undefined} data-starred={starred || undefined}>
-      <FileCover file={file} showVideoIcon={false} />
+      <FileCover file={file} showVideoIcon={false} suppressThumbnail={suppressThumbnail} />
       {video && <span className="file-thumbnail-icon file-thumbnail-video" aria-hidden="true"><Film size={15} /></span>}
       {size !== undefined && <span className="file-thumbnail-size folio-bytes">{size}</span>}
       {metadata !== undefined && <span className="file-thumbnail-metadata">{metadata}</span>}

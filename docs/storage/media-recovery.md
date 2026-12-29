@@ -1,0 +1,22 @@
+# Automatic recovery: trusted worker
+
+Recovery prepares private presentations. It never changes the original provider object, replacement-compression settings, or AI grants. The owner viewer streams original attachments through a separate short-lived, revocable capability rather than buffering the download in JavaScript. An unverified candidate must not be served. `MEDIA_RECOVERY_ENABLED` defaults to off. Disabling it stops new enrollment and processing; it does not disable an already verified artifact. To quarantine delivery, leave `MEDIA_RECOVERY_ENFORCE_RESTRICTIONS=true` set, remove `MEDIA_RECOVERY_DIRECTORY` from the API environment, and restart it. After quarantine the original is still available as an attachment, not via legacy inline playback of a restricted source.
+
+## Native runtime requirements
+
+- Use a dedicated unprivileged trusted worker: `bun src/scripts/media-recovery-worker.ts` from the backend release. Keep one worker process per artifact filesystem. Do not use this local renderer with `WORKER_MODE=external-only`. The external-worker protocol does not currently advertise recovery.
+- Provide the normal backend configuration and an absolute `MEDIA_RECOVERY_DIRECTORY` shared with the API. The worker owns a directory with mode `0700`; the root must not be publicly served or under the release directory. Keep it on dedicated, monitored storage separate from disposable rendition cache. Treat it as private user media in backups and disk disposal.
+- The trusted Debian worker requires `/usr/bin/bwrap`, `/usr/bin/prlimit`, and the native FFmpeg and ffprobe binaries. Bubblewrap requires functional user, PID, filesystem, and network namespaces. Both binaries must pass the startup pipe-only sandbox self-test; never fall back to in-process decoding. Configure service-level CPU, process, and memory ceilings in addition to decoder restrictions.
+- Provision scratch for three times the largest admitted source plus 1 GiB, in addition to retained artifacts and filesystem headroom; a 10 GiB job conservatively requires 31 GiB free. Use a dedicated filesystem budget. Capacity deferral neither modifies the original nor consumes a media attempt. Maintenance detaches superseded publications in bounded pages; the orphan grace period still applies before deleting their artifact bytes.
+- The worker renders only the comma-separated profiles explicitly allowed by `MEDIA_RECOVERY_PROFILES`: `gif`, `jpeg`, `png`, `webp`, `bmff`. No profile is enabled by default. Do not publish verified GIF prefixes until `MEDIA_RECOVERY_PARTIAL_GIF=true`; absent trailer alone never proves animation completeness.
+- The artifact endpoint revalidates owner session, file generation, account and publication for each request. It verifies the first read of an immutable inode and caches only bounded short-lived inode proofs. Missing or altered artifacts fail closed. Recovery is not available through public shares.
+
+## Release checks
+
+Do not enable recovery until the exact build passes the relevant focused tests and an owner-only integration run with a disposable database and fixture storage. Confirm that the host supports the sandbox, its worker mode permits trusted rendering, the API and worker see the same private directory, and the reference fixture survives original-download and permission checks. Validate upload ingress independently: the application limit is 10,737,418,240 bytes inclusive and reverse proxy ceilings need framing headroom. Upload acceptance does not imply successful rendering of every file at that limit.
+
+Do not advertise formats, associated audio, or partial outcomes without independent coverage verification. A structural repair plan alone does not justify publication. A failing or ambiguous candidate leaves the original intact. Do not change normal compression validation for recovery.
+
+## Compression coexistence
+
+On API and compression-maintenance processes, enabling enrollment, serving artifacts, or retaining restrictions during quarantine pauses automatic replacement and retirement of original provider objects. It does not change saved compression policy or disable independent review/discard. Set the flags consistently on all processes that publish or reconcile compression, and stop old instances before enabling; do not mix versions during activation. Keep the restriction flag set after quarantine. Restarting with both flags off is not an approved rollback once recovery has published restricted results. Retained objects require quota monitoring.
