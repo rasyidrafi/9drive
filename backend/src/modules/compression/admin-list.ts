@@ -7,7 +7,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { compressionTasks } from './policy.js'
 import { activeStage } from './stage-progress.js'
 import { currentProgress } from '../workers/progress.js'
-import { builtinRoutingId, parseRouting, permitsWorker, resolveRouting } from './routing.js'
+import { parseRouting, externalMayClaim, resolveRouting } from './routing.js'
 
 const PAGE_SIZE = 50
 const NO_SAVINGS_BYTES = 0n
@@ -24,6 +24,7 @@ const jobSelect = {
   outputMime: true,
   originalBytes: true,
   outputBytes: true,
+  partialFrames: true,
   expiresAt: true,
   errorCode: true,
   createdAt: true,
@@ -90,6 +91,8 @@ function publicJob(job: JobRow, available: Set<string>) {
     task: job.task,
     // WHY: Waiting is projected from worker availability, not persisted as a job transition.
     status: publicStatus(job, available),
+    partialFrames: job.partialFrames,
+    retainedCopy: job.status === 'completed' && job.mode === 'derivative',
     mimeType: job.mimeType,
     outputMime: job.outputMime ?? null,
     originalBytes: String(job.originalBytes),
@@ -160,7 +163,7 @@ function statusFilter(
 }
 
 function readList({ userId, where }: { userId: string; where: Prisma.CompressionJobWhereInput }) {
-  const completed = { userId, status: 'completed', outputBytes: { not: null }, file: { userId } }
+  const completed = { userId, status: 'completed', mode: { not: 'derivative' }, outputBytes: { not: null }, file: { userId } }
   return Promise.all([
     prisma.compressionJob.findMany({
       where,
@@ -197,7 +200,7 @@ export async function listCompression({
   const routing = resolveRouting(parseRouting(policyRow?.routing))
   const available = new Set<string>(Object.entries(routing).filter(([task, rule]) => workers.some(worker =>
     worker.online && !worker.paused && worker.tasks.includes(task) &&
-    permitsWorker(rule, { id: worker.id, builtin: worker.id === builtinRoutingId }),
+    externalMayClaim(rule, worker.id),
   )).map(([task]) => task))
   const [rows, savings, reviewCount] = await readList({
     userId,

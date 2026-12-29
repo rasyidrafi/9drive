@@ -86,19 +86,19 @@ const baseRegistry = () => ({
     },
   },
   workers: baseWorkers(),
-  readiness: { mode: 'hybrid', tasks: [
+  readiness: { mode: 'external-only', tasks: [
     { task: 'people.grouping', ready: false, reason: 'Missing eligible worker' },
     { task: 'image.classification', ready: true, reason: null },
   ] },
 })
 
 const baseRouting = () => ({
-  'image.rendition': { mode: 'builtin-only' },
-  'video.rendition': { mode: 'automatic' },
-  'video.frame': { mode: 'builtin-only' },
-  'ai.preview': { mode: 'builtin-only' },
-  'people.thumbnail': { mode: 'builtin-only' },
-  'people.grouping': { mode: 'builtin-only' },
+  'image.rendition': { mode: 'external-only' },
+  'video.rendition': { mode: 'external-only' },
+  'video.frame': { mode: 'external-only' },
+  'ai.preview': { mode: 'external-only' },
+  'people.thumbnail': { mode: 'external-only' },
+  'people.grouping': { mode: 'external-only' },
 })
 
 const baseOverview = () => ({
@@ -215,10 +215,10 @@ async function setInputValue(input, value) {
   })
 }
 
-async function render({ rejectPatch = false, failState = { fail: false }, readiness = baseRegistry().readiness } = {}) {
+async function render({ rejectPatch = false, failState = { fail: false }, readiness = baseRegistry().readiness, initialOverview = baseOverview() } = {}) {
   calls = []
   let registry = { ...baseRegistry(), readiness }
-  let overview = baseOverview()
+  let overview = initialOverview
   globalThis.fetch = async (input, request = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
     const path = url.pathname.replace(/^\/api\//, '/') + url.search
@@ -294,12 +294,12 @@ test('processing dashboard renders resources, performance, running progress and 
   assert.equal(overviewCall.cache, 'no-store')
   assert.match(container.textContent, /Image box/)
   assert.match(container.textContent, /Video box/)
-  assert.match(container.textContent, /Built-in worker/)
+  assert.doesNotMatch(container.textContent, /Built-in worker/)
   assert.match(container.textContent, /Thumbnail box · Thumbnails/)
-  assert.match(container.textContent, /Current executor mode: Hybrid/)
+  assert.match(container.textContent, /external worker/ )
   assert.match(container.textContent, /People merge proposals: Not ready — Missing eligible worker/)
   assert.match(container.textContent, /image.classification: Ready/)
-  assert.match(container.textContent, /Managed Cloud is scheduled cloud classification/)
+  assert.doesNotMatch(container.textContent, /Managed Cloud/)
   assert.ok(!container.querySelector('button[aria-label="Revoke Thumbnail box"]'))
   assert.match(container.textContent, /16 GiB/)
   assert.match(container.textContent, /cuda/)
@@ -313,9 +313,19 @@ test('processing dashboard renders resources, performance, running progress and 
   const progress = container.querySelector('[role="progressbar"]')
   assert.ok(progress)
   assert.equal(progress.getAttribute('aria-valuenow'), '42')
-  assert.equal(container.querySelector('#processing-image-rendition-routing').value, 'builtin-only')
-  assert.equal(container.querySelector('#processing-video-rendition-routing').value, 'automatic')
+  assert.equal(container.querySelector('#processing-image-rendition-routing').value, 'external-only')
+  assert.equal(container.querySelector('#processing-video-rendition-routing').value, 'external-only')
   assert.equal(container.querySelectorAll('.settings-processing-routing select').length, 6)
+})
+
+test('exhausted recovery appears as a failure in worker activity', async () => {
+  const overview = baseOverview()
+  overview.jobs[1] = { ...overview.jobs[1], task: 'video.compress', status: 'skipped', errorCode: 'RECOVERY_EXHAUSTED' }
+  await render({ initialOverview: overview })
+  const badge = [...container.querySelectorAll('.settings-processing-badge')].find(node => node.textContent.trim() === 'Recovery failed')
+  assert.ok(badge)
+  assert.equal(badge.getAttribute('data-status'), 'failed')
+  assert.match(container.textContent, /RECOVERY_EXHAUSTED/)
 })
 
 test('dashboard does not claim readiness when diagnostics are unavailable', async () => {

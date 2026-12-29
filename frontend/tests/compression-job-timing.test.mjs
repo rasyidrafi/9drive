@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
 let vite
-let CompressionJobDetails
+let CompressionJobDetails, CompressionJobRow
 let model
 
 beforeAll(async () => {
@@ -18,7 +18,7 @@ beforeAll(async () => {
     optimizeDeps: { noDiscovery: true },
   })
   model = await vite.ssrLoadModule('/src/modules/settings/compression-job-model.ts')
-  ;({ CompressionJobDetails } = await vite.ssrLoadModule('/src/modules/settings/compression-job-presentation.tsx'))
+  ;({ CompressionJobDetails, CompressionJobRow } = await vite.ssrLoadModule('/src/modules/settings/compression-job-presentation.tsx'))
 })
 
 afterAll(() => vite?.close())
@@ -55,6 +55,20 @@ test('skipped jobs explain stable normalization details and preserve legacy fall
   ]) {
     assert.ok(renderJob({ status: 'skipped', errorCode: code }).includes(text), code)
   }
+})
+
+test('exhausted recovery is presented as failed for terminal jobs without mislabeling active retries', () => {
+  for (const status of ['skipped', 'failed']) {
+    const html = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status, errorCode: 'RECOVERY_EXHAUSTED' } }))
+    assert.match(html, /Recovery failed/)
+    assert.match(html, /Automatic recovery could not verify a usable image or video/)
+    assert.match(html, /The original is unchanged/)
+    assert.doesNotMatch(html, />Skipped</)
+  }
+  const active = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status: 'leased', errorCode: 'RECOVERY_EXHAUSTED' } }))
+  assert.doesNotMatch(active, /Recovery failed/)
+  const skipped = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status: 'skipped', errorCode: 'INPUT_SIZE' } }))
+  assert.match(skipped, />Skipped</)
 })
 
 test('job details show API timestamps and compute elapsed processing only from processing timestamps', () => {

@@ -7,7 +7,11 @@ Object.assign(process.env, {
 })
 
 const { prisma } = require('../src/config/prisma.js')
-const { recordCaptureDate, extractCaptureDate } = require('../src/modules/files/capture-date.js')
+const { recordCaptureMetadata } = require('../src/modules/files/capture-date.js')
+const { extractCaptureDate } = require('../src/modules/media-frames/capture-date.js')
+async function recordCaptureDate(file: unknown, bytes: Buffer) {
+  await recordCaptureMetadata(file, { capturedAt: await extractCaptureDate(bytes) })
+}
 const sharp = require('sharp')
 
 // No listener, database, or secrets: `file.updateMany` is replaced with an

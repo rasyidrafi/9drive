@@ -1,24 +1,6 @@
 /* DESIGN: Read worker settings lazily so an unused renderer never needs
  * the API's database or authentication secrets. */
 export const mediaConfig = {
-  get driveConditionalWrites() {
-    return process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES === 'true'
-  },
-  get processingToken() {
-    return process.env.PROCESSING_WORKER_TOKEN
-  },
-  get compressionToken() {
-    return process.env.COMPRESSION_WORKER_TOKEN
-  },
-  get workerToken() {
-    return process.env.MEDIA_WORKER_TOKEN
-  },
-  get outputDirectory() {
-    return process.env.MEDIA_OUTPUT_DIR?.trim()
-  },
-  get thumbnailRevalidation() {
-    return process.env.THUMBNAIL_REVALIDATION !== 'false'
-  },
   get renditionRoot() {
     return process.env.RENDITION_ROOT?.trim()
   },
@@ -45,10 +27,6 @@ export const mediaConfig = {
   },
   get nvenc() {
     return process.env.RENDITION_GPU?.toLowerCase() === 'nvenc'
-  },
-  get directPlayback() {
-    const value = process.env.S3_DIRECT_PLAYBACK_ENABLED?.trim().toLowerCase()
-    return value === undefined || value === '' || value === 'true'
   },
   get playbackEndpoints() {
     return process.env.S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import { faceGrant, faceResult } from './face-fixture.mjs'
 import { aiRegistration, claimFrom, completion, readCatalog } from './ai-fixture.mjs'
+import { downloadDirect, readPreviewTickets, uploadDirect } from './direct-storage.mjs'
 
 const origin = 'http://frontend/api'
 // Run only on the disposable internal Compose network, through nginx like a
@@ -21,38 +21,16 @@ async function call(path, token, data, expected = 200, lease, method) {
   assert.ok([expected].flat().includes(response.status), `${path.split('/').at(-1)}: unexpected HTTP ${response.status}`)
   if (path.startsWith('/worker') || path.startsWith('/system/ai')) assert.match(response.headers.get('cache-control') || '', /no-store/)
   if (response.status >= 400 || response.status === 204) return
-  if (path.endsWith('/input')) {
-    if (response.headers.get('content-type')?.split(';')[0] === 'application/json') {
-      const raw = Buffer.from(await response.arrayBuffer())
-      assert.ok(raw.length <= 12 * 1024 * 1024)
-      const payload = JSON.parse(raw.toString())
-      assert.deepEqual(Object.keys(payload), ['frames'])
-      assert.ok(Array.isArray(payload.frames) && payload.frames.length >= 2 && payload.frames.length <= 12)
-      return payload.frames.map(encoded => {
-        const frame = Buffer.from(encoded, 'base64')
-        assert.equal(frame.toString('base64'), encoded)
-        assert.ok(frame.length <= 2 * 1024 * 1024)
-        assert.equal(frame.toString('ascii', 0, 4), 'RIFF')
-        assert.equal(frame.toString('ascii', 8, 12), 'WEBP')
-        return frame
-      })
-    }
-    assert.equal(response.headers.get('content-type'), 'image/webp')
-    const body = Buffer.from(await response.arrayBuffer())
-    assert.ok(body.length <= 2 * 1024 * 1024)
-    assert.equal(body.toString('ascii', 8, 12), 'WEBP')
-    assert.ok(!body.includes('EXIF') && !body.includes('XMP '))
-    return body
-  }
+  if (path.endsWith('/input')) return readPreviewTickets(response)
   return response.json()
 }
 const stage = process.argv[2]
 if (stage === 'visual') {
   const { accessToken } = await call('/auth/register', null, { email: 'owner@example.invalid', name: 'Test', password: process.env.FIXTURE_PASSWORD }, 201)
   const bucket = `visual-${crypto.randomUUID()}`
-  assert.ok((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok)
+  assert.ok((await fetch(`https://s3:5000/${bucket}`, { method: 'PUT' })).ok)
   await call('/connected-accounts/s3', accessToken, {
-    name: 'Visual fixtures', endpoint: 'http://s3:5000', bucket, region: 'us-east-1', forcePathStyle: true,
+    name: 'Visual fixtures', endpoint: 'https://s3:5000', bucket, region: 'us-east-1', forcePathStyle: true,
     accessKeyId: 'test', secretAccessKey: 'test',
   }, 201)
 }
@@ -158,22 +136,13 @@ function webpDimensions(bytes) {
 }
 
 async function uploadFixture(fileName, bytes, mimeType = 'image/png') {
-  const { sessionId } = await call('/uploads/resumable/init', admin, { fileName, mimeType, sizeBytes: String(bytes.length), sha256: createHash('sha256').update(bytes).digest('hex'), allowDuplicate: true }, 201)
-  const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
-    method: 'PUT', headers: {
-      Authorization: `Bearer ${admin}`, 'Content-Type': 'application/octet-stream',
-      'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
-    }, body: bytes,
-  })
-  assert.equal(response.status, 201, 'fixture upload failed')
-  const { status, file } = await response.json()
-  assert.equal(status, 'completed')
-  await checkOriginal(file.id, bytes)
-  return file.id
+  const id = await uploadDirect({ call, token: admin, fileName, mimeType, bytes })
+  await checkOriginal(id, bytes)
+  return id
 }
 
 async function checkOriginal(fileId, bytes) {
-  const download = await fetch(`${origin}/files/${fileId}/download`, { headers: { Authorization: `Bearer ${admin}` } })
+  const download = await downloadDirect(`${origin}/files/${fileId}/download`, admin)
   assert.equal(download.status, 200)
   assert.ok(bytes.equals(Buffer.from(await download.arrayBuffer())), 'original bytes changed')
 }

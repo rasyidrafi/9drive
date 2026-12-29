@@ -3,7 +3,7 @@ import { prisma } from '../../config/prisma.js'
 import { externalMayClaim, parseRouting, resolveRouting } from '../compression/routing.js'
 import { taskFor } from '../media/queue.js'
 import { routingModes as mediaRoutingModes } from '../media/types.js'
-import { workerMode } from './executor-mode.js'
+import { workerMode } from '../../config/worker-execution.js'
 import { parseProcessingRoutingRecord, parseStoredRoutingRecord, resolveProcessingRouting } from './processing-admin-routing.js'
 import { availableProcessingTasks } from './processing-store.js'
 import type { RegistryAiGrant, RegistryWorker } from './registry.js'
@@ -26,7 +26,7 @@ type Inputs = {
 }
 
 function routeAllows(rule: Rule | undefined, id: string): boolean {
-  return rule !== undefined && rule.mode !== 'builtin-only' && (rule.mode !== 'specific' || rule.workerId === id)
+  return rule !== undefined && (rule.mode === 'external-only' || (rule.mode === 'specific' && rule.workerId === id))
 }
 
 function taskRoute(input: Inputs, task: string): Rule | undefined {
@@ -43,7 +43,7 @@ function mediaSupports({ worker, task, input }: WorkerTask): boolean {
   const media = worker.media
   const route = task === 'image.thumbnail' ? input.media.imageRouting : input.media.videoRouting
   const routed = route.startsWith('worker:') ? route === `worker:${worker.id}` :
-    mediaRoutingModes.some(mode => mode === route) && route !== 'built-in-only'
+    mediaRoutingModes.some(mode => mode === route)
   return media?.online === true && media.concurrency > 0 && !cooling(media.cooldownUntil, input.now) &&
     media.grants.some(grant => grant === task) && media.formats.some(format => taskFor(format) === task) && routed
 }
@@ -166,7 +166,7 @@ export async function ownerReadiness({ userId, workers }: { userId: string; work
       workers: validatedWorkers, processingTasks, aiTasks: Object.keys(aiRouting), now,
       isGroupingProfile: grant => profiles?.findProfile(grant)?.peoplePolicy != null,
       routing: { ...resolveRouting(parseRouting(compression?.routing)), ...processing, ...aiRouting },
-      media: media ?? { imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external', videoRouting: 'prefer-external' },
+      media: media ?? { imageEnabled: true, videoEnabled: true, imageRouting: 'external-only', videoRouting: 'external-only' },
     }),
   }
 }

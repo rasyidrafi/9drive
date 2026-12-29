@@ -7,5 +7,5 @@ export function attemptTiming(requeue: boolean) {
 }
 export const resetAttempt = { objectId: null, outputEtag: null, sourceEtag: null, outputBytes: null, outputMime: null,
   progressPercent: null, etaAt: null,
-  normalized: false, validationLeaseHash: null, validationLeaseExpiresAt: null, validationAttempts: 0,
+  partialFrames: null, workerProof: null, normalized: false, validationLeaseHash: null, validationLeaseExpiresAt: null, validationAttempts: 0,
   sha256: null, expiresAt: null, previewHash: null, previewSession: null, previewUntil: null, workerId: null, ...release }

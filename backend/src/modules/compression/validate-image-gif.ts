@@ -1,3 +1,4 @@
+import { maxAnimationFrames } from './raster-budget.js'
 import { unsafe } from './validate-io.js'
 
 const GIF_SIGNATURE_BYTES = 6
@@ -43,7 +44,6 @@ const GIF_APP_SUBBLOCK_SIZE = 3
 const GIF_APP_SUBBLOCK_ID = 1
 const GIF_APP_SIGNATURES = new Set(['NETSCAPE2.0', 'ANIMEXTS1.0'])
 const GIF_SIGNATURES = new Set(['GIF87a', 'GIF89a'])
-const MAX_GIF_FRAMES = 120
 
 type GifState = {
   bytes: Buffer
@@ -54,6 +54,7 @@ type GifState = {
   frames: number
   pending: boolean
   loop: boolean
+  inImage: boolean
 }
 
 type GifImageDescriptor = {
@@ -70,21 +71,6 @@ function colorTableBytes(packed: number): number {
 
 function skipGifColorTable(state: GifState, packed: number): void {
   if ((packed & GIF_COLOR_TABLE_FLAG) !== 0) state.position += colorTableBytes(packed)
-}
-
-function skipGifSubBlocks(state: GifState): void {
-  const { bytes } = state
-  let complete = false
-  while (!complete) {
-    if (state.position >= bytes.length) unsafe()
-    const length = bytes.readUInt8(state.position++)
-    if (length === 0) {
-      complete = true
-      continue
-    }
-    state.position += length
-    if (state.position > bytes.length) unsafe()
-  }
 }
 
 function finishGif(state: GifState): number {
@@ -138,7 +124,7 @@ function parseGifImage(state: GifState): void {
   validateGifImageDescriptor(state, descriptor)
   skipGifColorTable(state, descriptor.packed)
   validateGifLzwStart(state)
-  skipGifSubBlocks(state)
+  state.inImage = true
   state.frames++
   state.pending = false
 }
@@ -208,18 +194,7 @@ function applyGifBlock(state: GifState, kind: number): void {
   unsafe()
 }
 
-function parseGifBlocks(state: GifState): number {
-  const { bytes } = state
-  while (state.position < bytes.length) {
-    const kind = bytes.readUInt8(state.position++)
-    if (kind === GIF_TRAILER) return finishGif(state)
-    applyGifBlock(state, kind)
-    if (state.frames > MAX_GIF_FRAMES) unsafe()
-  }
-  unsafe()
-}
-
-export function parseGif(bytes: Buffer): number {
+function startGif(bytes: Buffer): GifState {
   if (
     bytes.length < GIF_MIN_BYTES ||
     !GIF_SIGNATURES.has(bytes.toString('ascii', GIF_SIGNATURE_OFFSET, GIF_SIGNATURE_BYTES))
@@ -238,7 +213,55 @@ export function parseGif(bytes: Buffer): number {
     frames: 0,
     pending: false,
     loop: false,
+    inImage: false,
   }
   skipGifColorTable(state, packed)
-  return parseGifBlocks(state)
+  return state
+}
+
+// WHY: A descriptor and its largest color table fit in one lookahead. Image sub-blocks
+// WHY: fit too, so a partial block can be carried across arbitrary stream boundaries.
+const lookahead = 1024
+
+function skipImageData(state: GifState, length: number) {
+  if (length === 0) state.inImage = false
+  else state.position += length
+}
+
+function parseGifBlocks(state: GifState, final: boolean) {
+  const { bytes } = state
+  while (state.position < bytes.length) {
+    if (!final && bytes.length - state.position < lookahead) return
+    const kind = bytes.readUInt8(state.position++)
+    if (state.inImage) {
+      skipImageData(state, kind)
+      continue
+    }
+    if (kind === GIF_TRAILER) {
+      return final ? finishGif(state) : unsafe()
+    }
+    applyGifBlock(state, kind)
+    if (state.frames > maxAnimationFrames) unsafe()
+  }
+  if (final) unsafe()
+}
+
+export function parseGif(bytes: Buffer): number {
+  return parseGifBlocks(startGif(bytes), true) ?? unsafe()
+}
+
+export async function parseGifStream(input: AsyncIterable<Buffer>): Promise<number> {
+  let state: GifState | undefined
+  let tail = Buffer.alloc(0)
+  for await (const chunk of input) {
+    const bytes = tail.length === 0 ? chunk : Buffer.concat([tail, chunk])
+    if (!state && bytes.length < lookahead) {
+      tail = Buffer.from(bytes)
+      continue
+    }
+    state = state ? { ...state, bytes, position: 0 } : startGif(bytes)
+    parseGifBlocks(state, false)
+    tail = Buffer.from(bytes.subarray(state.position))
+  }
+  return state ? parseGifBlocks({ ...state, bytes: tail, position: 0 }, true) ?? unsafe() : parseGif(tail)
 }

@@ -106,7 +106,7 @@ test('processing tasks expose labels, access explanations and safe formatters', 
   assert.equal(BUILTIN_PROCESSING_WORKER_ID, 'builtin')
 })
 
-test('registry parser normalizes built-in and external processing workers without leaking unknown tasks', () => {
+test('registry parser normalizes external processing workers without leaking unknown tasks', () => {
   const registry = parseProcessingRegistryResponse({
     builtin: {
       media: { online: true },
@@ -148,10 +148,6 @@ test('registry parser normalizes built-in and external processing workers withou
     ],
   })
   assert.ok(registry)
-  assert.equal(registry.builtin.processing.online, true)
-  assert.equal(registry.builtin.processing.concurrency, 2)
-  assert.deepEqual(registry.builtin.processing.grants, ['image.rendition'])
-  assert.deepEqual(registry.builtin.processing.advertisedTasks, ['image.rendition'])
   assert.equal(registry.workers.length, 2)
   const worker = registry.workers[0]
   assert.deepEqual(worker.processing.grants, ['video.rendition', 'people.grouping'])
@@ -169,7 +165,6 @@ test('registry parser normalizes built-in and external processing workers withou
     false,
   )
   const display = processingDashboardWorkers(registry)
-  assert.equal(display.builtin.online, true)
   assert.deepEqual(
     display.external.map((item) => item.id),
     ['worker-1'],
@@ -179,7 +174,7 @@ test('registry parser normalizes built-in and external processing workers withou
 })
 
 test('registry readiness preserves task diagnostics and rejects malformed data', () => {
-  const readiness = { mode: 'hybrid', tasks: [
+  const readiness = { mode: 'external-only', tasks: [
     { task: 'ai.preview', ready: false, reason: 'Missing external grant' },
     { task: 'image.classification', ready: true, reason: null },
   ] }
@@ -189,11 +184,11 @@ test('registry readiness preserves task diagnostics and rejects malformed data',
   assert.equal(parseProcessingRegistryResponse({ workers: [], readiness: { ...readiness, tasks: [{ task: 'ai.preview', ready: 'yes', reason: null }] } }).readiness, null)
 })
 
-test('overview parser applies built-in-only defaults and keeps valid jobs and stats', () => {
+test('overview parser applies external-only defaults and keeps valid jobs and stats', () => {
   const overview = parseProcessingOverviewResponse({
     tasks: ['image.rendition', 'video.frame', 'image.rendition'],
     routing: {
-      'image.rendition': { mode: 'automatic' },
+      'image.rendition': { mode: 'external-only' },
       'people.grouping': { mode: 'specific', workerId: 'worker-1' },
     },
     jobs: [
@@ -230,8 +225,8 @@ test('overview parser applies built-in-only defaults and keeps valid jobs and st
   })
   assert.ok(overview)
   assert.deepEqual(overview.tasks, ['image.rendition', 'video.frame'])
-  assert.equal(overview.routing['image.rendition'].mode, 'automatic')
-  assert.equal(overview.routing['video.rendition'].mode, 'builtin-only')
+  assert.equal(overview.routing['image.rendition'].mode, 'external-only')
+  assert.equal(overview.routing['video.rendition'].mode, 'external-only')
   assert.equal(overview.routing['people.grouping'].mode, 'specific')
   assert.equal(overview.routing['people.grouping'].workerId, 'worker-1')
   assert.equal(overview.jobs.length, 2)
@@ -257,23 +252,16 @@ test('overview parser applies built-in-only defaults and keeps valid jobs and st
   )
 })
 
-test('routing defaults to built-in only and specific rules only accept external workers', () => {
-  assert.deepEqual([...processingRoutingModes], [
-    'automatic',
-    'prefer-builtin',
-    'prefer-external',
-    'builtin-only',
-    'external-only',
-    'specific',
-  ])
-  assert.equal(processingRoutingChoices.length, 6)
+test('routing defaults to external only and specific rules only accept external workers', () => {
+  assert.deepEqual([...processingRoutingModes], ['external-only', 'specific'])
+  assert.equal(processingRoutingChoices.length, 2)
   const defaults = createDefaultProcessingRouting()
-  for (const task of processingTasks) assert.equal(defaults[task].mode, 'builtin-only')
+  for (const task of processingTasks) assert.equal(defaults[task].mode, 'external-only')
   assert.deepEqual(
     parseProcessingRoutingResponse({
-      routing: { 'image.rendition': { mode: 'automatic', workerId: 'ignored' } },
+      routing: { 'image.rendition': { mode: 'external-only', workerId: 'ignored' } },
     })['image.rendition'],
-    { mode: 'automatic' },
+    { mode: 'external-only' },
   )
   assert.equal(
     parseProcessingRoutingResponse({
@@ -387,15 +375,15 @@ test('routing defaults to built-in only and specific rules only accept external 
     mode: 'specific',
     workerId: 'image-box',
   })
-  assert.equal(saved['video.rendition'].mode, 'builtin-only')
+  assert.equal(saved['video.rendition'].mode, 'external-only')
   assert.equal(isProcessingRoutingDirty(saved, createDefaultProcessingRouting()), true)
   assert.equal(isProcessingRoutingDirty(saved, saved), false)
   assert.deepEqual(
     buildProcessingRoutingPayload({
       ...saved,
-      'video.rendition': { mode: 'automatic', workerId: 'stale' },
+      'video.rendition': { mode: 'external-only', workerId: 'stale' },
     })['video.rendition'],
-    { mode: 'automatic' },
+    { mode: 'external-only' },
   )
 })
 
@@ -523,6 +511,10 @@ test('activity helpers summarize performance and track active and failed jobs', 
   assert.deepEqual(processingActiveJobs(jobs).map((job) => job.id), ['running'])
   assert.deepEqual(processingFailedJobs(jobs).map((job) => job.id), ['failed'])
   assert.equal(processingJobStatusLabel('running'), 'Running')
+  assert.equal(processingJobStatusLabel('skipped', 'RECOVERY_EXHAUSTED'), 'Recovery failed')
+  assert.equal(processingJobStatusLabel('failed', 'RECOVERY_EXHAUSTED'), 'Recovery failed')
+  assert.equal(processingJobStatusLabel('running', 'RECOVERY_EXHAUSTED'), 'Running')
+  assert.equal(processingJobStatusLabel('skipped', 'INPUT_SIZE'), 'Skipped')
   assert.equal(processingJobStatusLabel('custom'), 'custom')
   assert.equal(processingJobProgressPercent({ progressPercent: 42 }), 42)
   assert.equal(processingJobProgressPercent({ progressPercent: 101 }), null)

@@ -1,4 +1,6 @@
 services:
+  s3:
+    networks: [default, storage-edge]
   ai-redis:
     image: redis:7.4-alpine
     command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 64mb, --maxmemory-policy, noeviction]
@@ -29,33 +31,41 @@ services:
           {"task":"face.analysis","modelId":"fixture/face-x","modelRevision":"v1","label":"Synthetic Face X","contract":"face-tracks-v1","rendition":"preview-1536","sampling":"single-v1","maxFrames":1,"maxFaces":16,"dimension":256,"norm":"l2","metric":"cosine","adapter":"external","photo":true,"video":false,"peoplePolicy":null,"artifacts":[{"key":"synthetic","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}],"releaseLock":null}
         ]
   processing-worker:
-    environment:
+    environment: &processing-env
       AI_ENABLED: 'true'
       AI_PROFILES: *fixture-profiles
+      WORKER_TASKS: image.rendition,video.rendition,video.frame,ai.preview,people.thumbnail,people.grouping
+  second-processing:
+    extends: { file: compose.yaml, service: processing-worker }
+    volumes: ['second_processing:/token:ro']
+    environment: *processing-env
   frontend:
     networks: [default, worker-edge]
-    volumes: [test-trust:/test-trust]
+    volumes: [test-trust:/test-trust, 's3_trust:/s3-trust:ro']
     build:
       args: { AI_ENABLED: 'true' }
   browser:
     environment:
       AI_ENABLED: 'true'
   classifier:
-    networks: [worker-edge]
+    networks: [worker-edge, storage-edge]
     build: {context: .., dockerfile: worker/Dockerfile, target: palette}
     environment:
       AI_PROFILES: *fixture-profiles
       NINE_DRIVE_WORKER_URL: https://frontend/api/worker/v2/ai
-      SSL_CERT_FILE: /test-trust/frontend.crt
+      SSL_CERT_FILE: /test-trust/fixture-ca-bundle.crt
       NINE_DRIVE_GRANTS: '[{"task":"image.classification","modelId":"example/palette","modelRevision":"v1"}]'
     volumes: [test-trust:/test-trust:ro]
     read_only: true
     tmpfs: ['/home/worker/.config/9drive-worker:uid=10001,gid=10001,mode=0700']
 
 networks:
+  storage-edge:
+    internal: true
   worker-edge:
     internal: true
   ai-internal:
     internal: true
 volumes:
   test-trust:
+  second_processing:

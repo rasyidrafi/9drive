@@ -4,14 +4,14 @@ import { videoFaceEnabled } from './media-task-policy.js'
 import { resultSourceVersionSql } from './result-source-sql.js'
 
 // DESIGN: Queue SQL uses ai_jobs j and files f. Recheck the locked file before claiming.
-export function videoGrantSql(cloud = false) {
-  return !cloud && videoFaceEnabled()
+export function videoGrantSql() {
+  return videoFaceEnabled()
     ? Prisma.sql`(j.task = 'face.analysis' AND j.video_face_consent = TRUE AND j.automatic_revoked = FALSE)`
     : Prisma.sql`FALSE`
 }
 
-export function eligibleMediaSql(cloud = false) {
-  return Prisma.sql`(f.mime_type LIKE 'image/%' OR (f.mime_type IN (${Prisma.join([...videoFormats])}) AND ${videoGrantSql(cloud)}))`
+export function eligibleMediaSql() {
+  return Prisma.sql`(f.mime_type LIKE 'image/%' OR (f.mime_type IN (${Prisma.join([...videoFormats])}) AND ${videoGrantSql()}))`
 }
 
 // DESIGN: Readers join ai_results r and files f. Queue status is not an eligibility condition.

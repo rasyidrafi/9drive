@@ -8,6 +8,8 @@ import { RESTRICTED_MOV_INPUT_ARGS, webmInput, runProcess, type ProcessResult } 
 import { unsafe } from './validate-io.js'
 import type { Asset } from './validate.js'
 
+export class VideoQualityError extends Error {}
+
 const MAX_SSIM_OUTPUT_BYTES = 67_108_864
 const MIN_SSIM_FRAME_SCORE = 0.90
 const MAX_SSIM_FRAME_SCORE = 1.000001
@@ -16,10 +18,9 @@ const SSIM_REPORT_PATTERN = /^n:(\d+) .*\bAll:([0-9.]+)(?:\s|$)/
 const SSIM_FILTER = 'setpts=PTS-STARTPTS[v0];[1:v:0]setpts=PTS-STARTPTS[v1];[v0][v1]ssim=stats_file=-:shortest=1:repeatlast=0[v]'
 
 async function runSsim(options: SimilarityOptions): Promise<ProcessResult> {
-  // WHY: WebM rounds timestamps to milliseconds. Compare on that same clock, including the last frame.
-  const comparison = options.output.mimeType === 'video/webm'
-    ? SSIM_FILTER.replaceAll('setpts=PTS-STARTPTS', 'setpts=PTS-STARTPTS,settb=1/1000')
-    : SSIM_FILTER
+  // WHY: Muxers round timestamps to different time bases. Use the same millisecond clock
+  // WHY: on both streams, including repaired MP4s with a high-resolution source clock.
+  const comparison = SSIM_FILTER.replaceAll('setpts=PTS-STARTPTS', 'setpts=PTS-STARTPTS,settb=1/1000')
   return await runProcess({
     program: 'ffmpeg',
     args: [
@@ -27,7 +28,7 @@ async function runSsim(options: SimilarityOptions): Promise<ProcessResult> {
       '-filter_threads', '1', '-filter_complex_threads', '1',
       ...options.sourceArgs,
       ...(options.output.mimeType === 'video/webm' ? webmInput : RESTRICTED_MOV_INPUT_ARGS), '-i', 'pipe:3',
-      '-filter_complex', `${options.filters}${comparison}`, '-map', '[v]', '-f', 'null', '-',
+      '-filter_complex', `${options.filters}${comparison}`, '-map', '[v]', '-threads', '1', '-f', 'null', '-',
     ],
     assets: [options.source, options.output],
     signal: options.signal,
@@ -57,10 +58,11 @@ function validateSsimScores(lines: string[], expectedFrames: number): void {
     const [, frameNumber, scoreText] = match
     if (Number(frameNumber) !== index + 1) unsafe()
     const score = Number(scoreText)
-    if (!Number.isFinite(score) || score < MIN_SSIM_FRAME_SCORE || score > MAX_SSIM_FRAME_SCORE) unsafe()
+    if (!Number.isFinite(score) || score > MAX_SSIM_FRAME_SCORE) unsafe()
+    if (score < MIN_SSIM_FRAME_SCORE) throw new VideoQualityError('Frame similarity below threshold')
     total += score
   }
-  if (total / lines.length < MIN_SSIM_AVERAGE_SCORE) unsafe()
+  if (total / lines.length < MIN_SSIM_AVERAGE_SCORE) throw new VideoQualityError('Average similarity below threshold')
 }
 
 type SimilarityOptions = {

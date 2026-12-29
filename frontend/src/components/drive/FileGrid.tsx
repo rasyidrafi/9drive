@@ -89,7 +89,7 @@ function FileCard({ file, index, count, selected, starred, selecting, style, lis
         <span className="folio-thumb"><FileThumbnail file={file} size={listMeta ? undefined : file.size} starred={starred} suppressThumbnail={file.presentation !== undefined} /></span>
         <span className="folio-details">
           <FileType file={file} />
-          <span className="folio-name"><b>{file.name}</b><small>{listMeta ? listMeta(file) : file.date}</small></span>
+          <span className="folio-name"><b>{file.name}</b><FileSubtitle file={file} listMeta={listMeta} /></span>
           {listMeta && <span className="folio-bytes">{file.size}</span>}
         </span>
       </button>
@@ -98,6 +98,12 @@ function FileCard({ file, index, count, selected, starred, selecting, style, lis
       {onFileContextMenu && <Button variant="ghost" size="icon" className="folio-more" onClick={(event) => onFileContextMenu(event, file)} aria-label={`Open ${file.name} menu`}><Ellipsis /></Button>}
     </article>
   )
+}
+
+function FileSubtitle({ file, listMeta }: { file: FileItem; listMeta?: (file: FileItem) => ReactNode }) {
+  if (file.integrityError !== undefined) return <small className="folio-integrity-error" title="Stored bytes differ from the selected file. Upload it again.">File mismatch. Upload again.</small>
+  if (file.verificationPending === true) return <small>Verifying upload…</small>
+  return <small>{listMeta ? listMeta(file) : file.date}</small>
 }
 
 export function FileGrid({ files, selectedFileIds, starredFileIds, sizeScale = 'md', onFileContextMenu, onToggleFile, onOpen, listMeta, shortcuts }: FileCollectionProps & {

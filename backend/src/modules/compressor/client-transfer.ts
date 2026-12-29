@@ -1,11 +1,12 @@
+import { workerCapacityCode } from '../workers/capacity.js'
 import { open, unlink, type FileHandle } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   CompressionWorkerError,
   declarationFor,
   discard,
   failure,
-  isInsufficientDiskSpace,
   retryableUploadFailure,
   type CompressionJob,
   type CompressionOutputDeclaration,
@@ -31,6 +32,30 @@ function isIdentityLength(response: Response, expected: bigint): boolean {
   if (encoding !== null && encoding.toLowerCase() !== 'identity') return false
   if (declared === null) return true
   return /^[0-9]+$/.test(declared) && BigInt(declared) === expected
+}
+
+export async function verifyOutputBody(response: Response, { expected, digest }: { expected: bigint; digest: string }): Promise<boolean> {
+  if (response.status !== HTTP_OK || !response.body || !isIdentityLength(response, expected)) {
+    await discard(response)
+    return false
+  }
+  const reader = response.body.getReader()
+  const hash = createHash('sha256')
+  let received = ZERO_BYTES
+  try {
+    for (;;) {
+      const item = await reader.read()
+      if (item.done) break
+      const value: unknown = item.value
+      if (!(value instanceof Uint8Array)) return false
+      received += BigInt(value.byteLength)
+      if (received > expected) return false
+      hash.update(value)
+    }
+    return received === expected && hash.digest('hex') === digest
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
 }
 
 type InputWriteState = { handle: FileHandle; expected: bigint; received: bigint; position: number }
@@ -69,7 +94,8 @@ async function streamInputBody(body: ReadableStream<Uint8Array>, { handle, expec
     complete = true
   } catch (error) {
     if (error instanceof CompressionWorkerError) throw error
-    if (isInsufficientDiskSpace(error)) throw new CompressionWorkerError('INSUFFICIENT_DISK_SPACE')
+    const capacity = workerCapacityCode(error)
+    if (capacity) throw new CompressionWorkerError(capacity)
     throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   } finally {
     await reader.cancel().catch(() => undefined)
@@ -97,7 +123,8 @@ export async function receiveInput(response: Response, { expected, destination, 
     handle = await open(destination, 'wx', PRIVATE_FILE_MODE)
   } catch (error) {
     await discard(response)
-    if (isInsufficientDiskSpace(error)) throw new CompressionWorkerError('INSUFFICIENT_DISK_SPACE')
+    const capacity = workerCapacityCode(error)
+    if (capacity) throw new CompressionWorkerError(capacity)
     throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   }
   await streamInputBody(body, { handle, expected, destination, onBytes })
@@ -246,6 +273,7 @@ async function openOutputSource(filePath: string, totalBig: bigint): Promise<Fil
     return handle
   } catch (error) {
     await handle?.close().catch(() => undefined)
+    if (workerCapacityCode(error)) throw error
     if (error instanceof CompressionWorkerError) throw error
     throw new CompressionWorkerError('INVALID_OUTPUT')
   }

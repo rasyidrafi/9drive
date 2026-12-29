@@ -19,8 +19,6 @@ import {
 import type { UploadSessionInput } from './upload-admission.js'
 
 const MiB = 1_048_576n
-const MULTIPART_THRESHOLD_MIB = 16n
-export const S3_MULTIPART_THRESHOLD = MULTIPART_THRESHOLD_MIB * MiB
 const MAX_PARTS = 10_000n
 // WHY: Some S3-compatible providers still enforce the traditional 5 TiB object limit.
 const MAX_SIZE_BYTES = 5_497_558_138_880n
@@ -118,7 +116,7 @@ async function reserveMultipartSession(
         targetConnectedAccountId: accountId,
         status: 's3_busy',
         s3PartSize: partSize,
-        s3Parts: { key, etags: [] },
+        s3Parts: { key, etags: [], checksums: [] },
         s3UpdatedAt: new Date(),
       },
     }),
@@ -142,6 +140,7 @@ async function createProviderUpload(
         Bucket: config.bucket,
         Key: key,
         ContentType: session.mimeType,
+        ChecksumAlgorithm: 'SHA256',
         Metadata: { [S3_UPLOAD_SESSION_METADATA_KEY]: session.id },
       }),
       { abortSignal: AbortSignal.timeout(OPERATION_MS) },

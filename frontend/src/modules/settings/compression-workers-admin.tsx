@@ -1,4 +1,3 @@
-import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
@@ -103,29 +102,12 @@ function CompressionWorkerOverview({
   workers,
   loading,
   lifecycle,
-  readBlocked,
 }: WorkerSectionProps & { loading: boolean }) {
-  const builtin = workers.filter((worker) => worker.id === BUILTIN_COMPRESSION_WORKER_ID)
-  const listProps = {
-    readBlocked,
-    changingWorker: lifecycle.changingWorker,
-    requestWorkerAction: lifecycle.requestWorkerAction,
-  }
   return (
     <div className="storage-stack" aria-busy={loading}>
       <StorageNotice feedback={lifecycle.workerFeedback} />
       {lifecycle.toast}
-      {builtin.length > 0 && (
-        <div className="storage-stack">
-          <SettingsSectionTitle>Built-in worker</SettingsSectionTitle>
-          <CompressionWorkerList
-            list={builtin}
-            label="Built-in compression worker"
-            {...listProps}
-          />
-        </div>
-      )}
-      <CompressionWorkerHealth workers={workers} />
+      <CompressionWorkerHealth workers={workers.filter(worker => worker.id !== BUILTIN_COMPRESSION_WORKER_ID)} />
     </div>
   )
 }
@@ -152,8 +134,7 @@ function CompressionWorkerHealth({ workers }: { workers: CompressionWorker[] }) 
           ))}
         </dl>
         <p className="storage-meta mt-3">
-          When no matching worker is online, jobs wait without consuming an attempt. Built-in video
-          support may be disabled until configured.
+          When no matching worker is online, jobs wait without consuming an attempt.
         </p>
       </details>
     </>

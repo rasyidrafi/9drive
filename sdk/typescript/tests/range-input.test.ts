@@ -11,7 +11,18 @@ const job = { id: 'job', task: 'ai.preview' as const, leaseToken: 'lease', param
 test('claim is opt-in and range responses must match exactly', async () => {
   const calls: RequestInit[] = []
   let response = new Response('{"job":null}')
-  const fetchSpy = spyOnFetch(async (_url, init) => { calls.push(init ?? {}); return response })
+  const fetchSpy = spyOnFetch(async (url, init) => {
+    calls.push(init ?? {})
+    if (String(url).endsWith('/input')) return Response.json({
+      url: 'https://storage.test/key?X-Amz-Signature=test&X-Amz-SignedHeaders=host%3Bif-match%3Brange', etag: '"v1"',
+    }, { headers: { 'X-9Drive-Input': 's3' } })
+    if (String(url).startsWith('https://storage.test/')) {
+      assert.equal(new Headers(init?.headers).has('authorization'), false)
+      assert.equal(new Headers(init?.headers).get('if-match'), '"v1"')
+      response.headers.set('etag', '"v1"')
+    }
+    return response
+  })
   try {
     const client = new ProcessingWorkerClient('https://example.com', 'token')
     await client.claim(signal)
@@ -19,7 +30,7 @@ test('claim is opt-in and range responses must match exactly', async () => {
     response = new Response('{"job":null}')
     await client.claim(signal, '10737418240')
     assert.equal(calls.at(-1)?.body, '{"maxInputBytes":"10737418240"}')
-    response = new Response('abc', { status: 206, headers: { 'Content-Range': 'bytes 1-3/10' } })
+    response = new Response('abc', { status: 200, headers: { 'Content-Range': 'bytes 1-3/10' } })
     assert.equal((await client.readRange(job, { start: 1, end: 3, total: 10, signal })).toString(), 'abc')
     assert.equal(new Headers(calls.at(-1)?.headers).get('range'), 'bytes=1-3')
     response = new Response('abc', { status: 206, headers: { 'Content-Range': 'bytes 0-2/10' } })

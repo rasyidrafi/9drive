@@ -17,11 +17,12 @@ function capabilities(state: Record<string, unknown>) {
   return readUniqueStrings([...tasks, ...readUniqueStrings(state.advertisedTasks), ...readUniqueStrings(state.formats)])
 }
 
-function members(value: unknown, builtin = false): Member[] {
+function members(value: unknown): Member[] {
   const row = readPlainRecord(value)
   if (!row) return []
-  const id = builtin ? 'builtin' : row.id
-  const name = builtin ? 'Built-in' : row.name
+  const id = row.id
+  const name = row.name
+  if (id === 'builtin') return []
   if (typeof name !== 'string' || typeof id !== 'string') return []
   return families.flatMap((family) => {
     const raw: unknown = Object.getOwnPropertyDescriptor(row, family)?.value
@@ -36,7 +37,7 @@ function members(value: unknown, builtin = false): Member[] {
 export function workerFleet(value: unknown): Member[] {
   const source = readPlainRecord(value)
   if (!source || !Array.isArray(source.workers)) return []
-  return [...members(source.builtin, true), ...source.workers.flatMap((row: unknown) => members(row))]
+  return source.workers.flatMap((row: unknown) => members(row))
 }
 
 export function WorkerFleet({ workers }: { workers: Member[] }) {

@@ -1,22 +1,20 @@
-import { apiFetch } from '@/lib/api'
+import { API_URL, apiFetch } from '@/lib/api'
 import { recordCheckpoint, restoreSession } from '@/lib/resumable-upload-checkpoints'
 import type { UploadJob, UploadState } from '@/lib/resumable-upload-state'
 import {
   checkOwner, checkSignal, hasPartSize, HTTP_GONE, isCancelPending, isTransient, MAX_RETRIES,
-  type ResumableSession, retryRequest, sessionLock, sessionPath, uploadIdentityConflict, type UploadReply, waitForRetry, withLock,
+  type ResumableSession, retryRequest, sessionLock, sessionPath, uploadFailureCode, uploadIdentityConflict, type UploadReply, waitForRetry, withLock,
 } from '@/lib/resumable-upload-transport'
-import { BYTES_PER_MIB, isNonEmptyUploadString } from '@/lib/upload-checkpoints'
-
-// WHY: Google Drive requires non-final chunks to be multiples of 256 KiB.
-const GOOGLE_CHUNK_MIB = 5
-const GOOGLE_CHUNK_SIZE = GOOGLE_CHUNK_MIB * BYTES_PER_MIB
+import { isNonEmptyUploadString } from '@/lib/upload-checkpoints'
 
 type InitReply = { sessionId?: unknown; provider?: unknown; partSize?: unknown }
+const EXPIRED_TICKET_STATUS = 403
+
 type TransferInput = {
   job: UploadJob; file: File; mimeType: string; signal: AbortSignal; assertUpload: () => void; retrying: () => void
 }
 type ChunkTransfer = TransferInput & { session: ResumableSession; resumed: boolean }
-type Chunk = { start: number; end: number; multipart: boolean }
+type Chunk = { start: number; end: number }
 type ServerPosition = { completed: true } | { completed: false; offset: number }
 
 function uploadMimeType(file: File) {
@@ -25,12 +23,9 @@ function uploadMimeType(file: File) {
   return imageExtension === undefined ? 'application/octet-stream' : `image/${imageExtension}`
 }
 
-function validSession(session: InitReply | null | undefined, fileSize: number): session is ResumableSession {
+function validSession(session: InitReply | null | undefined): session is ResumableSession {
   if (session == null || !isNonEmptyUploadString(session.sessionId)) return false
-  if (session.provider === 'google_drive') return true
-  if (session.provider !== 's3') return false
-  const { partSize } = session
-  return partSize === undefined || (typeof partSize === 'number' && hasPartSize(partSize) && partSize < fileSize)
+  return session.provider === 's3' && typeof session.partSize === 'number' && hasPartSize(session.partSize)
 }
 
 function optionalId(value: string | null) {
@@ -49,7 +44,12 @@ async function initSession({ job: { item }, file, mimeType, signal, assertUpload
       }),
     })
   }, { signal, retries: MAX_RETRIES, onRetry: retrying })
-  if (!validSession(session, file.size)) throw new Error('Invalid upload session')
+  if (!validSession(session)) {
+    if (session && isNonEmptyUploadString(session.sessionId) && session.provider === 's3') {
+      item.session = { sessionId: session.sessionId, provider: session.provider }
+    }
+    throw Object.assign(new Error('Direct S3 uploads are not supported by this upload session'), { code: 'DIRECT_UPLOAD_UNSUPPORTED' })
+  }
   item.session = session
   assertUpload()
   return session
@@ -83,7 +83,7 @@ async function transferLocked(state: UploadState, input: ChunkTransfer) {
 
 function validateMultipartOffset(reply: UploadReply, { offset, session }: { offset: number; session: ResumableSession }) {
   const { partSize } = session
-  if (session.provider !== 's3' || !hasPartSize(partSize)) return
+  if (!hasPartSize(partSize)) return
   if (offset % partSize !== 0 || (reply.partSize !== undefined && reply.partSize !== partSize)) {
     throw new Error('Invalid S3 multipart status')
   }
@@ -114,67 +114,120 @@ async function queryStatus(state: UploadState, input: ChunkTransfer): Promise<Se
   return { completed: false, offset }
 }
 
-function sendChunk(state: UploadState, { input, chunk }: { input: ChunkTransfer; chunk: Chunk }) {
-  const { job, session, file, signal } = input
-  const { start, end, multipart } = chunk
-  return apiFetch<UploadReply>(sessionPath('chunk', session.sessionId), {
-    method: 'PUT', signal,
-    headers: { 'Content-Range': `bytes ${start}-${end - 1}/${file.size}`, 'Content-Type': 'application/octet-stream' },
-    body: multipart ? file.slice(start, end) : file,
-    onUploadProgress: loaded => {
-      if (!state.isCurrent(job.batch) || signal.aborted || !Number.isFinite(loaded)) return
-      const transferred = Math.max(0, Math.min(end - start, loaded))
-      state.setBytes(job, { value: start + transferred, measureSpeed: true })
-      if (end === file.size && transferred === end - start) state.updateFile(job, { status: 'finalizing' })
-    },
-  })
+async function partDigest(blob: Blob) {
+  const HEX_RADIX = 16
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  return Array.from(new Uint8Array(digest), byte => byte.toString(HEX_RADIX).padStart(2, '0')).join('')
+}
+
+function invalidTicket(): never {
+  throw Object.assign(new Error('Storage must support signed HTTPS S3 uploads with checksums.'), { code: 'DIRECT_UPLOAD_UNSUPPORTED' })
+}
+
+function signedUrl(value: unknown) {
+  if (typeof value !== 'string' || !URL.canParse(value)) invalidTicket()
+  const url = new URL(value)
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) invalidTicket()
+  if ((url.searchParams.get('X-Amz-Signature') ?? '') === '') invalidTicket()
+  return url
+}
+
+function checkStorageOrigin(url: URL) {
+  const origin = typeof location === 'undefined' ? undefined : location.origin
+  const apiOrigin = URL.canParse(API_URL) ? new URL(API_URL).origin : origin
+  if (url.origin === apiOrigin || url.origin === origin) invalidTicket()
+}
+
+function checksumHeader(values: unknown, sha256: string) {
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) invalidTicket()
+  const entries = Object.entries(values)
+  const header = 'x-amz-checksum-sha256'
+  if (entries.length !== 1 || entries[0][0].toLowerCase() !== header) invalidTicket()
+  const checksum = btoa(sha256.replace(/../g, pair => String.fromCharCode(Number.parseInt(pair, 16))))
+  if (entries[0][1] !== checksum) invalidTicket()
+  return new Headers({ [header]: checksum })
+}
+
+function directTarget(part: { url?: unknown; headers?: unknown } | null, sha256: string) {
+  if (part === null) invalidTicket()
+  const url = signedUrl(part.url)
+  checkStorageOrigin(url)
+  const signed = url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
+  if (!signed.includes('x-amz-checksum-sha256') || !signed.includes('content-length')) invalidTicket()
+  return { url, headers: checksumHeader(part.headers, sha256) }
+}
+
+async function sendChunk(state: UploadState, { input, chunk }: { input: ChunkTransfer; chunk: Chunk }) {
+  const { job, session, file, signal, assertUpload } = input
+  const { start, end } = chunk
+  const blob = file.slice(start, end)
+  const sha256 = await partDigest(blob)
+  const body = JSON.stringify({ offset: start, bytes: end - start, sha256 })
+  assertUpload()
+  const part = await apiFetch<{ url?: unknown; headers?: unknown } | null>(sessionPath('part', session.sessionId), { method: 'POST', signal, body })
+  assertUpload()
+  const { url, headers } = directTarget(part, sha256)
+  let response: Response
+  try {
+    response = await fetch(url.href, { method: 'PUT', body: blob, headers, signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
+  } catch (error) {
+    checkSignal(signal)
+    throw Object.assign(new Error('Direct upload could not reach storage; check network and storage CORS configuration', { cause: error }), { name: 'NetworkError', code: 'DIRECT_UPLOAD_NETWORK' })
+  }
+  if (!response.ok) throw Object.assign(new Error(`Direct storage upload failed (HTTP ${response.status})`), { status: response.status, code: 'DIRECT_UPLOAD_PROVIDER' })
+  assertUpload()
+  if (state.isCurrent(job.batch)) {
+    state.setBytes(job, { value: end, measureSpeed: true })
+    if (end === file.size) state.updateFile(job, { status: 'finalizing' })
+  }
+  return await apiFetch<UploadReply>(sessionPath('ack', session.sessionId), { method: 'POST', signal, body })
 }
 
 function acceptChunk(state: UploadState, { input, chunk, reply }: { input: ChunkTransfer; chunk: Chunk; reply: UploadReply }): ServerPosition {
-  const { job, assertUpload, session } = input
+  const { job, assertUpload } = input
   checkOwner(job.item.owner)
   // WHY: A successful final response wins even if cancellation was requested meanwhile.
   if (reply.status === 'completed') return { completed: true }
   assertUpload()
-  if (!chunk.multipart) throw new Error('S3 upload did not complete')
   const offset = readOffset(reply, input)
-  if (session.provider === 's3' ? offset !== chunk.end : offset <= chunk.start || offset > chunk.end) {
+  if (offset !== chunk.end) {
     throw new Error('Upload offset did not match the chunk')
   }
   state.setBytes(job, { value: offset })
   return { completed: false, offset }
 }
 
+function expiredTicket(error: unknown) {
+  return error !== null && typeof error === 'object' &&
+    (error as { code?: unknown }).code === 'DIRECT_UPLOAD_PROVIDER' &&
+    (error as { status?: unknown }).status === EXPIRED_TICKET_STATUS
+}
+
 async function recoverChunk(state: UploadState, { input, start, failures, error }: {
   input: ChunkTransfer; start: number; failures: number; error: unknown
 }) {
   input.assertUpload()
-  if (isCancelPending(error) || uploadIdentityConflict(error)) throw error
+  if (isCancelPending(error) || uploadIdentityConflict(error) || uploadFailureCode(error) === 'DIRECT_UPLOAD_UNSUPPORTED') throw error
   state.setBytes(input.job, { value: start })
   input.retrying()
   // WHY: A lost response is ambiguous; always consult the server before a replay.
   const position = await queryStatus(state, input)
   if (position.completed) return position
-  if (!isTransient(error) || failures >= MAX_RETRIES) throw error
+  if ((!isTransient(error) && !expiredTicket(error)) || failures >= MAX_RETRIES) throw error
   await waitForRetry(failures, { signal: input.signal, error })
   return position
 }
 
-function validateInitialPosition(position: ServerPosition, chunkSize: number | undefined) {
-  if (!position.completed && chunkSize === undefined && position.offset !== 0) throw new Error('Invalid upload offset')
-}
-
-function nextChunk({ start, chunkSize, fileSize }: { start: number; chunkSize: number | undefined; fileSize: number }): Chunk {
-  const end = chunkSize === undefined ? fileSize : Math.min(start + chunkSize, fileSize)
-  return { start, end, multipart: chunkSize !== undefined }
+function nextChunk({ start, chunkSize, fileSize }: { start: number; chunkSize: number; fileSize: number }): Chunk {
+  return { start, end: Math.min(start + chunkSize, fileSize) }
 }
 
 async function transferChunks(state: UploadState, input: ChunkTransfer) {
   const { job, file, session, resumed, assertUpload } = input
   assertUpload()
   let position: ServerPosition = resumed ? await queryStatus(state, input) : { completed: false, offset: 0 }
-  const chunkSize = session.provider === 'google_drive' ? GOOGLE_CHUNK_SIZE : session.partSize
-  validateInitialPosition(position, chunkSize)
+  const chunkSize = session.partSize
+  if (!hasPartSize(chunkSize)) throw Object.assign(new Error('Direct S3 uploads are not supported by this upload session'), { code: 'DIRECT_UPLOAD_UNSUPPORTED' })
   let failures = 0
   while (!position.completed) {
     assertUpload()

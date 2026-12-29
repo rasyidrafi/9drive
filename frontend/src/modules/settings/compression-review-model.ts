@@ -9,6 +9,7 @@ export type CompressionReviewJob = {
   originalBytes: string
   outputBytes: string | null
   expiresAt: string | null
+  partialFrames?: number | null
 }
 
 export type CompressionReviewProps = {
@@ -111,6 +112,7 @@ export function describeSavings({
       label: 'Unavailable',
       blockedReason: 'Compressed output is unavailable, so the original cannot be replaced.',
     }
+  if (job.partialFrames != null) return { label: 'Partial recovery', blockedReason: 'Partial recovery cannot replace the original.' }
   const savings = compressionSavings(job.originalBytes, job.outputBytes)
   if (savings === null)
     return {
@@ -120,7 +122,7 @@ export function describeSavings({
   const label =
     savings.savedBytes > ZERO_BYTES
       ? `${reviewBytes(savings.savedBytes)} (${Math.round(savings.percent)}%)`
-      : 'No savings'
+      : 'Original kept · no savings'
   return {
     label,
     blockedReason: savings.meetsThreshold

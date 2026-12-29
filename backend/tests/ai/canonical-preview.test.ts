@@ -6,12 +6,10 @@ import { frameDigest } from '../../src/modules/ai/input-rendition.js'
 import {
   CANONICAL_PREVIEW_OWNER_QUOTA_BYTES,
   canonicalSourceVersion,
-  getCanonicalPreview,
   getPublishedCanonicalPreview,
   putCanonicalPreviews,
   purgeCanonicalPreviews,
   sweepCanonicalPreviews,
-  webpDimensions,
 } from '../../src/modules/ai/canonical-preview.js'
 
 const bytes = Buffer.from('524946460400000057454250', 'hex')
@@ -20,21 +18,28 @@ const file = { id: 'file', userId: 'owner', mimeType: 'image/jpeg', updatedAt: n
   compressedVersion: null } as import('@prisma/client').File
 const key = { proof: 'verified-version', jobId: 'job', leaseHash: 'lease', userId: 'owner', fileId: 'file', sourceVersion: canonicalSourceVersion(file), digest: frameDigest(bytes) }
 
-test('reads scope owner, file, source and expiry and reject corrupt bytes', async () => {
+const receipt = { key: `.9drive-private/processing/11111111-2222-4333-8444-555555555555/frame-0.webp/${key.digest}`,
+  digest: key.digest, bytes: bytes.length, mime: 'image/webp' as const }
+
+test('published lookup scopes owner and file and rejects malformed receipts', async () => {
   let query: any
-  let stored = bytes
-  const db = { aiCanonicalPreview: { findFirst: async (args: unknown) => { query = args; return { bytes: stored, sizeBytes: stored.length } } } } as unknown as PrismaClient
-  assert.deepEqual(await getCanonicalPreview(db, key), bytes)
-  assert.equal(query.where.userId, key.userId)
-  assert.equal(query.where.file.userId, key.userId)
-  assert.notEqual(query.where.sourceVersion, key.sourceVersion)
-  assert.ok(query.where.expiresAt.gt instanceof Date)
-  stored = Buffer.from('524946460400000057454251', 'hex')
-  assert.equal(await getCanonicalPreview(db, key), null)
-  assert.equal(await getCanonicalPreview(db, { ...key, digest: 'invalid' }), null)
+  let row: any = { digest: key.digest, objectKey: receipt.key, sizeBytes: receipt.bytes }
+  const db = { aiCanonicalPreview: { findFirst: async (args: unknown) => { query = args; return row } } } as unknown as PrismaClient
+  assert.deepEqual(await getPublishedCanonicalPreview(db, key), receipt)
+  assert.deepEqual(query.where, { userId: key.userId, fileId: key.fileId, digest: key.digest,
+    file: { userId: key.userId, status: 'active', deletedAt: null } })
+  for (const invalid of [
+    { ...row, digest: 'f'.repeat(64) }, { ...row, objectKey: 'original-object' },
+    { ...row, objectKey: row.objectKey.replace(key.digest, 'f'.repeat(64)) },
+    { ...row, sizeBytes: 0 }, { ...row, sizeBytes: 2_097_153 }, null,
+  ]) {
+    row = invalid
+    assert.equal(await getPublishedCanonicalPreview(db, key), null)
+  }
+  assert.equal(await getPublishedCanonicalPreview(db, { ...key, digest: 'invalid' }), null)
 })
 
-test('writes validate bytes and ownership, evict under owner lock, and expire', async () => {
+test('writes validate receipts and ownership, evict under owner lock, and expire', async () => {
   const events: string[] = []
   let created: any
   let owned = true
@@ -47,6 +52,9 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
       if (sql.join('').includes('FROM ai_jobs')) {
         assert.match(sql.join(''), /p\.scope_epoch = j\.scope_epoch/)
         assert.match(sql.join(''), /p\.disposition = 'available'/)
+        assert.match(sql.join(''), /j\.automatic_revoked = FALSE/)
+        assert.match(sql.join(''), /j\.lease_expires_at > UTC_TIMESTAMP/)
+        assert.match(sql.join(''), /j\.lease_hash =/)
         if (!live) return []
       }
       return [{ id: key.userId }]
@@ -62,18 +70,29 @@ test('writes validate bytes and ownership, evict under owner lock, and expire', 
     },
   }
   const db = { $transaction: async (fn: any) => fn(tx) } as unknown as PrismaClient
-  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes: Buffer.from('bad') }] }), false)
-  assert.equal(events.length, 0)
-  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), true)
+  for (const invalid of [{ ...receipt, key: 'original-object' }, { ...receipt, digest: 'f'.repeat(64) },
+    { ...receipt, bytes: 0 }, { ...receipt, bytes: 2_097_153 }, { ...receipt, mime: 'image/jpeg' },
+    { ...receipt, bytes: 1.5 }]) {
+    assert.equal(await putCanonicalPreviews(db, { ...key, frames: [invalid] } as never), false)
+    assert.equal(events.length, 0)
+  }
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [receipt] }), true)
   assert.equal(events[0], 'lock')
   assert.ok(events.indexOf('evict') < events.indexOf('create'))
   assert.ok(created.expiresAt > created.createdAt)
+  assert.equal(created.objectKey, receipt.key)
+  assert.equal(created.sizeBytes, receipt.bytes)
+  assert.equal(created.digest, receipt.digest)
+  assert.equal(created.bytes, undefined)
+  const writesBeforeBind = events.filter(event => event === 'create').length
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [receipt], bind: async () => false }), false)
+  assert.equal(events.filter(event => event === 'create').length, writesBeforeBind)
   live = false
   const writes = events.filter(event => event === 'create').length
-  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), false)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [receipt] }), false)
   assert.equal(events.filter(event => event === 'create').length, writes)
   owned = false
-  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [{ digest: key.digest, bytes }] }), false)
+  assert.equal(await putCanonicalPreviews(db, { ...key, frames: [receipt] }), false)
 })
 
 test('purges deleted data by owner and file; eviction checks both active leases and published references', async () => {
@@ -100,27 +119,14 @@ test('purges deleted data by owner and file; eviction checks both active leases 
   await assert.rejects(sweepCanonicalPreviews(db, { limit: 1001 }), RangeError)
 })
 
-test('published consumers read exact bytes irrespective of transient lease cache expiry or validator', async () => {
+test('published receipts remain readable past transient expiry', async () => {
   const frame = await sharp({ create: { width: 20, height: 30, channels: 3, background: 'green' } }).webp().toBuffer()
   const digest = frameDigest(frame)
-  let row = { digest, bytes: frame, sizeBytes: frame.length, expiresAt: new Date(0) }
+  const objectKey = `.9drive-private/processing/11111111-2222-4333-8444-555555555555/frame-0.webp/${digest}`
+  const row = { digest, objectKey, sizeBytes: frame.length, expiresAt: new Date(0) }
   let query: any
   const db = { aiCanonicalPreview: { findFirst: async (args: unknown) => { query = args; return row } } } as unknown as PrismaClient
-  assert.deepEqual(await getPublishedCanonicalPreview(db, { ...key, digest }), frame)
-  assert.deepEqual(query.where, { userId: key.userId, fileId: key.fileId, digest, file: { userId: key.userId, status: 'active', deletedAt: null } })
-  row = { ...row, bytes: Buffer.alloc(frame.length) }
-  assert.equal(await getPublishedCanonicalPreview(db, { ...key, digest }), null)
-})
-
-test('reads exact encoded WebP dimensions from lossless, lossy and alpha chunks', async () => {
-  const lossless = await sharp({ create: { width: 40, height: 30, channels: 3, background: 'green' } })
-    .webp({ lossless: true }).toBuffer()
-  assert.deepEqual(webpDimensions(lossless), { width: 40, height: 30 })
-  const lossy = await sharp({ create: { width: 33, height: 21, channels: 3, background: 'red' } })
-    .webp({ lossless: false }).toBuffer()
-  assert.deepEqual(webpDimensions(lossy), { width: 33, height: 21 })
-  const alpha = await sharp({ create: { width: 20, height: 10, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } } })
-    .webp().toBuffer()
-  assert.deepEqual(webpDimensions(alpha), { width: 20, height: 10 })
-  assert.equal(webpDimensions(bytes), null, 'a header without a coded chunk has no dimensions')
+  assert.deepEqual(await getPublishedCanonicalPreview(db, { ...key, digest }),
+    { key: objectKey, digest, bytes: frame.length, mime: 'image/webp' })
+  assert.equal(query.where.expiresAt, undefined)
 })

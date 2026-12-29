@@ -1,10 +1,7 @@
-import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { mock, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-import sharp from 'sharp'
+import { S3Client } from '@aws-sdk/client-s3'
 
 // Only a disposable local schema is permitted, never a deployment database.
 const database = process.env.MEDIA_STORAGE_TEST_DATABASE_URL
@@ -21,23 +18,29 @@ Object.assign(process.env, {
   TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-test.skipIf(!database)('real MySQL postpones a fenced storage failure without spending an attempt', async () => {
-  const [{ prisma }, { sourceVersion }, { leaseDigest }, { publish }, { fail }] = await Promise.all([
+const client = new S3Client({ region: 'us-east-1', endpoint: 'https://s3.example.test',
+  credentials: { accessKeyId: 'test', secretAccessKey: 'test' } })
+client.send = (async (command: { input: { Key: string } }) => {
+  if (command.input.Key.startsWith('.9drive-private/')) throw new Error('HEAD unavailable')
+  return { ContentLength: 123, ContentType: 'image/png', ETag: '"source"' }
+}) as typeof client.send
+mock.module('../src/modules/s3/s3.service.js', () => ({
+  getS3ConfigForAccount: async () => ({ bucket: 'fixture' }),
+  acquireS3Client: () => ({ client, release() {} }),
+}))
+
+if (database) test('real MySQL retains a leased job when HEAD fails', async () => {
+  const [{ prisma }, { sourceVersion }, { leaseDigest }, { publish }] = await Promise.all([
     import('../src/config/prisma.js'), import('../src/modules/media/version.js'), import('../src/modules/media/types.js'),
-    import('../src/modules/media/storage.js'), import('../src/modules/media/scheduler.js'),
+    import('../src/modules/media/storage.js'),
   ])
-  const dir = await fs.mkdtemp(path.join(tmpdir(), 'media-recovery-mysql-'))
-  const saved = process.env.MEDIA_OUTPUT_DIR
-  process.env.MEDIA_OUTPUT_DIR = dir
   const user = await prisma.user.create({ data: {
     name: 'Media test', email: `${randomUUID()}@test.invalid`, passwordHash: 'unused', role: 'admin',
   } })
   onTestFinished(async () => {
     await prisma.user.delete({ where: { id: user.id } })
     await prisma.$disconnect()
-    if (saved === undefined) delete process.env.MEDIA_OUTPUT_DIR
-    else process.env.MEDIA_OUTPUT_DIR = saved
-    await fs.rm(dir, { recursive: true, force: true })
+    client.destroy()
   })
   const account = await prisma.connectedAccount.create({ data: {
     userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
@@ -53,23 +56,16 @@ test.skipIf(!database)('real MySQL postpones a fenced storage failure without sp
   const lease = randomUUID()
   const job = await prisma.mediaJob.create({ data: {
     fileId: file.id, userId: user.id, task: 'image.thumbnail', sourceVersion: sourceVersion(file),
-    status: 'leased', attempt: 2, workerId: row.id, leaseHash: leaseDigest(lease),
+    sourceEtag: '"source"', status: 'leased', attempt: 2, workerId: row.id, leaseHash: leaseDigest(lease),
     leaseExpiresAt: new Date(Date.now() + 120_000),
   } })
   const worker = { id: row.id, userId: user.id }
-  const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).webp().toBuffer()
-  spyOn(fs, 'statfs').mockImplementation((async () => ({ bsize: 4096n, bavail: 0n, files: 100n, ffree: 100n })) as any)
-  const [{ ts: before }] = await prisma.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-  await assert.rejects(publish({ worker, id: job.id, lease, data: image }), { status: 503, code: 'MEDIA_STORAGE_UNAVAILABLE' })
+  const access = { worker, id: job.id, lease, bytes: 42, digest: 'ab'.repeat(32) }
+  await publish({ ...access, action: 'sign' })
+  await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'ARTIFACT_UNVERIFIED' })
   const savedJob = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
-  assert.equal(savedJob.status, 'queued')
-  assert.equal(savedJob.attempt, 1)
+  assert.equal(savedJob.status, 'leased')
+  assert.equal(savedJob.attempt, 2)
   assert.equal(savedJob.outputKey, null)
-  assert.equal(savedJob.leaseHash, null)
-  assert.equal(savedJob.errorCode, 'STORAGE_UNAVAILABLE')
-  assert.ok(savedJob.availableAt.getTime() >= before.getTime() + 60_000)
-  await assert.rejects(fail({ worker, id: job.id, lease, code: 'RESULT_FAILED' }), { status: 409 })
-  assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'queued')
+  assert.equal(savedJob.leaseHash, leaseDigest(lease))
 })
-
-afterEach(() => { mock.restore() })

@@ -9,6 +9,7 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change-this-database-password}
     volumes:
       - mysql_data:/var/lib/mysql
+      - mysql_socket:/var/run/mysqld
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-root}"]
       interval: 5s
@@ -30,28 +31,27 @@ services:
     environment:
       AI_ENABLED: ${AI_ENABLED:-false}
       AI_PROFILES: ${AI_PROFILES:-[]}
-      WORKER_MODE: ${WORKER_MODE:-hybrid}
+      WORKER_MODE: external-only
       VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
       VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
       VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
       APP_PORT: 4000
-      MEDIA_OUTPUT_DIR: /var/lib/9drive/media
-      MEDIA_BUILTIN_IMAGE_SLOTS: ${MEDIA_BUILTIN_IMAGE_SLOTS:-3}
-      MEDIA_BUILTIN_VIDEO_SLOTS: ${MEDIA_BUILTIN_VIDEO_SLOTS:-1}
-      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
-      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
-      PROCESSING_WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
-      # Private derived previews shared with the two single-flight workers.
+      <<: &direct-control
+        TRUSTED_COMPRESSION_WORKER_ID: ${TRUSTED_COMPRESSION_WORKER_ID:?Set trusted external compression worker IDs}
+        MEDIA_RECOVERY_ENABLED: "true"
+        MEDIA_RECOVERY_ENFORCE_RESTRICTIONS: "true"
+        MEDIA_RECOVERY_REMOTE_WORKER_ID: ${MEDIA_RECOVERY_REMOTE_WORKER_ID:?Set trusted processing worker ID}
+        MEDIA_RECOVERY_REMOTE_TASKS: image.recovery,video.recovery
+        AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
+        AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      # Dispatcher metadata and S3 receipts only.
       RENDITION_ROOT: /var/lib/9drive/renditions
       RENDITION_STORYBOARD: ${RENDITION_STORYBOARD:-false}
       RENDITION_TIERS: ${RENDITION_TIERS:-720,1080}
-      S3_DIRECT_PLAYBACK_ENABLED: ${S3_DIRECT_PLAYBACK_ENABLED:-true}
       S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST: ${S3_DIRECT_PLAYBACK_ENDPOINT_ALLOWLIST:-}
       S3_DIRECT_PLAYBACK_TTL_SECONDS: ${S3_DIRECT_PLAYBACK_TTL_SECONDS:-300}
-      # Thumbnail HTTP delivery switch; independent of client reuse and AI.
-      THUMBNAIL_REVALIDATION: ${THUMBNAIL_REVALIDATION:-true}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
@@ -70,24 +70,17 @@ services:
       start_period: 30s
       start_interval: 1s
     volumes:
-      - media_outputs:/var/lib/9drive/media
-      - media_secrets:/var/lib/9drive/media-secrets
-      - compression_secrets:/var/lib/9drive/compression-secrets
-      - processing_secrets:/var/lib/9drive/processing-secrets
       - rendition_outputs:/var/lib/9drive/renditions
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:4000:4000"
 
-  # One project-local build for trusted workers. Entrypoints, secrets
-  # and limits remain per service. Never pull a worker image from a registry.
-  media-worker:
-    build:
-      context: ./backend
-      args:
-        AI_ENABLED: "false"
+  # Metadata dispatchers only. All renderers run on trusted external hosts.
+  rendition-image-worker:
     <<: &core-worker
-      image: ${COMPOSE_PROJECT_NAME}-media-worker
-      pull_policy: never
+      build:
+        context: ./backend
+        additional_contexts:
+          contracts: ./contracts
       restart: unless-stopped
       depends_on:
         backend:
@@ -95,109 +88,6 @@ services:
       read_only: true
       cap_drop: [ALL]
       security_opt: [no-new-privileges:true]
-    entrypoint: ["/usr/local/bin/9drive-media-worker-entrypoint"]
-    user: "10001:10001"
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-    cpus: 2.0
-    mem_limit: 2g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 2G
-          pids: 128
-    environment:
-      MEDIA_API_URL: http://backend:4000/worker/v2/media
-      MEDIA_BUILTIN_IMAGE_SLOTS: ${MEDIA_BUILTIN_IMAGE_SLOTS:-3}
-      MEDIA_BUILTIN_VIDEO_SLOTS: ${MEDIA_BUILTIN_VIDEO_SLOTS:-1}
-      MEDIA_WORKER_TOKEN_FILE: /var/lib/9drive/media-secrets/token
-      HOME: /tmp
-      TMPDIR: /tmp
-    volumes:
-      - media_secrets:/var/lib/9drive/media-secrets:ro
-
-  compression-worker:
-    <<: *core-worker
-    entrypoint: ["/usr/local/bin/9drive-compression-worker-entrypoint"]
-    user: "10001:10001"
-    tmpfs:
-      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
-    cpus: 2.0
-    mem_limit: 4g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 4G
-          pids: 128
-    environment:
-      COMPRESSION_API_URL: http://backend:4000/worker/v2/compression
-      COMPRESSION_WORKER_TOKEN_FILE: /var/lib/9drive/compression-secrets/token
-      COMPRESSION_IMAGE_ENABLED: "${COMPRESSION_IMAGE_ENABLED:-true}"
-      VIDEO_ENCODER: libsvtav1
-      VIDEO_PRESET: "7"
-      VIDEO_CRF: "37"
-      VIDEO_THREADS: "2"
-      COMPRESSION_VIDEO_ENABLED: "${COMPRESSION_VIDEO_ENABLED:-false}"
-      HOME: /tmp
-      TMPDIR: /var/lib/9drive/scratch
-      WORKER_SCRATCH_BYTES: ${COMPRESSION_SCRATCH_BYTES:-22548578304}
-    volumes:
-      - compression_scratch:/var/lib/9drive/scratch
-      - compression_secrets:/var/lib/9drive/compression-secrets:ro
-
-  processing-worker:
-    build:
-      context: ./backend
-      dockerfile: ../workers/Dockerfile
-      target: processing
-      additional_contexts:
-        contracts: ./contracts
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    user: "10001:10001"
-    tmpfs:
-      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
-    cpus: 2.0
-    mem_limit: 4g
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 4G
-          pids: 128
-    environment:
-      AI_ENABLED: ${AI_ENABLED:-false}
-      AI_PROFILES: ${AI_PROFILES:-[]}
-      TMPDIR: /var/lib/9drive/scratch
-      WORKER_SCRATCH_BYTES: ${PROCESSING_SCRATCH_BYTES:-51539607552}
-      WORKER_CONCURRENCY: ${PROCESSING_CONCURRENCY:-1}
-      RENDITION_GPU: ${RENDITION_GPU:-}
-      VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
-      VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
-      WORKER_URL: http://backend:4000/worker/v2/processing
-      WORKER_TOKEN_FILE: /var/lib/9drive/processing-secrets/token
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        WORKER_TASKS=image.rendition,video.rendition,video.frame
-        if [ "$$AI_ENABLED" = true ]; then
-          WORKER_TASKS="$$WORKER_TASKS,ai.preview,people.thumbnail,people.grouping"
-        fi
-        export WORKER_TASKS
-        exec bun src/scripts/processing-worker.ts
-    volumes:
-      - processing_scratch:/var/lib/9drive/scratch
-      - processing_secrets:/var/lib/9drive/processing-secrets:ro
-
-  rendition-image-worker:
-    <<: *core-worker
     entrypoint: ["bun", "src/modules/renditions/worker.ts", "image"]
     tmpfs:
       - /tmp:size=512m,mode=1777
@@ -211,6 +101,7 @@ services:
           pids: 128
     environment:
       <<: &rendition-env
+        <<: *direct-control
         DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
         FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
         JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
@@ -218,10 +109,8 @@ services:
         GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
         GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
         GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:4000/connected-accounts/google/callback}
-        AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
-        AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
         RENDITION_ROOT: /var/lib/9drive/renditions
-        WORKER_MODE: ${WORKER_MODE:-hybrid}
+        WORKER_MODE: external-only
         VIDEO_OUTPUT_FILE_BYTES: ${VIDEO_OUTPUT_FILE_BYTES:-17179869184}
         VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
         RENDITION_METRICS: ${RENDITION_METRICS:-false}
@@ -253,6 +142,34 @@ services:
     volumes:
       - rendition_outputs:/var/lib/9drive/renditions
 
+  # Native loopback binding also works here. The external worker reaches it
+  # through an SSH tunnel. Only the MySQL socket is shared with this service.
+  recovery-coordinator:
+    <<: *core-worker
+    network_mode: host
+    entrypoint: ["bun", "src/recovery-direct-coordinator.ts"]
+    cpus: 1.0
+    mem_limit: 1g
+    pids_limit: 96
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    environment:
+      <<: *direct-control
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
+      MEDIA_RECOVERY_TLS_CERT: /coordinator/server.crt
+      MEDIA_RECOVERY_TLS_KEY: /coordinator/server.key
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10737418240}
+    volumes:
+      - mysql_socket:/var/run/mysqld:ro
+      - type: bind
+        source: ${MEDIA_RECOVERY_TLS_DIRECTORY:-/etc/9drive/coordinator}
+        target: /coordinator
+        read_only: true
+        bind: {create_host_path: false}
+
   frontend:
     build:
       context: ./frontend
@@ -266,12 +183,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-      media-worker:
-        condition: service_started
-      compression-worker:
-        condition: service_started
-      processing-worker:
-        condition: service_started
       rendition-image-worker:
         condition: service_started
       rendition-video-worker:
@@ -287,11 +198,6 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:5173:80"
 
 volumes:
-  media_outputs:
-  media_secrets:
-  compression_secrets:
-  processing_secrets:
   rendition_outputs:
-  compression_scratch:
-  processing_scratch:
   mysql_data:
+  mysql_socket:

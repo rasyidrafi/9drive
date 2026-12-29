@@ -102,7 +102,7 @@ function PolicyFields({
         <Minimize2 aria-hidden="true" size={18} />
         <span>
           Automatic compression
-          <span className="storage-meta block">Compress new files above the limits below.</span>
+          <span className="storage-meta block">Queue new images and videos above the limits below. A worker attempts recovery automatically if needed.</span>
         </span>
         <input
           type="checkbox"
@@ -179,17 +179,15 @@ function PolicyMode({
           After compression
           <span className="storage-meta block">
             {mode === 'review' ? (
-              'Review within seven days. Originals stay until you approve.'
+              'Healthy copies wait up to seven days for review. Originals stay unless you explicitly choose Replace. Recovered copies are kept separately.'
             ) : (
-              <span className="compression-policy-danger">
-                Verified files permanently replace originals. This cannot be undone.
-              </span>
+              'Verified compressed copies are saved separately. Originals are retained; no automatic replacement occurs.'
             )}
           </span>
         </span>
         <select value={mode} onChange={(event) => onChange(event.target.value as CompressionMode)}>
           <option value="review">Review before replacing</option>
-          <option value="replace">Replace automatically</option>
+          <option value="replace">Keep compressed copy automatically</option>
         </select>
       </label>
   )

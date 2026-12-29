@@ -1,6 +1,7 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { apiBlob, apiFetch } from '@/lib/api'
 import { saveDownload } from '@/lib/save-download'
+import { openBatchDestination, saveBatchZip } from './batch-download'
 import type { FileItem, FolderItem } from '@/data/drive-data'
 import {
   fileWithId,
@@ -67,7 +68,7 @@ async function performDropItem(context: BatchContext, request: DropRequest) {
   }
 }
 
-async function performBatchDownload(context: BatchContext, selectedFileIds: Set<string>) {
+async function performBatchDownload(context: BatchContext, { selectedFileIds, signal }: { selectedFileIds: Set<string>; signal: AbortSignal }) {
   const { options, loading, setLoading } = context
   const selectedIds = [...selectedFileIds]
   if (loading || selectedIds.length === 0) return
@@ -78,14 +79,17 @@ async function performBatchDownload(context: BatchContext, selectedFileIds: Set<
   setLoading(true)
   options.setMessage('')
   try {
-    const blob = await apiBlob('/files/batch-download', {
-      method: 'POST',
-      body: JSON.stringify({ fileIds: selectedIds }),
-    })
-    saveDownload(blob, '9drive-download.zip')
+    const destination = await openBatchDestination()
+    if (signal.aborted) return
+    await saveBatchZip({ fileIds: selectedIds, destination, progress: options.setMessage, signal })
+    options.setMessage('')
     options.forgetSelection(selectedIds)
-    options.notify('Batch download complete.')
+    options.notify(destination ? 'Batch download complete.' : 'Archive download started.')
   } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      options.setMessage('Batch download cancelled.')
+      return
+    }
     options.setMessage(error instanceof Error ? error.message : 'Batch download failed')
   } finally {
     setLoading(false)
@@ -97,7 +101,7 @@ async function performFileDownload(options: FileActionsOptions, file: FileItem |
   if (id === undefined || file === null) return
   options.setMessage('')
   try {
-    saveDownload(await apiBlob(`/files/${id}/download`), file.name)
+    saveDownload(await apiBlob(`/files/${id}/download`, { credentials: 'omit', referrerPolicy: 'no-referrer' }), file.name)
   } catch (error) {
     options.setMessage(error instanceof Error ? error.message : 'Download failed')
   }
@@ -149,6 +153,9 @@ async function performFolderLinkCopy(options: FileActionsOptions, folder: Folder
 
 export function useFileActions(options: FileActionsOptions) {
   const [loading, setLoading] = useState(false)
+  const [batchDownloading, setBatchDownloading] = useState(false)
+  const batchController = useRef<AbortController | null>(null)
+  useEffect(() => () => { batchController.current?.abort() }, [])
   const [moveTarget, setMoveTarget] = useState<FileActionTarget | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<FileActionTarget | null>(null)
 
@@ -158,7 +165,17 @@ export function useFileActions(options: FileActionsOptions) {
   const batch = { options, loading, setLoading }
 
   const handleDropItem = async (request: DropRequest) => await performDropItem(batch, request)
-  const downloadBatchAsZip = async (ids: Set<string>) => await performBatchDownload(batch, ids)
+  const downloadBatchAsZip = async (ids: Set<string>) => {
+    if (batchController.current || loading || ids.size === 0 || ids.size > maxFileBatch) {
+      if (ids.size > maxFileBatch) options.setMessage(`Download up to ${maxFileBatch} files in one ZIP.`)
+      return
+    }
+    const controller = new AbortController()
+    batchController.current = controller
+    setBatchDownloading(true)
+    try { await performBatchDownload(batch, { selectedFileIds: ids, signal: controller.signal }) }
+    finally { batchController.current = null; setBatchDownloading(false) }
+  }
   const downloadFile = async (file: FileItem | null) => await performFileDownload(options, file)
   const moveFile = async (folderId: string | null) =>
     await performMoveFile({ options, moveTarget, setMoveTarget }, folderId)
@@ -177,6 +194,8 @@ export function useFileActions(options: FileActionsOptions) {
     closeMove,
     handleDropItem,
     downloadBatchAsZip,
+    batchDownloading,
+    cancelBatchDownload: () => batchController.current?.abort(),
     downloadFile,
     moveFile,
     copyFileLink,

@@ -752,57 +752,15 @@ test('cancel cannot invalidate a lease acquired after the initial status read', 
   assert.equal(job.leaseHash, 'new-lease')
 })
 
-test('built-in toggle is scoped, protects managed rows and leaves cloud and external workers alone', async () => {
-  const builtin = addWorker({ managedKey: 'local:image.classification' })
+test('managed workers are absent from external listings and cannot be controlled', async () => {
+  const local = addWorker({ managedKey: 'local:image.classification' })
   const cloud = addWorker({ managedKey: 'cloud' })
   const external = addWorker({ managedKey: null })
-  const foreign = addWorker({ managedKey: 'local:image.classification', userId: other })
-  assert.equal((await call('PATCH', '/builtins', { enabled: false }, memberToken)).status, 403)
-  assert.equal((await call('PATCH', `/workers/${builtin.id}`, { status: 'revoked' })).status, 404)
-  assert.equal((await call('PATCH', '/builtins', { workerId: builtin.id, enabled: false })).status, 204)
-  assert.equal(builtin.status, 'paused')
-  assert.equal(builtin.sessionHash, null)
-  assert.deepEqual([cloud.status, external.status, foreign.status], ['active', 'active', 'active'])
-  assert.deepEqual((await call('GET', '/workers?external=true')).body.workers.map((w: Row) => w.id), [external.id])
-})
-
-test('only an administrator can schedule cloud processing; API keys are encrypted and never returned', async () => {
-  const settings = { provider: 'google', modelId: 'gemini-decision-2', cron: '0 2 * * *', apiKey: 'demo-cloud-secret-only' }
-  const path = '/builtins/cloud'
-  assert.equal((await call('PUT', path, settings, memberToken)).status, 403)
-  assert.equal((await call('PUT', path, { ...settings, cron: '* * * * *' })).status, 400)
-  assert.equal((await call('PUT', path, { ...settings, baseUrl: 'https://example.org' })).status, 400)
-  let row: Row = {}
-  for (const key of ['upsert', 'findMany', 'updateMany']) {
-    const original = Reflect.get(prisma.registeredWorker, key)
-    onTestFinished(() => { Reflect.set(prisma.registeredWorker, key, original) })
-  }
-  Reflect.set(prisma.registeredWorker, 'upsert', async ({ create }: Row) => { row = create })
-  Reflect.set(prisma.registeredWorker, 'findMany', async () => [row])
-  assert.equal((await call('PUT', path, settings)).status, 204)
-  assert.equal(row.userId, owner)
-  assert.equal(row.managedKey, 'cloud')
-  assert.ok(row.cloudConfig && !JSON.stringify(row).includes(settings.apiKey))
-  const response = await call('GET', '/builtins')
-  assert.equal(response.body.cloud.modelId, settings.modelId)
-  assert.ok(!JSON.stringify(response.body).includes(settings.apiKey))
-  Reflect.set(prisma.registeredWorker, 'updateMany', async ({ where, data }: Row) => {
-    assert.deepEqual(where, { userId: owner, managedKey: 'cloud' })
-    assert.equal(data.cloudConfig, null)
-    assert.equal(data.sessionHash, null)
-    assert.equal(data.status, 'paused')
-  })
-  assert.equal((await call('DELETE', path)).status, 204)
-})
-
-test('local scheduler observes UTC slots and never treats unknown schedules as due', async () => {
-  const { due } = await import('../../src/modules/ai/cloud-scheduler.js')
-  const sunday = new Date('2026-12-27T02:00:32Z')
-  assert.ok(due('0 2 * * 0', sunday))
-  assert.ok(due('0 * * * *', sunday))
-  assert.ok(!due('0 */6 * * *', sunday))
-  assert.ok(!due('0 2 * * *', new Date('2026-12-27T02:01:00Z')))
-  assert.ok(!due('* * * * *', sunday))
+  assert.equal((await call('PATCH', `/workers/${local.id}`, { status: 'revoked' })).status, 404)
+  assert.equal((await call('PATCH', `/workers/${cloud.id}`, { status: 'paused' })).status, 404)
+  assert.deepEqual((await call('GET', '/workers')).body.workers.map((w: Row) => w.id), [external.id])
+  assert.equal(local.status, 'active')
+  assert.equal(cloud.status, 'active')
 })
 
 test('file results are private read-only summaries without biometric or embedding vectors', async () => {

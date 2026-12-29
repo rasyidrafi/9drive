@@ -267,7 +267,7 @@ test('frame step buttons pause and seek in both directions', async () => {
 test('prefers HLS, lazily supplies the local HLS engine, and downloads the original', async () => {
   await render({ src: '/preview/old', hls: '/preview/old/hls/master.m3u8', storyboard: 'frames.vtt', title: 'Movie.mp4' })
   assert.equal(source(), '/preview/old/hls/master.m3u8')
-  assert.equal(video().querySelector('track[label=thumbnails]').getAttribute('src'), '/preview/old/frames.vtt')
+  assert.ok(video().querySelector('track[label=thumbnails]') === null)
   assert.equal(container.querySelector('a').getAttribute('href'), '/preview/old')
   assert.ok(video().engine)
 })
@@ -446,12 +446,12 @@ test('loop toggles native repeat without restarting playback and survives source
   assert.equal(video().loop, false)
 })
 
-test('uses native HLS when supported without loading an MSE engine', async () => {
+test('uses the HLS engine even when native HLS is advertised', async () => {
   const original = window.HTMLMediaElement.prototype.canPlayType
   window.HTMLMediaElement.prototype.canPlayType = () => 'probably'
   try {
     await render({ src: '/preview/a', hls: 'master.m3u8', title: 'Movie.mp4' })
-    assert.equal(video().engine, undefined)
+    assert.ok(video().engine)
     assert.equal(source(), '/preview/a/master.m3u8')
   } finally { window.HTMLMediaElement.prototype.canPlayType = original }
 })
@@ -469,7 +469,7 @@ test('renews HLS and restores time, playing state and selected quality', async (
   assert.equal(requests, 1)
   assert.equal(source(), '/preview/new/hls/master.m3u8')
   assert.equal(video().getAttribute('poster'), '/preview/new/poster.webp')
-  assert.equal(video().querySelector('track[label=thumbnails]').getAttribute('src'), '/preview/new/frames.vtt')
+  assert.ok(video().querySelector('track[label=thumbnails]') === null)
   await ready()
   assert.equal(video().currentTime, 143)
   assert.equal(video().playCount, 1)

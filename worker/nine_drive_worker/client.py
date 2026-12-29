@@ -1,6 +1,7 @@
 """Bounded HTTP transport; session and lease secrets never enter plugin data."""
 
-import base64
+import hashlib
+import hmac
 from dataclasses import dataclass, field
 from datetime import datetime
 from http.client import HTTPException
@@ -10,7 +11,7 @@ import re
 from threading import Lock
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import Job
@@ -25,7 +26,6 @@ ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 MAX_JSON = 64 * 1024
 MAX_COMPLETION_BYTES = 256 * 1024
 MAX_IMAGE = 2 * 1024 * 1024
-MAX_FRAMES_JSON = 12 * 1024 * 1024
 MAX_FRAME_COUNT = 12
 MAX_FRAME_BYTES = 8_912_896  # 8.5 MiB decoded WebP payloads combined.
 
@@ -66,40 +66,44 @@ class InvalidPreview(WorkerError):
         super().__init__("Invalid WebP preview from the worker API.")
 
 
-def _read_frames(response, max_frames=MAX_FRAME_COUNT):
+def _read_frames(response, max_frames=MAX_FRAME_COUNT, api_url=None):
     if type(max_frames) is not int or not 1 <= max_frames <= MAX_FRAME_COUNT:
         raise InvalidPreview
-    mime = response.headers.get_content_type()
-    if mime == 'image/webp':
-        frames = [response.read(MAX_IMAGE + 1)]
-    elif mime == 'application/json':
-        raw = response.read(MAX_FRAMES_JSON + 1)
-        if len(raw) > MAX_FRAMES_JSON:
-            raise InvalidPreview
-        try:
-            doc = json.loads(raw)
-            if type(doc) is not dict or doc.keys() != {'frames'}:
-                raise InvalidPreview
-            values = doc['frames']
-            if type(values) is not list or not 2 <= len(values) <= max_frames:
-                raise InvalidPreview
-            frames = []
-            remaining = MAX_FRAME_BYTES
-            for value in values:
-                if type(value) is not str or len(value) > 4 * ((MAX_IMAGE + 2) // 3):
-                    raise InvalidPreview
-                frame = base64.b64decode(value, validate=True)
-                remaining -= len(frame)
-                if len(frame) > MAX_IMAGE or remaining < 0:
-                    raise InvalidPreview
-                frames.append(frame)
-        except (ValueError, RecursionError):
-            raise InvalidPreview from None
-    else:
+    if response.headers.get_content_type() != 'application/json':
         raise InvalidPreview
-    for data in frames:
-        if len(data) > MAX_IMAGE or data[:4] != b'RIFF' or data[8:12] != b'WEBP':
+    raw = response.read(MAX_JSON + 1)
+    try:
+        if len(raw) > MAX_JSON:
             raise InvalidPreview
+        doc = json.loads(raw)
+        if type(doc) is not dict or doc.keys() != {'frames'} or type(doc['frames']) is not list or not 1 <= len(doc['frames']) <= max_frames:
+            raise InvalidPreview
+        frames = []
+        remaining = MAX_FRAME_BYTES
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        for item in doc['frames']:
+            if type(item) is not dict or item.keys() != {'url', 'bytes', 'sha256', 'mimeType'}:
+                raise InvalidPreview
+            url, size, digest = item['url'], item['bytes'], item['sha256']
+            if type(url) is not str or len(url) > 8192 or type(size) is not int or not 0 < size <= MAX_IMAGE or item['mimeType'] != 'image/webp' or type(digest) is not str or not re.fullmatch(r'[0-9a-f]{64}', digest):
+                raise InvalidPreview
+            parsed = urlsplit(url)
+            if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or (api_url and parsed.hostname == urlsplit(api_url).hostname):
+                raise InvalidPreview
+            if len(parse_qs(parsed.query).get('X-Amz-Signature', [])) != 1:
+                raise InvalidPreview
+            remaining -= size
+            if remaining < 0:
+                raise InvalidPreview
+            with opener.open(Request(url, headers={'Accept': 'image/webp'}, method='GET'), timeout=105) as artifact:
+                if artifact.headers.get_content_type() != 'image/webp':
+                    raise InvalidPreview
+                data = artifact.read(size + 1)
+            if len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest) or data[:4] != b'RIFF' or data[8:12] != b'WEBP':
+                raise InvalidPreview
+            frames.append(data)
+    except (ValueError, RecursionError):
+        raise InvalidPreview from None
     return frames
 
 
@@ -301,7 +305,7 @@ class Client:
 
     def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10,
                  image=False, max_frames=MAX_FRAME_COUNT):
-        headers = {"X-AI-Schema-Version": str(AI_SCHEMA_VERSION), "Accept": "image/webp, application/json" if image else "application/json"}
+        headers = {"X-AI-Schema-Version": str(AI_SCHEMA_VERSION), "Accept": "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         if lease is not None:
@@ -316,7 +320,7 @@ class Client:
         try:
             with opener.open(request, timeout=timeout) as response:
                 if image:
-                    return _read_frames(response, max_frames=max_frames)
+                    return _read_frames(response, max_frames=max_frames, api_url=self.config.url)
                 data = response.read(MAX_JSON + 1)
         except HTTPError as error:
             error.close()

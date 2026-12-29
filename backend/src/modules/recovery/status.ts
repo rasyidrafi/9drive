@@ -1,6 +1,6 @@
 import type { File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { recoveryDirectory } from '../../config/recovery.js'
+import { recoveryDeliveryEnabled } from '../../config/recovery.js'
 import { sourceVersion } from '../media/version.js'
 import { recoveryEnabled, RECOVERY_POLICY_VERSION } from './job.js'
 
@@ -12,7 +12,7 @@ const stages = new Map([
 type RecoveryStatus = { state: 'checking' | 'unavailable'; stage?: string; bytes?: string; totalBytes?: string }
 
 export async function recoveryStatus(file: File): Promise<RecoveryStatus | undefined> {
-  if (!recoveryEnabled() || recoveryDirectory() === undefined) return undefined
+  if (!recoveryEnabled() || !recoveryDeliveryEnabled()) return undefined
   const status = await prisma.mediaRecoveryJob.findFirst({ where: {
     userId: file.userId, fileId: file.id, sourceVersion: sourceVersion(file), policyVersion: RECOVERY_POLICY_VERSION,
     file: { status: 'active', deletedAt: null, user: { status: 'active' }, connectedAccount: { status: 'connected' } },

@@ -12,9 +12,7 @@ import {
   isLease,
   isTask,
   outputMimeForTask,
-  parseOutputOffset,
   parseOutputSession,
-  putOutputFailure,
   readJson,
   readOutputJson,
   validatePutOutput,
@@ -31,8 +29,8 @@ import {
   type SkipOptions,
   type UploadOutputOptions,
 } from './client-protocol.js'
-import { downloadDirect, uploadDirect, type TicketRequest } from './client-direct.js'
-import { receiveInput, uploadOutputFile } from './client-transfer.js'
+import { downloadDirect, uploadDirect, verifyDirect, type TicketRequest } from './client-direct.js'
+import { uploadOutputFile } from './client-transfer.js'
 
 export { CompressionWorkerError, outputMimeForTask }
 export type {
@@ -108,7 +106,6 @@ function heartbeatOptions(request: AbortSignal | CompressionHeartbeatOptions): C
 }
 
 export class CompressionWorkerClient {
-  private readonly relayUploads = new WeakSet<CompressionJob>()
   private readonly base: string
   private readonly apiTimeoutMs: number
   private readonly transferTimeoutMs: number
@@ -165,7 +162,6 @@ export class CompressionWorkerClient {
       throw new CompressionWorkerError('INPUT_UNAVAILABLE', response.status)
     }
     const job = claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
-    if (job?.task === 'video.compress' && response.headers.get('X-Review-Clip-Seconds') === '5') job.clips = true
     if (job && response.headers.get('X-Compression-Stages') === '1') job.stages = true
     return job
   }
@@ -197,16 +193,9 @@ export class CompressionWorkerClient {
   // WHY: Stream source bytes into a new private file; enforce the declared length without buffering the whole input, and remove partial files on failure or cancellation.
   async downloadInput({ job, destination, signal, onBytes }: DownloadInputOptions): Promise<void> {
     const expected = expectedInputBytes(job)
-    if (job.directS3 && await downloadDirect({ expected, destination, onBytes, signal, timeoutMs: this.transferTimeoutMs,
+    if (!job.directS3 || !await downloadDirect({ expected, destination, onBytes, signal, timeoutMs: this.transferTimeoutMs,
       ticket: request => this.ticket({ job, signal }, request),
-    })) return
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/input`,
-      init: { method: 'GET', headers: { 'X-Worker-Lease': job.leaseToken, 'Accept-Encoding': 'identity' } },
-      signal, timeoutMs: this.transferTimeoutMs, code: 'INPUT_UNAVAILABLE',
-    })
-    onBytes?.(0)
-    await receiveInput(response, { expected, destination, onBytes })
+    })) throw new CompressionWorkerError('INPUT_UNAVAILABLE')
   }
 
   async skip({ job, reason, signal, detail }: SkipOptions): Promise<void> {
@@ -254,44 +243,21 @@ export class CompressionWorkerClient {
 
   async putOutput({ job, chunk, start, total, mimeType, signal }: PutOutputOptions): Promise<number> {
     validatePutOutput({ chunk, start, total, mimeType })
-    if (job.directS3 && !this.relayUploads.has(job)) {
-      const next = await uploadDirect({ chunk, start, total, signal, timeoutMs: this.transferTimeoutMs,
-        ticket: request => this.ticket({ job, signal }, request),
-      })
-      if (next !== null) return next
-      this.relayUploads.add(job)
-    }
-    const range = `bytes ${start}-${start + chunk.length - 1}/${total}`
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/output`,
-      init: {
-        method: 'PUT',
-        headers: { 'Content-Type': mimeType, 'Content-Range': range, 'X-Worker-Lease': job.leaseToken },
-        body: new Uint8Array(chunk),
-      },
-      signal, timeoutMs: this.transferTimeoutMs, code: 'OUTPUT_FAILED',
+    if (!job.directS3) throw new CompressionWorkerError('OUTPUT_FAILED')
+    const next = await uploadDirect({ chunk, start, total, signal, timeoutMs: this.transferTimeoutMs,
+      ticket: request => this.ticket({ job, signal }, request),
     })
-    if (!response.ok) {
-      const status = response.status
-      await discard(response)
-      throw putOutputFailure(status)
-    }
-    return parseOutputOffset(await readOutputJson(response), total)
+    if (next === null) throw new CompressionWorkerError('OUTPUT_FAILED')
+    return next
   }
 
-  async uploadClip(job: CompressionJob, { side, bytes, signal }: { side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }): Promise<void> {
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/clip/${side}`,
-      init: { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'X-Worker-Lease': job.leaseToken }, body: new Uint8Array(bytes) },
-      signal, timeoutMs: this.transferTimeoutMs, code: 'OUTPUT_FAILED',
-    })
-    if (!response.ok) throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
-  }
-
-  async complete(job: CompressionJob & { normalized?: boolean }, signal: AbortSignal): Promise<void> {
+  async complete(job: CompressionJob & { normalized: boolean; sourceDigest: string; outputDigest: string; repaired: boolean; partialFrames?: number }, signal: AbortSignal): Promise<void> {
+    if (!job.directS3 || !await verifyDirect({ digest: job.outputDigest, signal, timeoutMs: this.transferTimeoutMs,
+      ticket: request => this.ticket({ job, signal }, request),
+    })) throw new CompressionWorkerError('OUTPUT_FAILED')
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/complete`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify({ normalized: job.normalized }) },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify({ normalized: job.normalized, sourceDigest: job.sourceDigest, outputDigest: job.outputDigest, repaired: job.repaired, partialFrames: job.partialFrames }) },
       signal, timeoutMs: this.completeTimeoutMs, code: 'OUTPUT_FAILED',
     })
     await discard(response)

@@ -49,7 +49,7 @@ function structure(bytes: Buffer): number | null {
   }
 }
 
-function planGif(original: Buffer): GifPlan | null {
+export function planGif(original: Buffer): GifPlan | null {
   const frames = structure(original)
   if (frames !== null) return { bytes: original, frames, repaired: false }
   return planPrefix(original)

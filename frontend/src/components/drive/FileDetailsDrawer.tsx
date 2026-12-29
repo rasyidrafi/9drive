@@ -83,7 +83,7 @@ function SizeRow({ file, meta, fallback }: DetailFields) {
   const size = file.sizeBytes ?? meta?.sizeBytes
   return <DetailRow icon={Database} label="Size" value={<>
     <div>{hasText(size) ? formatBytes(size) : file.size ?? fallback}</div>
-    {meta?.compressed !== true && <CompressDetailsAction mimeType={file.mimeType} />}
+    {meta?.compressed !== true && <CompressDetailsAction mimeType={file.mimeType} name={file.name} />}
   </>} />
 }
 

@@ -13,8 +13,6 @@ type DispatchModule = {
 let loaded: Promise<DispatchModule> | undefined
 
 async function importModule(): Promise<DispatchModule> {
-  // WHY: A missing or broken dispatcher must fail the worker rather than silently
-  // WHY: falling back to built-in work on an external-only route.
   const specifier = '../workers/dispatch.js'
   const module = (await import(specifier)) as {
     dispatch?: unknown

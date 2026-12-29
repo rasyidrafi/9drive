@@ -273,7 +273,7 @@ test('apiFetch retains the HTTP status of a missing optional endpoint', async ()
 
 test('apiFetch resolves 204 mutation responses without parsing an empty JSON body', async () => {
   const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => new Response(null, { status: 204 }))
-  assert.equal(await apiFetch('/system/ai/builtins', { method: 'PATCH', body: JSON.stringify({ enabled: true }) }), undefined)
+  assert.equal(await apiFetch('/system/metadata', { method: 'PATCH', body: JSON.stringify({ enabled: true }) }), undefined)
   assert.equal(fetch.mock.calls.length, 1)
 })
 

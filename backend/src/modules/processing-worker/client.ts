@@ -1,8 +1,10 @@
+import { acknowledgeUpload, canAcknowledgePut } from '../workers/verify-upload.js'
 import { fetchInput } from '../workers/fetch-input.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ProcessingResources } from '../workers/host-resources.js'
 import { Readable } from 'node:stream'
-import { discard, jsonBody, readJson } from './http.js'
+import { createHash } from 'node:crypto'
+import { discard, jsonBody, readClaimJson, readJson } from './http.js'
 import {
   MIN_PROCESSING_CONCURRENCY,
   ProcessingWorkerError,
@@ -48,7 +50,6 @@ const LOCAL_HOSTS = new Set(['backend', 'localhost', '127.0.0.1', '[::1]'])
 const AUTHORIZATION_PREFIX = 'Bearer '
 const LEASE_HEADER = 'X-Worker-Lease'
 const JSON_CONTENT_TYPE = 'application/json'
-const OCTET_STREAM = 'application/octet-stream'
 const IDENTITY_ENCODING = 'identity'
 const WORKER_V2_PATH = '/worker/v2'
 const PROCESSING_SUFFIX = '/processing'
@@ -162,29 +163,22 @@ function leaseHeaders(contentType: string, job: ProcessingJob): Record<string, s
 
 async function sendOutputStream({
   url,
-  token,
-  job,
+  headers,
   source,
   signal,
   timeoutMs,
 }: {
   url: string
-  token: string
-  job: ProcessingJob
+  headers: Headers
   source: OutputSource
   signal: AbortSignal
   timeoutMs: number
 }): Promise<Response> {
-  const stream = source.handle.createReadStream({ autoClose: false })
+  const stream = source.handle.createReadStream({ autoClose: false, start: 0, end: Number(source.size) - 1 })
   const init: RequestInit & { duplex: 'half' } = {
     method: 'PUT',
-    headers: {
-      Authorization: `${AUTHORIZATION_PREFIX}${token}`,
-      [LEASE_HEADER]: job.leaseToken,
-      'Content-Type': OCTET_STREAM,
-      'Content-Length': source.size.toString(),
-      'Accept-Encoding': IDENTITY_ENCODING,
-    },
+    credentials: 'omit',
+    headers,
     body: Readable.toWeb(stream),
     duplex: 'half',
     redirect: 'error',
@@ -197,6 +191,51 @@ async function sendOutputStream({
     throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
   } finally {
     stream.destroy()
+  }
+}
+
+async function outputDigest(source: OutputSource, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  let size = BigInt(0)
+  try {
+    const DIGEST_BUFFER_BYTES = 65536
+    const buffer = Buffer.allocUnsafe(DIGEST_BUFFER_BYTES)
+    while (size < source.size) {
+      if (signal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
+      const { bytesRead } = await source.handle.read(buffer, 0, buffer.length, Number(size))
+      if (bytesRead === 0) throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
+      size += BigInt(bytesRead)
+      if (size > source.size) throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+    if (size !== source.size) throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
+    return hash.digest('hex')
+  } catch {
+    throw new ProcessingWorkerError(signal.aborted ? ERROR_LEASE_LOST : ERROR_OUTPUT_FAILED)
+  }
+}
+
+function signedOutputHeaders(value: unknown): Headers {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
+  const headers = new Headers()
+  for (const [name, val] of Object.entries(value)) {
+    if (typeof val !== 'string' || ['authorization', 'x-worker-lease', 'cookie', 'proxy-authorization'].includes(name.toLowerCase())) throw new Error()
+    headers.set(name, val)
+  }
+  return headers
+}
+
+function signedOutput(value: unknown): { url: string; headers: Headers } {
+  try {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
+    const record = value as Record<string, unknown>
+    if (typeof record.url !== 'string') throw new Error()
+    const url = new URL(record.url)
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error()
+    const headers = signedOutputHeaders(record.headers)
+    return { url: url.toString(), headers }
+  } catch {
+    throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
   }
 }
 
@@ -267,7 +306,7 @@ export class ProcessingWorkerClient {
       await discard(response)
       throw new ProcessingWorkerError(ERROR_INPUT_UNAVAILABLE, response.status)
     }
-    return claimFrom(await readJson(response, ERROR_INPUT_UNAVAILABLE))
+    return claimFrom(await readClaimJson(response, ERROR_INPUT_UNAVAILABLE))
   }
 
   async renew(
@@ -336,6 +375,7 @@ export class ProcessingWorkerClient {
     validateRange(options)
     const range = `bytes=${options.start}-${options.end}`
     return await fetchInput({ range, signal: options.signal, timeoutMs: this.transferTimeoutMs }, {
+      rejectTicket: status => failure(status, { leased: true, code: ERROR_INPUT_UNAVAILABLE }),
       request: headers => this.request({
         path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
         headers: { ...headers, [LEASE_HEADER]: job.leaseToken, Range: range, 'Accept-Encoding': IDENTITY_ENCODING },
@@ -344,7 +384,7 @@ export class ProcessingWorkerClient {
       receive: async response => {
         if (response.status !== HTTP.PARTIAL_CONTENT) {
           await discard(response)
-          throw failure(response.status, { leased: true, code: ERROR_INPUT_UNAVAILABLE })
+          throw new ProcessingWorkerError(ERROR_INPUT_UNAVAILABLE, response.status)
         }
         return await receiveRange(response, options)
       },
@@ -362,6 +402,7 @@ export class ProcessingWorkerClient {
   }): Promise<void> {
     const expected = expectedInputBytes(job)
     await fetchInput({ signal, timeoutMs: this.transferTimeoutMs }, {
+      rejectTicket: status => failure(status, { leased: true, code: ERROR_INPUT_UNAVAILABLE }),
       request: headers => this.request({
         path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
         headers: { ...headers, [LEASE_HEADER]: job.leaseToken, 'Accept-Encoding': IDENTITY_ENCODING },
@@ -386,24 +427,49 @@ export class ProcessingWorkerClient {
     if (!isOutputName(name)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
     const source = await openOutputSource(filePath)
     try {
+      await this.uploadOutputSource({ job, name, signal, source })
+    } catch (error) {
+      if (error instanceof ProcessingWorkerError) throw error
+      throw new ProcessingWorkerError(signal.aborted ? ERROR_LEASE_LOST : ERROR_OUTPUT_FAILED)
+    } finally {
+      await source.handle.close().catch(() => undefined)
+    }
+  }
+
+  private async uploadOutputSource({ job, name, signal, source }: {
+    job: ProcessingJob; name: string; signal: AbortSignal; source: OutputSource
+  }): Promise<void> {
       if (signal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
-      const url = `${this.base}/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
+      if (source.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
+      const bytes = Number(source.size)
+      const digest = await outputDigest(source, signal)
+      const path = `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
+      const post = async (action: 'sign' | 'ack', verifiedEtag?: string): Promise<Response> => await this.request({
+        path, method: 'POST', headers: leaseHeaders(JSON_CONTENT_TYPE, job),
+        body: jsonBody({ action, bytes, digest, verifiedEtag }, ERROR_OUTPUT_FAILED),
+        signal, timeoutMs: this.apiTimeoutMs, code: ERROR_OUTPUT_FAILED, leased: true,
+      })
+      const signed = await post('sign')
+      if (!signed.ok) {
+        await discard(signed)
+        throw failure(signed.status, { leased: true, code: ERROR_OUTPUT_FAILED })
+      }
+      const { url, headers } = signedOutput(await readJson(signed, ERROR_OUTPUT_FAILED))
       const response = await sendOutputStream({
         url,
-        token: this.token,
-        job,
+        headers,
         source,
         signal,
         timeoutMs: this.transferTimeoutMs,
       })
-      if (!response.ok) {
+      if (!canAcknowledgePut(response, headers)) {
         const status = response.status
         await discard(response)
-        throw failure(status, { leased: true, code: ERROR_OUTPUT_FAILED })
+        throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED, status)
       }
       await discard(response)
-    } finally {
-      await source.handle.close().catch(() => undefined)
-    }
+      const ack = await acknowledgeUpload({ bytes, digest, signal }, etag => post('ack', etag))
+      await discard(ack)
+      if (ack.status !== HTTP.NO_CONTENT) throw failure(ack.status, { leased: true, code: ERROR_OUTPUT_FAILED })
   }
 }

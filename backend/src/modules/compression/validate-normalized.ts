@@ -1,4 +1,4 @@
-import { maxImageBytes } from './policy.js'
+import { maxBufferedImageBytes } from './policy.js'
 import type { Asset } from './validate.js'
 import { prepareImage } from './raster-source.js'
 import { verifyMovie } from './validate-normalized-movie.js'
@@ -18,7 +18,7 @@ function inspect(bytes: Buffer, mime: string) {
 }
 
 async function verifyImage({ source, output, expectedHash, signal }: Validation) {
-  if (output.size > maxImageBytes) unsafe()
+  if (output.size > maxBufferedImageBytes) unsafe()
   const { image, meta, pages, bytes: sourceBytes } = await prepareImage(source, signal)
   const { bytes, hash } = await collect(output, signal)
   if (hash !== expectedHash) unsafe()
@@ -26,7 +26,7 @@ async function verifyImage({ source, output, expectedHash, signal }: Validation)
   if (pages > 1 && expected !== 'webp') unsafe()
   const candidate = await decodeImage({ bytes, expected, frames: pages, signal })
   if (pages > 1) {
-    if (!sourceBytes) unsafe()
+    if (sourceBytes === undefined) unsafe()
     const original = await decodeImage({ bytes: sourceBytes, expected: meta.format, frames: pages, signal })
     validateAnimationShape({ source: meta, output: candidate.meta, sourceFrames: pages, outputFrames: pages })
     await compareDecodedPixels({ source: original, output: candidate, frames: pages, lossless: false, signal })

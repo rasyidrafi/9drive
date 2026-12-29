@@ -3,6 +3,8 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import type { File } from '@prisma/client'
 import type { Response } from 'express'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 
 const SECOND_MS = 1000
 const MAX_SECONDS = 90
@@ -10,7 +12,7 @@ export type InputGrant = { file: File; leaseExpiresAt: Date | null; range?: stri
 
 function permits(url: URL, { range, etag }: Pick<InputGrant, 'range' | 'etag'>) {
   const headers = url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
-  return url.protocol === 'https:' && !url.username && !url.password &&
+  return url.protocol === 'https:' && !url.username && !url.password && Boolean(url.searchParams.get('X-Amz-Signature')) &&
     (range === undefined || headers.includes('range')) && (etag === undefined || headers.includes('if-match'))
 }
 
@@ -31,9 +33,8 @@ export async function signedInput({ file, leaseExpiresAt, range, etag }: InputGr
 }
 
 export async function offerInput(res: Response, grant: InputGrant & { check: () => Promise<unknown> }) {
-  if (res.req.get('X-9Drive-Input') !== 's3') return false
   const ticket = await signedInput(grant).catch(() => null)
-  if (!ticket) return false
+  if (!ticket) throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'PROCESSING_INPUT_UNAVAILABLE', 'Processing input unavailable.')
   await grant.check()
   res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
   return true

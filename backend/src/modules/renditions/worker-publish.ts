@@ -6,7 +6,7 @@ import { mediaConfig } from '../../config/media.js'
 import { readManifest, syncDirectory, writeJsonAtomic, type Manifest } from './queue.js'
 import { flushTree, relativeOutputs, treeBytes } from './worker-fs.js'
 import { loadCurrentSource } from './worker-render.js'
-import { DIRECT_PREFIX_SIZE, jobLimit } from './worker-settings.js'
+import { jobLimit } from './worker-settings.js'
 import type { JobExecutionContext, RenderedJob, StagedJob } from './worker-types.js'
 
 // WHY: Cached 'original' decisions still occupy space, even without media outputs.
@@ -56,8 +56,7 @@ function logPublished(ctx: JobExecutionContext, staged: StagedJob): void {
     kind: ctx.job.kind,
     queueMs: manifest.queueMs,
     renderMs: manifest.renderMs,
-    outputBytes: staged.bytes,
-    stagedBytes: staged.direct ? DIRECT_PREFIX_SIZE : Number(staged.source.sizeBytes),
+    receiptBytes: staged.bytes,
     attempts: ctx.job.attempts,
   }
   process.stdout.write(`${format('[renditions] published', summary)}\n`)

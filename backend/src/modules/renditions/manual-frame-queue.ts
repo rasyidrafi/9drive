@@ -1,23 +1,21 @@
 import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
 import { sourceVersion } from '../media/version.js'
 import { manualFrameKind, maxInputBytes, setting } from './queue.js'
 import { renderRemoteFrame } from './remote-render.js'
 import type { RemoteDispatcher } from './remote-types.js'
-import type { StageSourceOptions } from './source.js'
 import { guardWork } from './worker-guard.js'
 
 type SourceFile = File & { connectedAccount: ConnectedAccount }
 export type ManualFrameDependencies = {
-  stageSource: (file: SourceFile, options: StageSourceOptions) => Promise<void>
   dispatch?: RemoteDispatcher
   ownsLock?: () => Promise<boolean>
 }
 type Claim = { fileId: string; requestId: string; source: string; timestampMs: number; token: string; attempts: number }
-type FrameOutput = { thumbnail: Buffer; poster: Buffer }
+type FrameOutput = import('./remote-artifacts.js').FrameReceipts
 type Publication = { claim: Claim; output: FrameOutput; signal: AbortSignal }
 
 const TOKEN_BYTES = 32
@@ -147,7 +145,7 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
       throw new Error('frame request is no longer valid')
     }
     await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: {
-      thumbnail: Uint8Array.from(output.thumbnail), poster: Uint8Array.from(output.poster), version, timestampMs: claim.timestampMs, ...clearRequest,
+      thumbnailReceipt: output.thumbnail, posterReceipt: output.poster, version, timestampMs: claim.timestampMs, ...clearRequest,
     } })
     await tx.file.update({ where: { id: claim.fileId }, data: {
       thumbnailOverrideVersion: version, thumbnailOverrideSource: claim.source,
@@ -199,7 +197,8 @@ type FrameAttempt = { claim: Claim; deps: ManualFrameDependencies; run: ClaimRun
 
 function isStageableSource(file: SourceFile): boolean {
   const kind = manualFrameKind(file)
-  return isOwnedConnectedSource(file) && file.connectedAccount.id === file.connectedAccountId
+  return file.provider === 's3' && Number.isSafeInteger(Number(file.sizeBytes))
+    && isOwnedConnectedSource(file) && file.connectedAccount.id === file.connectedAccountId
     && file.sizeBytes > EMPTY_SOURCE_BYTES && kind !== undefined
     && file.sizeBytes <= BigInt(maxInputBytes(kind === 'video' ? 'video' : 'image'))
 }
@@ -214,14 +213,9 @@ async function loadClaimSource(db: PrismaClient, { claim, run }: FrameAttempt): 
   return file
 }
 
-// WHY: Leave MEDIUMBLOB headroom and retain previous active bytes if the output is invalid.
-function isBoundedFrame(value: unknown): value is Buffer {
-  return Buffer.isBuffer(value) && value.length > 0 && value.length <= MAX_FRAME_BYTES
-}
-
 async function renderRemoteClaim(
   attempt: FrameAttempt,
-  { file, input, scratch }: { file: SourceFile; input: string; scratch: string },
+  { file, scratch }: { file: SourceFile; scratch: string },
 ): Promise<FrameOutput> {
   const { claim, deps, run } = attempt
   const dispatch = deps.dispatch
@@ -230,8 +224,7 @@ async function renderRemoteClaim(
     dispatch,
     userId: file.userId,
     task: 'video.frame',
-    input,
-    ...(file.provider === 's3' && { sourceRef: { id: file.id, version: sourceVersion(file), size: Number(file.sizeBytes) } }),
+    sourceRef: { id: file.id, version: sourceVersion(file), size: Number(file.sizeBytes) },
     scratch,
     outputDir: scratch,
     params: {
@@ -258,18 +251,10 @@ async function renderRemoteClaim(
 }
 
 async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: SourceFile; scratch: string }): Promise<FrameOutput> {
-  const { deps, run } = attempt
-  const input = path.join(scratch, 'source')
-  if (file.provider !== 's3') {
-    await run.guarded(deps.stageSource(file, { destination: input, signal: run.signal }))
-    const staged = await lstat(input)
-    if (!staged.isFile() || BigInt(staged.size) !== file.sizeBytes) throw new Error('invalid staged source')
-  }
+  const { run } = attempt
   const current = await run.guarded(attempt.db.file.findUnique({ where: { id: attempt.claim.fileId }, include: { connectedAccount: true } }))
   if (!isCurrentSource(current, attempt.claim) || !isStageableSource(current) || await requiresRecoveryPresentation(current)) throw new Error('source unavailable')
-  const result = await run.guarded(renderRemoteClaim(attempt, { file, input, scratch }))
-  if (!isBoundedFrame(result.thumbnail) || !isBoundedFrame(result.poster)) throw new Error('invalid frame output')
-  return result
+  return await run.guarded(renderRemoteClaim(attempt, { file, scratch }))
 }
 
 // DESIGN: False means cancelled work did not stop; exit the worker.

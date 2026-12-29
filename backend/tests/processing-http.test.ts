@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, onTestFinished, spyOn, test } from 'bun:test'
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { Prisma } from '@prisma/client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -24,6 +25,8 @@ Object.assign(process.env, {
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { tokenHash } = require('../src/modules/workers/runtime.js') as typeof import('../src/modules/workers/runtime.js')
+const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
+const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 
 type Row = Record<string, any>
@@ -34,6 +37,23 @@ let currentWorker: Row
 let root: string
 let base: string
 let server: Server
+let sourceFile: Row
+const outputSizes = new Map<string, number>()
+let headSizeOffset = 0
+let onHead: (() => void) | undefined
+const digest = 'a'.repeat(64)
+const fileForInput = (size = 5n) => ({ id: 'source', userId: OWNER_ID, connectedAccountId: 'account', provider: 's3',
+  providerFileId: 'original', sizeBytes: size, checksum: null, mimeType: 'image/jpeg', status: 'active', deletedAt: null,
+  compressedVersion: null, connectedAccount: { id: 'account', userId: OWNER_ID, status: 'connected', provider: 's3' } })
+async function writeSource() {
+  await writeFile(join(root, 'processing-v2', JOB_ID, 'source.json'), JSON.stringify({
+    id: sourceFile.id, version: sourceVersion(sourceFile as never), etag: '"fixture-etag"',
+  }))
+}
+async function ticket(lease: string, name: string, bytes: number, action: 'sign' | 'ack' = 'sign') {
+  if (action === 'ack') outputSizes.set(name, bytes)
+  return await call('POST', `/jobs/${JOB_ID}/output/${name}`, { token: TOKEN, lease, body: { action, bytes, digest } })
+}
 
 function matchesJob(job: Row, where: Row): boolean {
   if (where.id !== undefined && job.id !== where.id) return false
@@ -61,6 +81,13 @@ function applyData(job: Row, data: Row) {
 }
 
 const db = {
+  file: {
+    findFirst: async ({ where }: Row) => sourceFile?.id === where.id && sourceFile?.userId === where.userId &&
+      sourceFile?.connectedAccountId === where.connectedAccountId && sourceFile?.providerFileId === where.providerFileId ? sourceFile : null,
+  },
+  privateArtifact: {
+    upsert: async ({ create }: Row) => ({ ...create, deleteAfter: null }),
+  },
   registeredWorker: {
     findFirst: async ({ where }: Row) => {
       const row = [...workers.values()].find(worker =>
@@ -141,8 +168,7 @@ function addJob() {
     priority: 2,
     workerId: null,
     targetWorkerId: null,
-    executionMode: 'automatic',
-    fallbackAt: new Date(now.getTime() + 60_000),
+    executionMode: 'external-only',
     leaseHash: null,
     leaseExpiresAt: null,
     attempt: 0,
@@ -166,11 +192,12 @@ function heartbeatBody(overrides: Row = {}) {
 async function call(
   method: string,
   path: string,
-  options: { token?: string; lease?: string; body?: unknown; raw?: string } = {},
+  options: { token?: string; lease?: string; range?: string; body?: unknown; raw?: string } = {},
 ) {
   const headers: Record<string, string> = {}
   if (options.token !== undefined) headers.Authorization = `Bearer ${options.token}`
   if (options.lease !== undefined) headers['X-Worker-Lease'] = options.lease
+  if (options.range !== undefined) headers.Range = options.range
   let body: string | undefined
   if (options.raw !== undefined) {
     headers['Content-Type'] = 'application/octet-stream'
@@ -201,6 +228,22 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'processing-http-'))
   process.env.RENDITION_ROOT = root
   const { processingRouter } = require('../src/modules/workers/processing.routes.js') as typeof import('../src/modules/workers/processing.routes.js')
+  const encrypted = encryptText('fixture')
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ region: 'us-east-1',
+    endpoint: 'https://storage.example.test', forcePathStyle: true, bucket: 'fixture',
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted }))
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: Row) =>
+    sourceFile?.id === where.id && sourceFile?.userId === where.userId && sourceFile?.provider === where.provider ? sourceFile : null)
+  spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    onHead?.()
+    const key = command.input.Key!
+    const name = key.split('/').at(-2)!
+    const actualDigest = key.split('/').at(-1)!
+    const mime = name.endsWith('.m4s') ? 'video/iso.segment' : name.endsWith('.mp4') ? 'video/mp4' : name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'image/webp'
+    return { ContentLength: (outputSizes.get(name) ?? 0) + headSizeOffset, ContentType: mime,
+      ChecksumSHA256: Buffer.from(actualDigest, 'hex').toString('base64'), $metadata: { httpStatusCode: 200 } }
+  }) as typeof S3Client.prototype.send)
   Reflect.set(prisma, '$transaction', async (run: (tx: unknown) => Promise<unknown>) => run(db))
   Reflect.set(prisma.registeredWorker, 'findFirst', db.registeredWorker.findFirst)
   Reflect.set(prisma.registeredWorker, 'updateMany', db.registeredWorker.updateMany)
@@ -227,7 +270,11 @@ beforeEach(async () => {
   const workspace = join(root, 'processing-v2', JOB_ID)
   await rm(workspace, { recursive: true, force: true })
   await mkdir(join(workspace, 'output'), { recursive: true })
-  await writeFile(join(workspace, 'input'), 'hello')
+  sourceFile = fileForInput()
+  outputSizes.clear()
+  headSizeOffset = 0
+  onHead = undefined
+  await writeSource()
 })
 
 afterAll(async () => {
@@ -282,7 +329,6 @@ test('strict builtin-only routing never dispatches to an external worker', async
   const job = jobs.get(JOB_ID)
   assert.ok(job)
   job.executionMode = 'builtin-only'
-  job.fallbackAt = new Date(0)
   assert.equal((await heartbeat()).status, 200)
   assert.deepEqual((await claim()).json(), { job: null })
 })
@@ -313,54 +359,109 @@ test('claim leases one job, hashes the token and enforces capacity', async () =>
   assert.deepEqual(second.json(), { job: null })
 })
 
-test('input and output stay lease-bound and output names stay flat', async () => {
+test('input and output use lease-bound direct HTTPS tickets and reject legacy bytes', async () => {
   assert.equal((await heartbeat()).status, 200)
-  const leased = (await claim()).json().job
-  const lease = leased.leaseToken as string
-
+  const lease = (await claim()).json().job.leaseToken as string
   const input = await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease })
   assert.equal(input.status, 200)
-  assert.equal(input.text, 'hello')
-  assert.equal(input.headers.get('content-type'), 'application/octet-stream')
-  assert.equal(input.headers.get('content-length'), '5')
-
-  const stale = await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease: 'wrong-lease' })
-  assert.equal(stale.status, 409)
-  assert.equal(stale.json().code, 'LEASE_STALE')
-
-  const output = await call('PUT', `/jobs/${JOB_ID}/output/segment-0001.ts`, {
-    token: TOKEN, lease, raw: 'abc',
-  })
-  assert.equal(output.status, 200)
-  assert.deepEqual(output.json(), {})
-  assert.equal(await readFile(join(root, 'processing-v2', JOB_ID, 'output', 'segment-0001.ts'), 'utf8'), 'abc')
-
-  const traversal = await call('PUT', `/jobs/${JOB_ID}/output/%2e%2e%2foutside`, {
-    token: TOKEN, lease, raw: 'bad',
-  })
-  assert.equal(traversal.status, 400)
-  assert.equal(traversal.json().code, 'VALIDATION_ERROR')
-
-  const completed = await call('POST', `/jobs/${JOB_ID}/complete`, {
-    token: TOKEN, lease, body: { result: { ok: true } },
-  })
+  assert.equal(input.headers.get('x-9drive-input'), 's3')
+  const inputUrl = new URL(input.json().url)
+  assert.equal(inputUrl.protocol, 'https:')
+  assert.equal(inputUrl.hostname, 'storage.example.test')
+  assert.ok(inputUrl.searchParams.get('X-Amz-Signature'))
+  assert.match(inputUrl.searchParams.get('X-Amz-SignedHeaders')!, /if-match/)
+  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease: 'wrong-lease' })).status, 409)
+  assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/frame.webp`, { token: TOKEN, lease, raw: 'media' })).status, 404)
+  assert.equal((await call('POST', `/jobs/${JOB_ID}/output/frame.webp`, { token: TOKEN, lease, raw: 'media' })).status, 400)
+  assert.equal((await call('POST', `/jobs/${JOB_ID}/output/%2e%2e%2foutside`, { token: TOKEN, lease, body: { action: 'sign', bytes: 3, digest } })).status, 400)
+  const signed = await ticket(lease, 'frame.webp', 3)
+  assert.equal(signed.status, 200)
+  const signedUrl = new URL(signed.json().url)
+  assert.equal(signedUrl.protocol, 'https:')
+  assert.equal(signedUrl.hostname, 'storage.example.test')
+  assert.ok(signedUrl.searchParams.get('X-Amz-Signature'))
+  assert.equal((await ticket(lease, 'frame.webp', 3, 'ack')).status, 204)
+  const receipt = JSON.parse(await readFile(join(root, 'processing-v2', JOB_ID, 'output', 'frame.webp'), 'utf8'))
+  assert.equal(receipt.bytes, 3)
+  assert.equal(receipt.digest, digest)
+  assert.equal(receipt.mime, 'image/webp')
+  assert.equal(receipt.key, `.9drive-private/processing/${JOB_ID}/frame.webp/${digest}`)
+  const completed = await call('POST', `/jobs/${JOB_ID}/complete`, { token: TOKEN, lease, body: { result: { image: 'frame.webp' } } })
   assert.equal(completed.status, 200)
-  assert.deepEqual(completed.json(), {})
-  const storedJob = jobs.get(JOB_ID)
-  assert.ok(storedJob)
-  assert.equal(storedJob.status, 'completed')
-  assert.deepEqual(storedJob.result, { ok: true })
-
-  const renew = await call('POST', `/jobs/${JOB_ID}/renew`, {
-    token: TOKEN, lease, body: { progressPercent: 50 },
-  })
-  assert.equal(renew.status, 409)
-  assert.equal(renew.json().code, 'LEASE_STALE')
+  assert.equal(jobs.get(JOB_ID)?.status, 'completed')
+  assert.equal((await call('POST', `/jobs/${JOB_ID}/renew`, { token: TOKEN, lease, body: { progressPercent: 50 } })).status, 409)
 })
 
-test('video output accepts more than 64 files and enforces configured byte boundaries', async () => {
-  const job = jobs.get(JOB_ID)
-  assert.ok(job)
+
+test('acknowledgements reject failed HEAD, source revocation and lease loss without writing a receipt', async () => {
+  assert.equal((await heartbeat()).status, 200)
+  const lease = (await claim()).json().job.leaseToken as string
+  const receipt = join(root, 'processing-v2', JOB_ID, 'output', 'frame.webp')
+  headSizeOffset = 1
+  assert.notEqual((await ticket(lease, 'frame.webp', 3, 'ack')).status, 204)
+  await assert.rejects(readFile(receipt), { code: 'ENOENT' })
+  headSizeOffset = 0
+  const oldFile = sourceFile
+  onHead = () => { sourceFile = { ...sourceFile, providerFileId: 'replaced' } }
+  assert.notEqual((await ticket(lease, 'frame.webp', 3, 'ack')).status, 204)
+  await assert.rejects(readFile(receipt), { code: 'ENOENT' })
+  sourceFile = oldFile
+  onHead = () => { jobs.get(JOB_ID)!.status = 'cancelled' }
+  assert.notEqual((await ticket(lease, 'frame.webp', 3, 'ack')).status, 204)
+  await assert.rejects(readFile(receipt), { code: 'ENOENT' })
+})
+
+test('input and output signing recheck recovery authorization before returning a ticket', async () => {
+  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  const originalRecovery = prisma.mediaRecoveryJob.findFirst
+  const originalConfig = prisma.s3StorageConfig.findFirstOrThrow
+  let restricted = false
+  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null)
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async (...args: unknown[]) => {
+    restricted = true
+    return await Reflect.apply(originalConfig, prisma.s3StorageConfig, args)
+  })
+  try {
+    assert.equal((await heartbeat()).status, 200)
+    const lease = (await claim()).json().job.leaseToken as string
+    assert.notEqual((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease })).status, 200)
+    restricted = false
+    assert.notEqual((await ticket(lease, 'frame.webp', 3)).status, 200, 'a revoked recovery decision must prevent output ticket delivery')
+  } finally {
+    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', originalRecovery)
+    Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
+    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
+  }
+})
+
+test('AI output signing fails if its producer is revoked during presigning', async () => {
+  const { env } = await import('../src/config/env.js')
+  const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
+  const previous = env.AI_ENABLED
+  const originalConfig = prisma.s3StorageConfig.findFirstOrThrow
+  env.AI_ENABLED = true
+  Object.assign(jobs.get(JOB_ID)!, { task: 'ai.preview', params: {}, inputBytes: 5n })
+  currentWorker.processingGrants = ['ai.preview']
+  registerPreviewCheck(JOB_ID, async () => {})
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async (...args: unknown[]) => {
+    discardPreviewCheck(JOB_ID)
+    return await Reflect.apply(originalConfig, prisma.s3StorageConfig, args)
+  })
+  try {
+    assert.equal((await heartbeat({ tasks: ['ai.preview'] })).status, 200)
+    const lease = (await claim()).json().job.leaseToken as string
+    assert.notEqual((await ticket(lease, 'frame.webp', 3)).status, 200)
+  } finally {
+    env.AI_ENABLED = previous
+    discardPreviewCheck(JOB_ID)
+    Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
+  }
+})
+
+test('video receipts support more than 64 files and enforce file and total byte ceilings', async () => {
+  const job = jobs.get(JOB_ID)!
   job.task = 'video.rendition'
   currentWorker.processingGrants = ['video.rendition']
   currentWorker.processingTasks = ['video.rendition']
@@ -369,27 +470,38 @@ test('video output accepts more than 64 files and enforces configured byte bound
   try {
     assert.equal((await heartbeat({ tasks: ['video.rendition'] })).status, 200)
     const lease = (await claim()).json().job.leaseToken as string
-    for (let index = 0; index < 70; index++) {
-      const result = await call('PUT', `/jobs/${JOB_ID}/output/seg-${index}.m4s`, { token: TOKEN, lease, raw: 'x' })
-      assert.equal(result.status, 200)
+    const names = ['master.m3u8', '720p-playlist.m3u8', '720p-init.mp4',
+      ...Array.from({ length: 67 }, (_, index) => `720p-segment-${String(index).padStart(4, '0')}.m4s`)]
+    for (const name of names) {
+      const result = await ticket(lease, name, 1, 'ack')
+      assert.equal(result.status, 204, `receipt ${name}`)
     }
-    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/large.mp4`, { token: TOKEN, lease, raw: 'xxxx' })).status, 413)
-    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/last.m4s`, { token: TOKEN, lease, raw: 'xx' })).status, 200)
-    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/extra.m4s`, { token: TOKEN, lease, raw: 'x' })).status, 413)
-    assert.equal((await call('PUT', `/jobs/${JOB_ID}/output/last.m4s`, { token: TOKEN, lease, raw: 'x' })).status, 200)
+    const { validateVideoResult } = await import('../src/modules/renditions/remote-artifacts.js')
+    const verified = await validateVideoResult({ directory: join(root, 'processing-v2', JOB_ID, 'output'),
+      result: { state: 'ready', hls: 'master.m3u8' }, maxBytes: 72, signal: new AbortController().signal })
+    assert.equal(verified.rendered.hls, 'master.m3u8')
+    assert.equal(verified.names.length, 70)
+    assert.equal((await ticket(lease, 'large.mp4', 4)).status, 413)
+    assert.equal((await ticket(lease, 'last.m4s', 2, 'ack')).status, 204)
+    assert.equal((await ticket(lease, 'extra.m4s', 1)).status, 413)
+    assert.equal((await ticket(lease, 'last.m4s', 1, 'ack')).status, 204)
+    assert.equal((await ticket(lease, 'extra.m4s', 1, 'ack')).status, 204)
   } finally {
     delete process.env.VIDEO_OUTPUT_FILE_BYTES
     delete process.env.VIDEO_OUTPUT_TOTAL_BYTES
   }
 })
 
-test('non-video output retains the 64-file limit', async () => {
+test('non-video output retains the 64-receipt limit and rejects malformed receipt files', async () => {
   assert.equal((await heartbeat()).status, 200)
   const lease = (await claim()).json().job.leaseToken as string
   const output = join(root, 'processing-v2', JOB_ID, 'output')
-  for (let index = 0; index < 64; index++) await writeFile(join(output, `file-${index}`), 'x')
-  const result = await call('PUT', `/jobs/${JOB_ID}/output/extra.webp`, { token: TOKEN, lease, raw: 'x' })
-  assert.equal(result.status, 413)
+  const receipt = JSON.stringify({ key: 'fixture', bytes: 1, digest, mime: 'image/webp' })
+  for (let index = 0; index < 64; index++) await writeFile(join(output, `file-${index}`), receipt)
+  assert.equal((await ticket(lease, 'extra.webp', 1)).status, 413)
+  await rm(join(output, 'file-0'))
+  await writeFile(join(output, 'bad'), 'legacy raw bytes')
+  assert.equal((await ticket(lease, 'extra.webp', 1)).status, 413)
 })
 
 test('complete refuses while another process holds the workspace lock', async () => {
@@ -416,137 +528,73 @@ test('priority aging promotes old low-priority jobs', async () => {
 })
 
 
-test('range-only AI preview requires an explicit capable worker and live producer and lease', async () => {
+test('AI range preview requires worker capability, live producer and signed range tickets', async () => {
   const { env } = await import('../src/config/env.js')
   const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
-  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
-  const size = 10 * 1024 ** 3
+  const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
   const previous = env.AI_ENABLED
   env.AI_ENABLED = true
-  onTestFinished(() => { env.AI_ENABLED = previous; discardRange(JOB_ID) })
-  const row = jobs.get(JOB_ID)
-  assert.ok(row)
-  Object.assign(row, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: size }, inputBytes: BigInt(size) })
+  onTestFinished(() => { env.AI_ENABLED = previous; discardRange(JOB_ID); discardPreviewCheck(JOB_ID) })
+  const size = 10 * 1024 ** 3
+  sourceFile = { ...fileForInput(BigInt(size)), mimeType: 'video/mp4' }
+  await writeSource()
+  Object.assign(jobs.get(JOB_ID)!, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: size }, inputBytes: BigInt(size) })
   currentWorker.processingGrants = ['ai.preview']
-  await rm(join(root, 'processing-v2', JOB_ID, 'input'))
-  let reads = 0
-  let checks = 0
-  const producer = new AbortController()
-  registerRange(JOB_ID, {
-    size, signal: producer.signal,
-    check: async () => { checks++ },
-    read: async ({ start, end, total }) => {
-      assert.equal(start, size - 4)
-      assert.equal(end, size - 1)
-      assert.equal(total, size)
-      await new Promise(resolve => setTimeout(resolve, 20))
-      reads++
-      return Buffer.from('tail')
-    },
-  })
-  const tasks = ['ai.preview']
-  assert.equal((await heartbeat({ tasks })).status, 200)
+  let checks = 0, previews = 0
+  registerRange(JOB_ID, { size, signal: new AbortController().signal, check: async () => { checks++ } })
+  registerPreviewCheck(JOB_ID, async () => { previews++ })
+  assert.equal((await heartbeat({ tasks: ['ai.preview'] })).status, 200)
   assert.equal((await claim()).json().job, null)
   const capabilities = { tasks: [{ task: 'ai.preview', rangeInput: true, maxInputBytes: '8388608' }] }
-  assert.equal((await heartbeat({ tasks, capabilities })).status, 200)
-  const client = new ProcessingWorkerClient(base, TOKEN)
-  const signal = new AbortController().signal
-  const leased = await client.claim(signal, '8388608')
-  assert.ok(leased)
-  const options = { start: size - 4, end: size - 1, total: size, signal }
-  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease: leased.leaseToken })).status, 416)
-  await assert.rejects(client.readRange({ ...leased, leaseToken: 'wrong-lease' }, options))
-  assert.equal((await client.readRange(leased, options)).toString(), 'tail')
-  assert.equal(checks, 2)
+  assert.equal((await heartbeat({ tasks: ['ai.preview'], capabilities })).status, 200)
+  const lease = (await claim()).json().job.leaseToken as string
+  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease })).status, 416)
+  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease: 'wrong', range: `bytes=${size - 4}-${size - 1}` })).status, 409)
+  const response = await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: `bytes=${size - 4}-${size - 1}` })
+  assert.equal(response.status, 200)
+  const url = new URL(response.json().url)
+  assert.equal(url.protocol, 'https:')
+  assert.match(url.searchParams.get('X-Amz-SignedHeaders')!, /range/)
+  assert.match(url.searchParams.get('X-Amz-SignedHeaders')!, /if-match/)
+  assert.ok(checks >= 1 && previews >= 2)
+  discardPreviewCheck(JOB_ID)
+  assert.notEqual((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: `bytes=0-3` })).status, 200)
+  registerPreviewCheck(JOB_ID, async () => {})
   discardRange(JOB_ID)
-  await assert.rejects(client.readRange(leased, options))
-  assert.equal(reads, 1)
+  assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: `bytes=0-3` })).status, 416)
 })
 
-
-test('range relay rejects bytes when recovery becomes restricted during the read', async () => {
+test('revoked source or recovery access prevents new direct range tickets', async () => {
   const { env } = await import('../src/config/env.js')
   const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
-  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
-  const { sourceVersion } = await import('../src/modules/media/version.js')
+  const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
   const previous = env.AI_ENABLED
   const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findFile = prisma.file.findFirst
   const findRecovery = prisma.mediaRecoveryJob.findFirst
   env.AI_ENABLED = true
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   let restricted = false
-  const file = { id: 'file', userId: OWNER_ID, connectedAccountId: 'account', provider: 's3', providerFileId: 'key',
-    mimeType: 'video/mp4', sizeBytes: 4n, checksum: null, status: 'active', deletedAt: null,
-    connectedAccount: { id: 'account', userId: OWNER_ID, status: 'connected', provider: 's3' } }
-  prisma.file.findFirst = (async () => file) as unknown as typeof findFile
-  prisma.mediaRecoveryJob.findFirst = (async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null) as typeof findRecovery
+  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null)
   onTestFinished(() => {
-    env.AI_ENABLED = previous
-    prisma.file.findFirst = findFile
-    prisma.mediaRecoveryJob.findFirst = findRecovery
+    env.AI_ENABLED = previous; Reflect.set(prisma.mediaRecoveryJob, 'findFirst', findRecovery)
     if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
-    discardRange(JOB_ID)
+    discardRange(JOB_ID); discardPreviewCheck(JOB_ID)
   })
-  const row = jobs.get(JOB_ID)
-  assert.ok(row)
-  Object.assign(row, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: 4 }, inputBytes: 4n })
+  sourceFile = { ...fileForInput(4n), mimeType: 'video/mp4' }
+  await writeSource()
+  Object.assign(jobs.get(JOB_ID)!, { task: 'ai.preview', params: { inputMode: 'range', sizeBytes: 4 }, inputBytes: 4n })
   currentWorker.processingGrants = ['ai.preview']
-  await writeFile(join(root, 'processing-v2', JOB_ID, 'source.json'), JSON.stringify({ id: file.id, version: sourceVersion(file as any), etag: 'etag' }))
-  registerRange(JOB_ID, { size: 4, signal: new AbortController().signal, check: async () => {},
-    read: async () => { restricted = true; return Buffer.from('data') } })
-  const tasks = ['ai.preview']
+  registerRange(JOB_ID, { size: 4, signal: new AbortController().signal, check: async () => {} })
+  registerPreviewCheck(JOB_ID, async () => {})
   const capabilities = { tasks: [{ task: 'ai.preview', rangeInput: true, maxInputBytes: '8388608' }] }
-  assert.equal((await heartbeat({ tasks, capabilities })).status, 200)
-  const client = new ProcessingWorkerClient(base, TOKEN)
-  const signal = new AbortController().signal
-  const leased = await client.claim(signal, '8388608')
-  assert.ok(leased)
-  await assert.rejects(client.readRange(leased, { start: 0, end: 3, total: 4, signal }))
+  assert.equal((await heartbeat({ tasks: ['ai.preview'], capabilities })).status, 200)
+  const lease = (await claim()).json().job.leaseToken as string
+  const get = () => call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: 'bytes=0-3' })
+  assert.equal((await get()).status, 200)
+  restricted = true
+  assert.notEqual((await get()).status, 200)
+  restricted = false
+  sourceFile = { ...sourceFile, providerFileId: 'replacement' }
+  assert.notEqual((await get()).status, 200)
 })
-
-
-const { promisify } = await import('node:util')
-const { execFile } = await import('node:child_process')
-const exec = promisify(execFile)
-const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
-
-test.skipIf(!encoders?.stdout.includes('libx264') || !encoders.stdout.includes('libwebp'))('external-only HLS travels through the worker HTTP loop into playable, verified artifacts', async () => {
-  const { stat, readdir } = await import('node:fs/promises')
-  const { ProcessingWorkerClient } = await import('../src/modules/processing-worker/client.js')
-  const { processProcessingJob } = await import('../src/modules/processing-worker/runner.js')
-  const { validateVideoResult } = await import('../src/modules/renditions/remote-artifacts.js')
-  const previous = process.env.WORKER_MODE
-  process.env.WORKER_MODE = 'external-only'
-  onTestFinished(() => {
-    if (previous === undefined) delete process.env.WORKER_MODE
-    else process.env.WORKER_MODE = previous
-  })
-  const directory = join(root, 'processing-v2', JOB_ID)
-  const input = join(directory, 'input')
-  await exec('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=size=320x1080:rate=1:duration=132',
-    '-c:v', 'mpeg4', '-threads:v', '1', '-f', 'mp4', input], { timeout: 90_000 })
-  const size = (await stat(input)).size
-  const row = jobs.get(JOB_ID)
-  assert.ok(row)
-  Object.assign(row, { task: 'video.rendition', params: { mimeType: 'video/mp4', sizeBytes: String(size), tiers: '720,1080' },
-    inputBytes: BigInt(size), executionMode: 'external-only' })
-  currentWorker.processingGrants = ['video.rendition']
-  const client = new ProcessingWorkerClient(base, TOKEN)
-  const signal = AbortSignal.timeout(60_000)
-  await client.heartbeat(['video.rendition'], { signal, concurrency: 1 })
-  assert.equal(await client.claim(signal, String(size - 1)), null)
-  const leased = await client.claim(signal, String(size))
-  assert.ok(leased)
-  await processProcessingJob(client, { job: leased, signal })
-  assert.equal(row.status, 'completed')
-  const output = join(directory, 'output')
-  const verified = await validateVideoResult({ directory: output, result: row.result, maxBytes: 1_073_741_824, signal })
-  assert.ok(verified.names.length > 64)
-  assert.equal(verified.names.length, (await readdir(output)).length)
-  assert.equal(verified.rendered.hls, 'master.m3u8')
-  const { stdout } = await exec('ffprobe', ['-v', 'error', '-show_entries', 'stream=height', '-of', 'csv=p=0', join(output, 'master.m3u8')])
-  assert.match(stdout, /720/)
-  assert.match(stdout, /1080/)
-}, 120_000)

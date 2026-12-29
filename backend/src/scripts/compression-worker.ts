@@ -5,7 +5,7 @@ import { videoProfiles } from '../modules/compressor/video-profiles.js'
 import { requireVideoEncoders, videoOutput } from '../modules/compressor/normalize-video.js'
 import { bestEffort } from '../modules/compressor/normalize.js'
 import { runCompressionWorker } from '../modules/compressor/runner.js'
-import { maxImageBytes, maxVideoBytes } from '../modules/compression/policy.js'
+import { maxImageInputBytes, maxVideoBytes } from '../modules/compression/policy.js'
 
 const VIDEO_TASK = 'video.compress'
 
@@ -65,11 +65,13 @@ export async function compressionEngines(config: Pick<CompressionWorkerConfigura
   const engines = { image: bestEffort('image'), video: videos.get('default'), videos }
   const capabilities = {
     ...(videoEnabled ? { profiles } : {}),
+    contentProbe: true,
     mimeTypes: [
+      'application/octet-stream',
       ...(config.tasks.includes('image.compress') ? [...imageFormats, 'image/tiff', 'image/bmp', 'image/x-icon', 'image/jp2'] : []),
       ...(config.tasks.includes(VIDEO_TASK) ? renditionVideoFormats : []),
     ],
-    maxInputBytes: { 'image.compress': maxImageBytes.toString(), [VIDEO_TASK]: maxVideoBytes.toString() },
+    maxInputBytes: { 'image.compress': maxImageInputBytes.toString(), [VIDEO_TASK]: maxVideoBytes.toString() },
     encoders: videoEnabled ? [...new Set(settings.flatMap(({ encoder }) => [encoder, videoOutput(encoder).audio]))] : [],
     outputFormats: [
       ...(config.tasks.includes('image.compress') ? ['image/webp', 'image/avif'] : []),

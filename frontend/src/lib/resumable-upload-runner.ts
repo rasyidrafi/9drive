@@ -7,7 +7,7 @@ import {
   HTTP_GONE,
   isCancelPending,
   type ResumableSession,
-  uploadIdentityConflict,
+  uploadFailureCode,
 } from '@/lib/resumable-upload-transport'
 import { notifyCheckpointChange } from '@/lib/upload-checkpoints'
 
@@ -24,7 +24,7 @@ async function resetExpiredSession(
 }
 
 function isExpiredSession(error: unknown) {
-  return (error as { status?: number } | null)?.status === HTTP_GONE
+  return (error as { status?: number } | null)?.status === HTTP_GONE || uploadFailureCode(error) === 'UPLOAD_DIGEST_MISMATCH'
 }
 
 async function handleFailedTransfer(state: UploadState, { job, error }: { job: UploadJob; error: unknown }) {
@@ -32,12 +32,12 @@ async function handleFailedTransfer(state: UploadState, { job, error }: { job: U
   if (!state.isCurrent(batch)) return
   if (item.cancelRequested) await cancelAttempt(state, job)
   else {
-    const errorCode = uploadIdentityConflict(error)
+    const errorCode = uploadFailureCode(error)
     state.updateFile(job, {
       status: 'error',
       queued: false,
       canCancel: !!item.session,
-      ...(errorCode === undefined ? {} : { errorCode, canRetry: false }),
+      ...(errorCode === undefined ? {} : { errorCode, canRetry: errorCode === 'DIRECT_UPLOAD_NETWORK' || errorCode === 'DIRECT_UPLOAD_PROVIDER' }),
       bytesPerSecond: undefined,
     })
   }

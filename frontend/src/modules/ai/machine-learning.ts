@@ -1,5 +1,4 @@
 import { isExactTarget, isModelAgnosticTask, sameRunTarget, taskNames, type AiPolicy, type ErasePreview, type ImageWorker, type PolicyInput, type Profiles, type ProfileStatus, type ProfileUpdate, type Target, type Task, type WorkerAction, type WorkerConfig } from './machine-learning-workers.ts'
-import { builtinRequests } from './machine-learning-cloud.ts'
 
 export {
   isExactTarget, isModelAgnosticTask, taskNames, taskOrder, validateWorkerDraft, workerActions,
@@ -8,12 +7,6 @@ export {
   type ExactTarget, type TaskTarget, type Target, type ImageWorker, type AiPolicyTask, type AiPolicy,
   type DraftGrant, type WorkerDraft, type ExactModelTask, type RunChoice, type AiProfile, type Profiles,
 } from './machine-learning-workers.ts'
-export {
-  cloudCronPresets, defaultCloudCron, cloudProviderKey, cloudProviderLabel, cloudProviderDescription,
-  isRetiredCloudModel, cloudModelNotice, cloudModelKey, findCloudModel, cloudModelFields,
-  cloudFieldKey, cloudFieldLabel, cloudCredentialLabel, buildCloudConfig,
-  type BuiltinWorker, type Builtins, type CloudModel, type CloudConfig, type CloudConfigInput, type CloudDraftValues,
-} from './machine-learning-cloud.ts'
 
 export type JobStatus = 'queued' | 'leased' | 'completed' | 'failed' | 'cancelled' | 'deleted'
 export type ClassificationChild = { label: string; score: number }
@@ -132,7 +125,6 @@ export function createMachineLearningApi(fetchJson: <T>(path: string, options?: 
     saveRouting: (routing: unknown) => fetchJson<unknown>(`${root}/routing`, {
       method: 'PATCH', cache: 'no-store', body: JSON.stringify({ routing }),
     }),
-    ...builtinRequests(root, fetchJson),
     register: (config: WorkerConfig, signal: AbortSignal) => fetchJson<{ worker: ImageWorker; enrollmentToken: string }>(`${root}/workers`, {
       method: 'POST', cache: 'no-store', body: JSON.stringify(config), signal,
     }),

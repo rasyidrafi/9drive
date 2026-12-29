@@ -4,7 +4,6 @@ import { discard } from './http.js'
 import {
   PROCESSING_ERROR_CODES,
   ProcessingWorkerError,
-  failure,
 } from './protocol.js'
 
 const ERROR_INPUT_UNAVAILABLE = PROCESSING_ERROR_CODES.inputUnavailable
@@ -88,7 +87,7 @@ export async function receiveInput(
 ): Promise<void> {
   if (response.status !== HTTP_OK) {
     await discard(response)
-    throw failure(response.status, { leased: true, code: ERROR_INPUT_UNAVAILABLE })
+    throw new ProcessingWorkerError(ERROR_INPUT_UNAVAILABLE, response.status)
   }
   const body = response.body
   if (body === null || !isIdentityLength(response, expected)) {

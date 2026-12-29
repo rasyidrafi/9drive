@@ -1,0 +1,164 @@
+import { requireStorageEtag, signedStorageUrl } from './direct-requirements.js'
+import { isNotFound } from '../compression/s3-object.js'
+import { type ArtifactGeneration, confirmArtifactGeneration, registerArtifact, requireArtifactGeneration } from './private-artifacts.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
+import { type HeadObjectCommandOutput, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import type { File } from '@prisma/client'
+import { acquireS3Client, getS3ConfigForAccount } from './s3.service.js'
+
+export type ArtifactSource = Pick<File, 'id' | 'userId' | 'connectedAccountId' | 'provider' | 'providerFileId'>
+type ArtifactOptions = { key: string; bytes: number; digest: string; mime: string }
+
+function validKey(file: ArtifactSource, key: string): boolean {
+  return file.provider === 's3' && key.startsWith('.9drive-private/') && key !== '.9drive-private/' &&
+    !key.split('/').some((segment) => segment === '.' || segment === '..') && key !== file.providerFileId
+}
+
+function validate(file: ArtifactSource, options: ArtifactOptions) {
+  if (!validKey(file, options.key)) throw new Error('Invalid artifact parameters')
+  if (!Number.isSafeInteger(options.bytes) || options.bytes < 0 ||
+    !/^[0-9a-f]{64}$/.test(options.digest) || options.mime.length === 0 || /[\r\n]/.test(options.mime)) {
+    throw new Error('Invalid artifact parameters')
+  }
+  return Buffer.from(options.digest, 'hex').toString('base64')
+}
+
+async function storage(file: ArtifactSource) {
+  const config = await getS3ConfigForAccount(file.connectedAccountId, file.userId)
+  return { ...acquireS3Client(config), bucket: config.bucket }
+}
+
+export async function signArtifactPut(file: ArtifactSource, options: ArtifactOptions & { expiresAt: Date | null }): Promise<{ url: string; headers: Record<string, string> }> {
+  const checksum = validate(file, options)
+  const store = await storage(file)
+  try {
+    const headers = { 'content-length': String(options.bytes), 'content-type': options.mime,
+      'if-none-match': '*', 'x-amz-checksum-sha256': checksum }
+    const signed = await getSignedUrl(store.client, new PutObjectCommand({ Bucket: store.bucket, Key: options.key,
+      ContentLength: options.bytes, ContentType: options.mime, IfNoneMatch: '*', ChecksumSHA256: checksum }),
+    { ...signingWindow(options.expiresAt ?? null), signableHeaders: new Set(Object.keys(headers)), unhoistableHeaders: new Set(['x-amz-checksum-sha256']) })
+    const url = signedStorageUrl(signed)
+    const signedHeaders = url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
+    if (Object.keys(headers).some((header) => !signedHeaders.includes(header))) throw new Error('Unsigned artifact headers')
+    // WHY: Archive jobs own their expiry journal, including bundles spanning several sources.
+    if (!options.key.startsWith('.9drive-private/archives/')) await registerArtifact(file, options)
+    return { url: url.href, headers }
+  } finally { store.release() }
+}
+
+export type VerificationTicket = { url: string; etag: string }
+type Acknowledgment = { expiresAt: Date | null; verifiedEtag?: string; multipart?: boolean }
+
+function mismatch(): never {
+  throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_MISMATCH', 'Artifact metadata mismatch.')
+}
+
+async function readbackTicket(store: Awaited<ReturnType<typeof storage>>, target: {
+  key: string; etag: string; version: string | null; expiresAt: Date | null
+}): Promise<VerificationTicket> {
+  const command = new GetObjectCommand({ Bucket: store.bucket, Key: target.key, VersionId: target.version ?? undefined, IfMatch: target.etag })
+  const url = signedStorageUrl(await getSignedUrl(store.client, command, {
+    ...signingWindow(target.expiresAt), signableHeaders: new Set(['if-match']),
+  }))
+  if (!url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) mismatch()
+  return { url: url.href, etag: target.etag }
+}
+
+export function artifactNeedsRepair(error: unknown): boolean {
+  return error instanceof HttpError && (error.code === 'ARTIFACT_STALE' || error.code === 'ARTIFACT_MISMATCH')
+}
+
+type Storage = Awaited<ReturnType<typeof storage>>
+
+function checkHead(head: HeadObjectCommandOutput, { options, checksum, multipart }: {
+  options: ArtifactOptions; checksum: string; multipart: boolean
+}) {
+  if (head.ContentLength !== options.bytes || head.ContentType !== options.mime ||
+      (head.ContentEncoding !== undefined && head.ContentEncoding !== 'identity')) mismatch()
+  // WHY: Multipart SHA-256 can be composite. The worker verifies the full bytes with a pinned readback.
+  if (!multipart && head.ChecksumSHA256 !== undefined && head.ChecksumSHA256 !== checksum) mismatch()
+  return { etag: requireStorageEtag(head.ETag), version: head.VersionId ?? null }
+}
+
+async function inspectMetadata(store: Storage, key: string) {
+  try {
+    return await store.client.send(new HeadObjectCommand({ Bucket: store.bucket, Key: key, ChecksumMode: 'ENABLED' }))
+  } catch (error) {
+    if (isNotFound(error)) throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_STALE', 'The stored artifact is unavailable.')
+    throw new HttpError(HTTP.BAD_GATEWAY, 'ARTIFACT_UNVERIFIED', 'Storage did not confirm the artifact and its checksum.')
+  }
+}
+
+async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
+  const checksum = validate(file, options)
+  const store = await storage(file)
+  try {
+    const head = await inspectMetadata(store, options.key)
+    const generation = checkHead(head, { options, checksum, multipart: options.multipart === true })
+    if (options.verifiedEtag !== undefined && options.verifiedEtag !== generation.etag) mismatch()
+    if (options.verifiedEtag === undefined && (options.multipart || head.ChecksumSHA256 === undefined)) {
+      const ticket = await readbackTicket(store, { key: options.key, ...generation, expiresAt: options.expiresAt })
+      return { ticket } as const
+    }
+    return { generation } as const
+  } finally { store.release() }
+}
+
+export async function confirmArchiveArtifact(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
+  if (!options.key.startsWith('.9drive-private/archives/')) mismatch()
+  return await inspectUpload(file, options)
+}
+
+export async function confirmArtifact(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
+  const { ticket, generation } = await inspectUpload(file, options)
+  if (ticket) return ticket
+  await confirmArtifactGeneration(file, { ...options, ...generation })
+  return undefined
+}
+
+type Retrieval = ArtifactOptions & { archiveGeneration?: ArtifactGeneration }
+
+async function checkedGeneration(file: ArtifactSource, { options, store, checksum }: {
+  options: Retrieval; store: Storage; checksum: string
+}) {
+  const head = await inspectMetadata(store, options.key)
+  const recovery = options.key.startsWith('.9drive-private/recovery-v1/')
+  const generation = checkHead(head, { options, checksum, multipart: recovery })
+  if (recovery && head.Metadata?.sha256 !== undefined && head.Metadata.sha256 !== options.digest) mismatch()
+  if (options.key.startsWith('.9drive-private/archives/')) {
+    if (generation.etag !== options.archiveGeneration?.etag || generation.version !== options.archiveGeneration.version) mismatch()
+  } else await requireArtifactGeneration(file, { ...options, ...generation })
+  return generation
+}
+
+export async function verifyArtifactHead(file: ArtifactSource, options: Retrieval) {
+  const checksum = validate(file, options)
+  const store = await storage(file)
+  try { await checkedGeneration(file, { options, store, checksum }) }
+  finally { store.release() }
+}
+
+const MAX_ARTIFACT_TTL_SECONDS = 45
+const SECOND_MS = 1_000
+function signingWindow(expiresAt: Date | null | undefined) {
+  const signingDate = new Date()
+  const expiresIn = expiresAt === undefined ? MAX_ARTIFACT_TTL_SECONDS :
+    Math.min(MAX_ARTIFACT_TTL_SECONDS, Math.floor(((expiresAt?.getTime() ?? 0) - signingDate.getTime()) / SECOND_MS))
+  if (!(expiresIn > 0)) throw new Error('Expired artifact lease')
+  return { signingDate, expiresIn }
+}
+
+export async function signArtifactGet(file: ArtifactSource, options: Retrieval & { expiresAt?: Date | null }): Promise<string> {
+  const checksum = validate(file, options)
+  const store = await storage(file)
+  try {
+    const { version } = await checkedGeneration(file, { options, store, checksum })
+    return signedStorageUrl(await getSignedUrl(store.client, new GetObjectCommand({ Bucket: store.bucket, Key: options.key,
+      VersionId: version ?? undefined, ResponseContentType: options.mime, ResponseCacheControl: 'private, no-store',
+      ...(options.key.startsWith('.9drive-private/recovery-v1/') && { ResponseContentDisposition: 'inline' }),
+      ...(options.mime === 'application/zip' ? { ResponseContentDisposition: 'attachment; filename="9drive.zip"' } : {}) }),
+      signingWindow(options.expiresAt))).href
+  } finally { store.release() }
+}

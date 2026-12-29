@@ -3,6 +3,8 @@ import { apiFetch, formatBytes, formatDate } from '@/lib/api'
 import type { FilePage } from '@/lib/file-pages'
 
 export type BackendFile = {
+  integrityError?: FileItem['integrityError']
+  verificationPending?: boolean
   thumbnailVersion: string
   thumbnailPositionX?: number | null
   thumbnailPositionY?: number | null
@@ -56,6 +58,8 @@ export function mapFile(file: BackendFile): FileItem {
     mimeType: file.mimeType,
     presentation: file.presentation,
     compressed: file.compressed,
+    integrityError: file.integrityError,
+    verificationPending: file.verificationPending,
     sizeBytes: file.sizeBytes,
     mediaWidth: file.mediaWidth,
     mediaHeight: file.mediaHeight,

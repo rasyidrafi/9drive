@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { acquireHostSlot, type HostSlotRelease } from '../modules/workers/host-budget.js'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { builtinCapacity, builtinSlots, imageFormats, videoFormats } from '../modules/media/profile.js'
-import { BUILTIN_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
+import { mediaCapacity, mediaSlots, imageFormats, videoFormats } from '../modules/media/profile.js'
+import { DEFAULT_MEDIA_API } from '../modules/media-renderer/client-protocol.js'
 import { MediaWorkerClient } from '../modules/media-renderer/client.js'
 import { flushRenderMetrics } from '../modules/media-renderer/metrics.js'
 import type { MediaDimensions } from '../modules/media-frames/dimensions.js'
@@ -127,9 +127,9 @@ async function sendHeartbeats(client: WorkerClient, { signal, intervalMs, active
     try {
       const resources = await reportResources({ activeJobs: active.size })
       await client.heartbeat({ formats: [
-        ...(builtinSlots['image.thumbnail'] > 0 ? imageFormats : []),
-        ...(builtinSlots['video.thumbnail'] > 0 ? videoFormats : []),
-      ], signal, capacity: builtinCapacity, resources })
+        ...(mediaSlots['image.thumbnail'] > 0 ? imageFormats : []),
+        ...(mediaSlots['video.thumbnail'] > 0 ? videoFormats : []),
+      ], signal, capacity: mediaCapacity, resources })
     } catch {
       // WHY: Keep heartbeating after transient failures without leaking response details.
     }
@@ -143,7 +143,7 @@ export async function runMediaWorker(client: WorkerClient, { signal, timing = {}
   try {
     while (!isStopped(signal)) {
       try {
-        if (active.size >= builtinCapacity) await Promise.race(active)
+        if (active.size >= mediaCapacity) await Promise.race(active)
         signal.throwIfAborted()
         const job = await client.claim(signal)
         signal.throwIfAborted()
@@ -172,7 +172,7 @@ async function credential(env: NodeJS.ProcessEnv = process.env): Promise<string>
 
 async function main() {
   const token = await credential()
-  const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? BUILTIN_MEDIA_API, token)
+  const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? DEFAULT_MEDIA_API, token)
   const { renderThumbnail: render } = await import('../modules/media-renderer/renderer.js')
   const controller = new AbortController()
   const stop = () => controller.abort()

@@ -1,11 +1,11 @@
-import { recoveryOriginalRetentionEnabled } from '../../config/recovery.js'
+import { requestVerification } from '../uploads/verification-admission.js'
+import { enqueueRecoveryInTransaction, recoveryEnabled, RECOVERY_BACKFILL_PRIORITY } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
-import { mediaConfig } from '../../config/media.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { delayAi } from './dependencies.js'
-import { parseRouting, permitsWorker, resolveRouting } from './routing.js'
+import { parseRouting, externalMayClaim, resolveRouting } from './routing.js'
 import type { WorkerChoice } from './worker-plan.js'
 import type { CompressionTask } from './policy.js'
 
@@ -19,17 +19,25 @@ const defaults = { automatic: false, mode: 'review' as CompressionMode, imageMiB
 
 type CompressionFile = Pick<File,
   'id' | 'userId' | 'provider' | 'connectedAccountId' | 'providerFileId' | 'checksum' |
-  'mimeType' | 'sizeBytes' | 'status' | 'deletedAt' | 'compressedVersion'>
+  'mimeType' | 'sizeBytes' | 'status' | 'deletedAt' | 'compressedVersion'> & { name?: string }
 type QueueCounts = { queued: number; skipped: number }
 type ManualSelection = { workerPlan?: string | null; override?: { choice: WorkerChoice; tasks: string[] }; userId: string; fileIds: string[]; folderIds: string[]; expectedMode: CompressionMode }
 
 const sourceSelect = {
   id: true, userId: true, provider: true, connectedAccountId: true, providerFileId: true,
-  checksum: true, mimeType: true, sizeBytes: true, status: true, deletedAt: true, compressedVersion: true,
+  name: true, checksum: true, mimeType: true, sizeBytes: true, status: true, deletedAt: true, compressedVersion: true,
 } satisfies Prisma.FileSelect
 
-export function compressionTaskFor(mime: string): CompressionTask | null {
+// WHY: Queue the user's request while trusted content verification is still pending.
+const imageHint = /\.(?:jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp)$/i
+const videoHint = /\.(?:mp4|mov|m4v|webm|mkv|avi|mpe?g|mts|m2ts|3gp|3g2)$/i
+
+export function compressionTaskFor(mime: string, name = ''): CompressionTask | null {
   const type = mime.split(';')[0].trim().toLowerCase()
+  if (type === 'application/octet-stream') {
+    if (imageHint.test(name)) return 'image.compress'
+    if (videoHint.test(name)) return 'video.compress'
+  }
   if (!mediaType.test(type) || type.startsWith('image/svg')) return null
   return type.startsWith('image/') ? 'image.compress' : 'video.compress'
 }
@@ -40,9 +48,8 @@ function modeOf(value: unknown): CompressionMode {
 
 function eligibleTask(file: CompressionFile): CompressionTask | null {
   if (file.status !== 'active' || file.deletedAt != null || file.sizeBytes <= EMPTY_FILE_BYTES) return null
-  // WHY: Drive replacement requires conditional writes, which are not verifiable yet.
-  if (file.provider === 'google_drive' && !mediaConfig.driveConditionalWrites) return null
-  const task = compressionTaskFor(file.mimeType)
+  if (file.provider !== 's3') return null
+  const task = compressionTaskFor(file.mimeType, file.name)
   if (!task || isCurrentSourceCompressed(file)) return null
   return task
 }
@@ -65,7 +72,7 @@ function jobData(file: CompressionFile, { task, mode, workerPlan }: { task: Comp
 async function lockSource(tx: Prisma.TransactionClient, { userId, fileId }: { userId: string; fileId: string }): Promise<CompressionFile | null> {
   const rows = await tx.$queryRaw<CompressionFile[]>`
     SELECT id, user_id AS userId, provider, connected_account_id AS connectedAccountId,
-      provider_file_id AS providerFileId, checksum, mime_type AS mimeType,
+      provider_file_id AS providerFileId, name, checksum, mime_type AS mimeType,
       size_bytes AS sizeBytes, status, deleted_at AS deletedAt, compressedVersion
     FROM files
     WHERE id = ${fileId} AND user_id = ${userId} AND status = 'active' AND deleted_at IS NULL
@@ -82,7 +89,7 @@ function aboveAutomaticThreshold(file: CompressionFile, { task, policy }: {
 }
 
 function permitsAutomaticMode<T extends { automatic: boolean; mode: string }>(policy: T | null): policy is T {
-  return policy?.automatic === true && (policy.mode !== 'replace' || !recoveryOriginalRetentionEnabled())
+  return policy?.automatic === true
 }
 
 // DESIGN: Only upload publication enqueues automatically; sync and worker replacements do not.
@@ -100,6 +107,7 @@ export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient
   const task = eligibleTask(current)
   if (!task || !aboveAutomaticThreshold(current, { task, policy })) return 0
 
+  await requestVerification(tx, { userId: current.userId, fileIds: [current.id] })
   const { count } = await tx.compressionJob.createMany({
     data: [jobData(current, { task, mode: modeOf(policy.mode), workerPlan: policy.workerPlan })],
     skipDuplicates: true,
@@ -192,6 +200,7 @@ async function queueCandidate(tx: Prisma.TransactionClient, { candidate, selecti
   const task = eligibleTask(file)
   if (!task) return false
   if (selection.override && !selection.override.tasks.includes(task)) return false
+  await requestVerification(tx, { userId: file.userId, fileIds: [file.id] })
   const data = jobData(file, { task, mode: selection.expectedMode, workerPlan: selection.workerPlan })
   const { count } = await tx.compressionJob.createMany({ data: [data], skipDuplicates: true })
   const reopened = !count && await retrySkipped(tx, data)
@@ -208,8 +217,8 @@ function plannedSelection(selection: ManualSelection, policy: { workerPlan: stri
   const { override } = selection
   if (!override) return { ...selection, workerPlan: policy?.workerPlan }
   const routing = resolveRouting(parseRouting(policy?.routing))
-  const tasks = override.tasks.filter(task => permitsWorker(task === 'video.compress' ? routing['video.compress'] : routing['image.compress'],
-    { id: override.choice.workerId, builtin: false }))
+  const tasks = override.tasks.filter(task => externalMayClaim(task === 'video.compress' ? routing['video.compress'] : routing['image.compress'],
+    override.choice.workerId))
   return { ...selection, override: { ...override, tasks }, workerPlan: JSON.stringify({ pinned: true, preferences: [override.choice] }) }
 }
 
@@ -237,7 +246,6 @@ function matchesRecoverySource(file: CompressionFile | null, job: { task: string
   return file && eligibleTask(file) === job.task && file.sizeBytes === job.originalBytes && sourceVersion(file) === job.version
 }
 
-// WHY: One release-time retry, fenced by a pre-upgrade timestamp. Keep the exact
 // WHY: Preserve the original worker choice and never create work for changed or completed files.
 export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date; userId: string; fileId: string; sourceVersion: string; errorCode: string | null; mode: string }) {
   return await workerTransaction(async tx => {
@@ -245,16 +253,20 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
     const job = await tx.compressionJob.findFirst({ where })
     if (!job) return false
     const { userId, fileId, sourceVersion: version, mode, task, originalBytes } = job
-    const file = await lockSource(tx, { userId, fileId })
+    await lockSource(tx, { userId, fileId })
+    const file = await tx.file.findFirst({ where: { id: fileId, userId, status: 'active', deletedAt: null,
+      provider: 's3', pendingSha256: null, connectedAccount: { userId, provider: 's3', status: 'connected' },
+      user: { status: 'active' } } })
+    if (!file || !/^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')) return false
     if (!matchesRecoverySource(file, { task, originalBytes, version })) return false
-    const user = await tx.user.findUnique({ where: { id: userId }, select: { status: true } })
     const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
-    if (user?.status !== 'active' || modeOf(policy?.mode) !== mode) return false
+    if (modeOf(policy?.mode) !== mode) return false
     const { count } = await tx.compressionJob.updateMany({
       where: { ...where, userId, fileId, mode, sourceVersion: version, updatedAt: job.updatedAt },
       data: { ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
     })
     if (!count) return false
+    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
     await delayAi({ tx, userId, fileId })
     return true
   })

@@ -1,12 +1,9 @@
+import { MAX_VIDEO_BYTES, MAX_VIDEO_RANGE_BYTES, MAX_VIDEO_REQUESTS } from './limits.js'
 import { abortable } from './abortable.js'
 import type { RangeReadOptions, ReadRange } from './types.js'
 
 const BYTES_PER_KIB = 1024
-const BYTES_PER_MIB = BYTES_PER_KIB * BYTES_PER_KIB
-const MAX_VIDEO_MIB = 8
-export const MAX_VIDEO_BYTES = MAX_VIDEO_MIB * BYTES_PER_MIB
-export const MAX_VIDEO_REQUESTS = 12
-export const MAX_VIDEO_RANGE_BYTES = BYTES_PER_MIB
+export { MAX_VIDEO_BYTES, MAX_VIDEO_RANGE_BYTES, MAX_VIDEO_REQUESTS } from './limits.js'
 
 // WHY: Sequential AVIO reads refill a window instead of spending a request per callback.
 const READAHEAD_KIB = 512

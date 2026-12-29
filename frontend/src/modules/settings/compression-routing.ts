@@ -10,14 +10,7 @@ const IMAGE_TASK = 'image.compress' as const
 const VIDEO_TASK = 'video.compress' as const
 const SPECIFIC_MODE = 'specific' as const
 
-export const compressionRoutingModes = [
-  'automatic',
-  'prefer-builtin',
-  'prefer-external',
-  'builtin-only',
-  'external-only',
-  SPECIFIC_MODE,
-] as const
+export const compressionRoutingModes = ['external-only', SPECIFIC_MODE] as const
 export type CompressionRoutingMode = (typeof compressionRoutingModes)[number]
 
 export type CompressionRoutingChoice = {
@@ -27,41 +20,8 @@ export type CompressionRoutingChoice = {
 }
 
 export const compressionRoutingChoices: readonly CompressionRoutingChoice[] = [
-  {
-    value: 'automatic',
-    label: 'Automatic',
-    description: 'Choose any eligible worker with available capacity.',
-  },
-  {
-    value: 'prefer-builtin',
-    label: 'Prefer built-in',
-    description:
-      'Try the built-in worker first. External workers can take the job when it is busy or offline.',
-  },
-  {
-    value: 'prefer-external',
-    label: 'Prefer external',
-    description:
-      'Try external workers first. The built-in worker can take over if no external worker is available.',
-  },
-  {
-    value: 'builtin-only',
-    label: 'Built-in only',
-    description:
-      'Built-in worker only. Jobs wait until it is online; external workers are not used.',
-  },
-  {
-    value: 'external-only',
-    label: 'External only',
-    description:
-      'External workers only. Jobs wait until a matching external worker is online; the built-in worker is not used.',
-  },
-  {
-    value: SPECIFIC_MODE,
-    label: 'Specific external worker',
-    description:
-      'Only the selected external worker. Jobs wait until that worker is online; other workers are not used.',
-  },
+  { value: 'external-only', label: 'Any external worker', description: 'Jobs wait until a matching external worker is online.' },
+  { value: SPECIFIC_MODE, label: 'Specific external worker', description: 'Jobs wait until the selected worker is online; other workers are not used.' },
 ]
 
 export function compressionRoutingDescription(mode: CompressionRoutingMode): string {
@@ -166,7 +126,7 @@ export function compressionRoutingWorkerOptions({
       id: selectedWorkerId,
       name:
         selectedWorkerId === BUILTIN_COMPRESSION_WORKER_ID
-          ? 'Built-in worker is not available for specific routing'
+          ? 'Worker unavailable'
           : `${selectedWorkerId} (unavailable)`,
       unavailable: true,
     },

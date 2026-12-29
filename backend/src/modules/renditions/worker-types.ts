@@ -1,13 +1,11 @@
 import type { ConnectedAccount, File } from '@prisma/client'
 import type { Job, Manifest, OutputNames } from './queue.js'
 import type { RemoteDispatcher } from './remote-types.js'
-import type { StageSourceOptions } from './source.js'
 
 export type SourceFile = File & { connectedAccount: ConnectedAccount }
 export type Rendered = OutputNames & { state: 'ready' | 'original' }
 export type WorkerDependencies = {
   loadFile: (id: string) => Promise<SourceFile | null>
-  stageSource: (file: SourceFile, options: StageSourceOptions) => Promise<void>
   dispatch?: RemoteDispatcher
   ownsLock?: () => Promise<boolean>
 }
@@ -31,10 +29,9 @@ export type JobSetupOptions = WorkerContext & {
 export type JobExecutionContext = JobSetupOptions & {
   scratch: string
   output: string
-  input: string
   run: JobRun
 }
-export type RenderedJob = { source: SourceFile; rendered: Rendered; direct: boolean }
+export type RenderedJob = { source: SourceFile; rendered: Rendered }
 export type StagedJob = RenderedJob & { manifest: Manifest; bytes: number }
 export type WorkerLock = {
   owns: () => Promise<boolean>

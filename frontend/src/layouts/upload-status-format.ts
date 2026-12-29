@@ -53,9 +53,18 @@ export function joinProgressText(parts: (string | null)[]) {
   return parts.filter((part): part is string => part !== null && part !== '').join(' · ')
 }
 
+const uploadErrors = new Map<UploadProgressFile['errorCode'], string>([
+  ['UPLOAD_DIGEST_MISMATCH', 'File mismatch. Upload again.'],
+  ['DIRECT_UPLOAD_UNSUPPORTED', 'Direct S3 upload not supported'],
+  ['DIRECT_UPLOAD_NETWORK', 'Storage unreachable. Check network or CORS.'],
+  ['DIRECT_UPLOAD_PROVIDER', 'Storage provider rejected upload'],
+  ['DUPLICATE_FILE', 'Already in your drive'],
+  ['UPLOAD_IN_PROGRESS', 'Already uploading'],
+])
+
 export function fileStatus(file: UploadProgressFile) {
-  if (file.errorCode === 'DUPLICATE_FILE') return 'Already in your drive'
-  if (file.errorCode === 'UPLOAD_IN_PROGRESS') return 'Already uploading'
+  const error = uploadErrors.get(file.errorCode)
+  if (error !== undefined) return error
   if (file.queued === true) return 'Queued'
   if (file.status === 'uploading')
     return file.percent >= PROCESSING_PERCENT ? 'Processing' : 'Uploading'

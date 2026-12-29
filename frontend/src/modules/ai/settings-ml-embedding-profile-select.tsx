@@ -2,23 +2,17 @@ import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import type { AiProfile } from './machine-learning'
 
-export function BuiltinBadge() {
-  return <span className="inline-block rounded-[5px] border border-line bg-selected px-1.5 text-[11px] font-semibold text-accent">Built-in</span>
-}
-
 type ProfileOption = {
   profile: AiProfile
   count: number | null
-  builtin: boolean
 }
 
-function RegisteredWorkers({ count, builtin }: Pick<ProfileOption, 'count' | 'builtin'>) {
+function RegisteredWorkers({ count }: Pick<ProfileOption, 'count'>) {
   let label = 'Worker status unknown'
   if (count === 0) label = 'No workers'
   else if (count === 1) label = '1 worker registered'
   else if (count !== null) label = `${count} workers registered`
   return <span className="flex flex-wrap items-center justify-end gap-1 text-right">
-    {builtin && <BuiltinBadge />}
     <span className={`rounded-[5px] border border-line px-1.5 py-0.5 text-[11px] ${(count ?? 0) > 0 ? 'text-ink' : 'text-dim'}`}>{label}</span>
   </span>
 }
@@ -73,11 +67,11 @@ export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onS
           onClick={() => choose(null)} onKeyDown={dismiss}>
           <span className="col-span-2">{placeholder}</span>{selectedId === null && <Check size={14} className="text-accent" aria-hidden="true" />}
         </button></li>
-        {options.map(({ profile, count, builtin }) => <li key={profile.id}>
+        {options.map(({ profile, count }) => <li key={profile.id}>
           <button type="button" aria-pressed={selectedId === profile.id} className={`${optionStyle} ${selectedId === profile.id ? 'bg-selected' : ''}`}
             onClick={() => choose(profile.id)} onKeyDown={dismiss}>
             <span className="min-w-0"><span className="block">{profile.label}</span><span className="block text-[11px] font-normal text-dim">{profile.modelRevision}{profile.task === 'face.analysis' && profile.peoplePolicy === null && ' · Analysis only'}</span></span>
-            <RegisteredWorkers count={count} builtin={builtin} />
+            <RegisteredWorkers count={count} />
             {selectedId === profile.id && <Check size={14} className="text-accent" aria-hidden="true" />}
           </button>
         </li>)}

@@ -10,21 +10,20 @@ async function schedulerFixture() {
   const db = new URL(url!)
   assert.equal(db.protocol, 'mysql:')
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(db.hostname))
-  assert.match(db.pathname, /^\/media_scheduler_test\w*$/)
+  assert.ok(['/media_verify', '/media_scheduler_test'].includes(db.pathname))
   assert.equal(db.search, '')
   Object.assign(process.env, {
     DATABASE_URL: url, FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'fixture'.repeat(5),
-    TOKEN_ENCRYPTION_KEY: 'fixture'.repeat(5), MEDIA_WORKER_TOKEN: 'fixture-builtin-secret',
+    TOKEN_ENCRYPTION_KEY: 'fixture'.repeat(5),
   })
   const { prisma } = require('../src/config/prisma.js')
   const { heartbeat } = require('../src/modules/media/auth.js')
   const { enqueue } = require('../src/modules/media/queue.js')
   const { leaseDigest } = require('../src/modules/media/types.js')
   const { claim, renew, fail, checkLease, resetFailures } = require('../src/modules/media/scheduler.js')
-  const builtin = { id: 'builtin', userId: null }
   const users: string[] = []
 
-  async function owner(route = 'any') {
+  async function owner(route = 'external-only') {
     const id = randomUUID()
     users.push(id)
     await prisma.user.create({ data: { id, name: 'Fixture', email: `${id}@invalid.test`, passwordHash: 'fixture', role: 'admin' } })
@@ -64,35 +63,18 @@ async function schedulerFixture() {
   }
   async function cleanup() {
     if (users.length) await prisma.user.deleteMany({ where: { id: { in: users.splice(0) } } })
-    await prisma.mediaRuntime.deleteMany({ where: { id: 'builtin' } })
-  }
-  async function builtinOnline(capacity = 1, types = ['image/jpeg', 'video/mp4']) {
-    await heartbeat({ worker: builtin, capacity, formats: types })
-  }
-  async function builtinSince(seconds: number, capacity = 1) {
-    const original = Date.now
-    const now = original()
-    try {
-      Date.now = () => now - (seconds + 60) * 1000
-      await builtinOnline(capacity)
-      Date.now = () => now - seconds * 1000
-      await builtinOnline(capacity)
-    } finally { Date.now = original }
   }
   onTestFinished(async () => { await cleanup(); await prisma.$disconnect() })
 
   return {
     owner,
     worker,
-    builtinOnline,
     job,
     old,
     claim,
-    builtin,
     since,
     prisma,
     heartbeat,
-    builtinSince,
     leaseDigest,
     renew,
     enqueue,
@@ -103,96 +85,35 @@ async function schedulerFixture() {
 }
 
 describe.skipIf(!url)('media scheduler MySQL integration', () => {
-  test('preference applies again to old jobs when an external worker returns', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinOnline, job, old, claim, builtin } = fixture
-    const who = await owner('prefer-external')
+  test('unavailable, incompatible and cooled external workers leave work queued', async () => {
+    const { owner, worker, job, claim, prisma, heartbeat } = await schedulerFixture()
+    const who = await owner()
     const external = await worker(who.id)
-    await builtinOnline()
     const queued = await job(who)
-    await old(queued.job.id)
-    assert.equal(await claim(builtin), null)
-    const acquired = await claim(external)
-    assert.equal(acquired?.id, queued.job.id)
-    assert.equal(await claim(builtin), null)
-  }, 30_000)
-
-  test('strict policies wait, while stale, paused, incompatible and cooled workers do not block fallback', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinOnline, job, old, since, prisma, claim, builtin, heartbeat } = fixture
-    const who = await owner('external-only')
-    const external = await worker(who.id)
-    await builtinOnline()
-    const queued = await job(who)
-    await old(queued.job.id)
-    await since(external.id, 100)
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { mediaHeartbeatAt: new Date(Date.now() - 60_000) } })
-    assert.equal(await claim(builtin), null)
-    await prisma.mediaPolicy.update({ where: { userId: who.id }, data: { imageRouting: 'prefer-external' } })
-    let acquired = await claim(builtin)
-    assert.equal(acquired?.id, queued.job.id)
-    await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
+    assert.equal(await claim(external), null)
     await heartbeat({ worker: external, capacity: 1, formats: ['video/mp4'] })
-    acquired = await claim(builtin)
-    assert.equal(acquired?.id, queued.job.id)
-    await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
+    assert.equal(await claim(external), null)
     await heartbeat({ worker: external, capacity: 1, formats: ['image/jpeg'] })
-    await prisma.registeredWorker.update({ where: { id: external.id }, data: { status: 'paused' } })
-    acquired = await claim(builtin)
-    assert.equal(acquired?.id, queued.job.id)
-    await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
-    await prisma.registeredWorker.update({ where: { id: external.id }, data: { status: 'active', mediaCooldownUntil: new Date(Date.now() + 30_000) } })
-    acquired = await claim(builtin)
-    assert.equal(acquired?.id, queued.job.id)
-    await prisma.mediaPolicy.update({ where: { userId: who.id }, data: { imageRouting: 'built-in-only' } })
-    await prisma.mediaJob.update({ where: { id: queued.job.id }, data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
+    await prisma.registeredWorker.update({ where: { id: external.id }, data: { mediaCooldownUntil: new Date(Date.now() + 30_000) } })
+    assert.equal(await claim(external), null)
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: queued.job.id } })).status, 'queued')
     await prisma.registeredWorker.update({ where: { id: external.id }, data: { mediaCooldownUntil: null } })
-    assert.equal(await claim(external), null)
+    assert.equal((await claim(external))?.id, queued.job.id)
   }, 30_000)
 
-  test('saturation has a bounded wait and never preempts an existing lease', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinOnline, job, old, claim, builtin, since, prisma } = fixture
-    const who = await owner('prefer-external')
-    const external = await worker(who.id)
-    await builtinOnline()
-    const first = await job(who, 50)
-    const second = await job(who, 10)
-    await old(second.job.id)
-    const live = await claim(external)
-    assert.ok(live)
-    assert.equal(await claim(builtin), null)
-    await since(external.id, 31)
-    const fallback = await claim(builtin)
-    assert.ok(fallback)
-    assert.notEqual(fallback.id, live.id)
-    assert.deepEqual(new Set([fallback.id, live.id]), new Set([first.job.id, second.job.id]))
-    assert.equal((await prisma.mediaJob.findUnique({ where: { id: live.id } })).status, 'leased')
-  }, 30_000)
-
-  test('prefer-built-in also has grace, bounded saturation and strict disabled policy', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinSince, job, old, claim, builtin, prisma } = fixture
-    const who = await owner('prefer-built-in')
-    const external = await worker(who.id)
-    await builtinSince(0)
-    const first = await job(who, 50)
-    const second = await job(who, 10)
-    await old(first.job.id)
-    await old(second.job.id)
-    assert.equal(await claim(external), null)
-    const live = await claim(builtin)
-    assert.ok(live)
-    assert.equal(await claim(external), null)
-    await builtinSince(31)
-    const fallback = await claim(external)
-    assert.ok(fallback)
-    assert.notEqual(fallback.id, live.id)
-    await prisma.mediaJob.updateMany({ where: { fileId: { in: [first.file.id, second.file.id] } },
-      data: { status: 'queued', attempt: 0, workerId: null, leaseHash: null, leaseExpiresAt: null } })
-    await prisma.mediaPolicy.update({ where: { userId: who.id }, data: { imageEnabled: false } })
-    assert.equal(await claim(external), null)
-    assert.equal(await claim(builtin), null)
+  test('specific routing and disabled policy restrict external claims', async () => {
+    const { owner, worker, job, claim, prisma } = await schedulerFixture()
+    const who = await owner()
+    const first = await worker(who.id)
+    const second = await worker(who.id)
+    const queued = await job(who)
+    await prisma.mediaPolicy.update({ where: { userId: who.id }, data: { imageRouting: `worker:${second.id}`, imageEnabled: false } })
+    assert.equal(await claim(first), null)
+    assert.equal(await claim(second), null)
+    await prisma.mediaPolicy.update({ where: { userId: who.id }, data: { imageEnabled: true } })
+    assert.equal(await claim(first), null)
+    assert.equal((await claim(second))?.id, queued.job.id)
   }, 30_000)
 
   test('only exact reported MIME types are eligible', async () => {
@@ -206,29 +127,11 @@ describe.skipIf(!url)('media scheduler MySQL integration', () => {
     assert.ok(await claim(external))
   }, 30_000)
 
-  test('preference is scoped by MIME and ignores mixed AI grants', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinOnline, job, claim, builtin, prisma } = fixture
-    const who = await owner('prefer-external')
-    const external = await worker(who.id, 1, ['image/jpeg'])
-    await builtinOnline(1, ['image/jpeg', 'image/png'])
-    const jpeg = await job(who, 100, 'image/jpeg')
-    const png = await job(who, 50, 'image/png')
-    assert.equal((await claim(builtin))?.id, png.job.id)
-    await prisma.mediaJob.update({ where: { id: png.job.id }, data: {
-      status: 'completed', leaseHash: null, leaseExpiresAt: null,
-    } })
-    await prisma.registeredWorker.update({ where: { id: external.id }, data: {
-      grants: [{ task: 'image.thumbnail' }, { task: 'image.classification', modelId: 'unrelated' }],
-    } })
-    assert.equal((await claim(builtin))?.id, jpeg.job.id)
-  }, 30_000)
-
   test('concurrent claims respect per-worker capacity, owner and job uniqueness', async () => {
     const fixture = await schedulerFixture()
     const { owner, worker, job, claim, prisma } = fixture
-    const one = await owner('any')
-    const two = await owner('any')
+    const one = await owner()
+    const two = await owner()
     const first = await worker(one.id, 1)
     const second = await worker(one.id, 1)
     const isolated = await worker(two.id, 1)
@@ -242,32 +145,6 @@ describe.skipIf(!url)('media scheduler MySQL integration', () => {
     const active = await prisma.mediaJob.count({ where: { workerId: first.id, status: 'leased' } })
     assert.ok(active <= 1)
     assert.ok(raced.filter(Boolean).length <= 1)
-  }, 30_000)
-
-  test('the built-in reserves one video and three still slots', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, builtinOnline, job, claim, builtin } = fixture
-    const who = await owner()
-    await builtinOnline(4)
-    await job(who, 100, 'video/mp4')
-    await job(who, 100, 'video/mp4')
-    for (let i = 0; i < 4; i++) await job(who, 50)
-    const jobs = await Promise.all(Array.from({ length: 5 }, () => claim(builtin)))
-    assert.equal(jobs.filter(job => job?.task === 'video.thumbnail').length, 1)
-    assert.equal(jobs.filter(job => job?.task === 'image.thumbnail').length, 3)
-    assert.equal(jobs.filter(job => job === null).length, 1)
-  }, 30_000)
-
-  test('built-in capacity is global across owners under concurrent claims', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, builtinOnline, job, claim, builtin } = fixture
-    const first = await owner('built-in-only')
-    const second = await owner('built-in-only')
-    await builtinOnline(2)
-    await Promise.all([job(first), job(first), job(second), job(second)])
-    const results = await Promise.all(Array.from({ length: 6 }, () => claim(builtin)))
-    assert.equal(results.filter(Boolean).length, 2)
-    assert.equal(new Set(results.filter(Boolean).map((result: any) => result.id)).size, 2)
   }, 30_000)
 
   test('lease ownership, revocation and source replacement are rechecked', async () => {
@@ -314,9 +191,8 @@ describe.skipIf(!url)('media scheduler MySQL integration', () => {
     assert.equal((await claim(external))?.id, original.job.id)
   }, 30_000)
 
-  test('video leases are three minutes and built-in failures trigger cooldown', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, job, claim, renew, builtinOnline, builtin, fail, prisma } = fixture
+  test('video leases are three minutes and external failures trigger cooldown', async () => {
+    const { owner, worker, job, claim, renew, fail, prisma } = await schedulerFixture()
     const who = await owner()
     const external = await worker(who.id)
     const video = await job(who, 100, 'video/mp4')
@@ -324,16 +200,12 @@ describe.skipIf(!url)('media scheduler MySQL integration', () => {
     assert.equal(acquired?.id, video.job.id)
     assert.ok(new Date(acquired.expiresAt).getTime() > Date.now() + 175_000)
     assert.ok((await renew({ worker: external, id: acquired.id, lease: acquired.lease })).getTime() > Date.now() + 175_000)
-    await builtinOnline()
+    await fail({ worker: external, id: acquired.id, lease: acquired.lease, code: 'WORKER_FAILED' })
+    const state = await prisma.registeredWorker.findUniqueOrThrow({ where: { id: external.id } })
+    assert.equal(state.mediaFailures, 1)
+    assert.ok(state.mediaCooldownUntil > new Date())
     await job(who)
-    const builtInLease = await claim(builtin)
-    assert.ok(builtInLease)
-    await fail({ worker: builtin, id: builtInLease.id, lease: builtInLease.lease, code: 'WORKER_FAILED' })
-    const state = await prisma.mediaRuntime.findUnique({ where: { id: 'builtin' } })
-    assert.equal(state.failures, 1)
-    assert.ok(state.cooldownUntil > new Date())
-    await job(who)
-    assert.equal(await claim(builtin), null)
+    assert.equal(await claim(external), null)
   }, 30_000)
 
   test('expired work retries, old leases fail and the third failure is terminal', async () => {
@@ -422,16 +294,14 @@ describe.skipIf(!url)('media scheduler MySQL integration', () => {
     assert.notEqual(lease?.id, visible.job.id)
   }, 30_000)
 
-  test('a bounded blocked page does not starve another owner', async () => {
-    const fixture = await schedulerFixture()
-    const { owner, worker, builtinOnline, job, claim, builtin } = fixture
-    const blocked = await owner('prefer-external')
-    const ready = await owner('built-in-only')
-    await worker(blocked.id)
-    await builtinOnline()
-    for (let n = 0; n < 64; n++) await job(blocked, 100)
+  test('another owner cannot claim queued work', async () => {
+    const { owner, worker, job, claim } = await schedulerFixture()
+    const blocked = await owner()
+    const ready = await owner()
+    const external = await worker(ready.id)
+    await job(blocked, 100)
     const wanted = await job(ready, 10)
-    assert.equal(await claim(builtin), null)
-    assert.equal((await claim(builtin))?.id, wanted.job.id)
+    assert.equal((await claim(external))?.id, wanted.job.id)
+    assert.equal(await claim(external), null)
   }, 30_000)
 })

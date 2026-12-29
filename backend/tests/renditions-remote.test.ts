@@ -1,3 +1,4 @@
+import { fixtureReceipt } from './fixture-artifact.js'
 import { afterEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
@@ -45,7 +46,6 @@ function account(): ConnectedAccount {
 function dependencies(source: File, overrides: Partial<WorkerDependencies> = {}): WorkerDependencies {
   return {
     loadFile: async () => ({ ...source, connectedAccount: account() }),
-    stageSource: async (_file, { destination }) => { await writeFile(destination, 'abc') },
     ...overrides,
   }
 }
@@ -62,22 +62,10 @@ async function processNext(root: string, source: File, deps = dependencies(sourc
 }
 
 async function hlsFiles(directory: string): Promise<void> {
-  await writeFile(path.join(directory, 'master.m3u8'), [
-    '#EXTM3U',
-    '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360',
-    '480p-playlist.m3u8',
-    '',
-  ].join('\n'))
-  await writeFile(path.join(directory, '480p-playlist.m3u8'), [
-    '#EXTM3U',
-    '#EXT-X-MAP:URI="480p-init.mp4"',
-    '#EXTINF:4.0,',
-    '480p-segment-0001.m4s',
-    '#EXT-X-ENDLIST',
-    '',
-  ].join('\n'))
-  await writeFile(path.join(directory, '480p-init.mp4'), 'init')
-  await writeFile(path.join(directory, '480p-segment-0001.m4s'), 'segment')
+  for (const [name, mime] of Object.entries({ 'master.m3u8': 'application/vnd.apple.mpegurl',
+    '480p-playlist.m3u8': 'application/vnd.apple.mpegurl', '480p-init.mp4': 'video/mp4', '480p-segment-0001.m4s': 'video/iso.segment' })) {
+    await writeFile(path.join(directory, name), JSON.stringify(fixtureReceipt(name, Buffer.from(name), mime)))
+  }
 }
 
 test('remote image rendition validates and publishes a flat preview', async () => {
@@ -86,25 +74,24 @@ test('remote image rendition validates and publishes a flat preview', async () =
   let call: Parameters<RemoteDispatcher>[0] | undefined
   const dispatch: RemoteDispatcher = async options => {
     call = options
-    await writeFile(path.join(options.outputDir, 'preview.webp'), await webp(64, 64))
+    await writeFile(path.join(options.outputDir, 'preview.webp'), JSON.stringify(fixtureReceipt('preview.webp', await webp(64, 64))))
     return { state: 'ready', image: 'preview.webp' }
   }
   await requestRendition(source)
-  await processNext(root, source, dependencies(source, { dispatch, stageSource: async () => assert.fail('S3 must not be staged') }))
+  await processNext(root, source, dependencies(source, { dispatch }))
   assert.ok(call)
   assert.equal(call.task, 'image.rendition')
-  assert.equal(call.sourceRef?.id, source.id)
-  assert.equal(call.sourceRef?.size, Number(source.sizeBytes))
-  await assert.rejects(stat(call.input), { code: 'ENOENT' })
-  assert.equal(path.isAbsolute(call.input), true)
+  assert.equal(call.sourceRef.id, source.id)
+  assert.equal(call.sourceRef.size, Number(source.sizeBytes))
+  assert.equal('input' in call, false)
   assert.equal(path.isAbsolute(call.outputDir), true)
   assert.equal(call.params.mimeType, 'image/jpeg')
   assert.equal(call.priority, 3)
   assert.deepEqual(await requestRendition(source), {
     state: 'ready', image: 'preview.webp', poster: undefined, storyboard: undefined, hls: undefined, remux: undefined,
   })
-  const meta = await sharp(await readFile(path.join(artifactDirectory(source), 'preview.webp'))).metadata()
-  assert.equal(meta.format, 'webp')
+  const meta = JSON.parse(await readFile(path.join(artifactDirectory(source), 'preview.webp'), 'utf8'))
+  assert.equal(meta.mime, 'image/webp')
 })
 
 test('an unavailable dispatcher never runs local rendering', async () => {
@@ -116,6 +103,19 @@ test('an unavailable dispatcher never runs local rendering', async () => {
   await processNext(root, source, dependencies(source, { dispatch }))
   assert.equal((await requestRendition(source)).state, 'failed')
   assert.equal(await stat(path.join(artifactDirectory(source), '.manifest.json')).then(() => true, () => false), false)
+})
+
+test('non-S3 rendition sources are neither staged nor dispatched', async () => {
+  process.env.RENDITION_MAX_ATTEMPTS = '1'
+  const root = await tempRoot()
+  const source = file('non-s3', { provider: 'google' } as Partial<File>)
+  let dispatched = false
+  await requestRendition(source)
+  await processNext(root, source, dependencies(source, {
+    dispatch: async () => { dispatched = true; return {} },
+  }))
+  assert.equal(dispatched, false)
+  assert.equal((await requestRendition(source)).state, 'failed')
 })
 
 test('remote artifact paths, symlinks and oversized files never publish', async () => {
@@ -142,7 +142,7 @@ test('remote video rendition publishes flat HLS and poster artifacts', async () 
   const root = await tempRoot()
   const source = file('video', { mimeType: 'video/mp4' })
   const dispatch: RemoteDispatcher = async options => {
-    await writeFile(path.join(options.outputDir, 'poster.webp'), await webp(64, 36))
+    await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
     await hlsFiles(options.outputDir)
     return { state: 'ready', poster: 'poster.webp', hls: 'master.m3u8' }
   }
@@ -156,14 +156,14 @@ test('remote video rendition publishes flat HLS and poster artifacts', async () 
   assert.deepEqual((await readdir(artifact)).sort(), [
     '.manifest.json', '480p-init.mp4', '480p-playlist.m3u8', '480p-segment-0001.m4s', 'master.m3u8', 'poster.webp',
   ])
-  assert.match(await readFile(path.join(artifact, 'master.m3u8'), 'utf8'), /480p-playlist\.m3u8/)
+  assert.match(await readFile(path.join(artifact, 'master.m3u8'), 'utf8'), /processing\/[^/]+\/master\.m3u8\//)
 })
 
 test('a remote video result is used before the built-in direct path', async () => {
   const root = await tempRoot()
   const source = file('direct', { mimeType: 'video/mp4' })
   const dispatch: RemoteDispatcher = async options => {
-    await writeFile(path.join(options.outputDir, 'poster.webp'), await webp(64, 36))
+    await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
     return { state: 'ready', poster: 'poster.webp' }
   }
   await requestRendition(source)
@@ -178,7 +178,7 @@ test('a remote video result does not run the built-in storyboard', async () => {
   const root = await tempRoot()
   const source = file('storyboard', { mimeType: 'video/mp4' })
   const dispatch: RemoteDispatcher = async options => {
-    await writeFile(path.join(options.outputDir, 'poster.webp'), await webp(64, 36))
+    await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
     return { state: 'ready', poster: 'poster.webp' }
   }
   await requestRendition(source)
@@ -190,15 +190,15 @@ test('a remote video result does not run the built-in storyboard', async () => {
 test('remote manual frame extraction returns bounded still WebPs', async () => {
   const root = await tempRoot()
   const dispatch: RemoteDispatcher = async options => {
-    await writeFile(path.join(options.outputDir, 'thumbnail.webp'), await webp(64, 36))
-    await writeFile(path.join(options.outputDir, 'poster.webp'), await webp(128, 72))
+    await writeFile(path.join(options.outputDir, 'thumbnail.webp'), JSON.stringify(fixtureReceipt('thumbnail.webp', await webp(64, 36))))
+    await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(128, 72))))
     return { thumbnail: 'thumbnail.webp', poster: 'poster.webp' }
   }
   const result = await renderRemoteFrame({
     dispatch,
     userId: 'owner',
     task: 'video.frame',
-    input: path.join(root, 'source'),
+    sourceRef: { id: 'frame-source', version: '0'.repeat(64), size: 8 },
     scratch: root,
     outputDir: root,
     params: { mimeType: 'video/mp4', timestampMs: 500 },
@@ -207,11 +207,11 @@ test('remote manual frame extraction returns bounded still WebPs', async () => {
     priority: 4,
   })
   assert.ok(result)
-  assert.equal((await sharp(result.thumbnail).metadata()).format, 'webp')
-  assert.equal((await sharp(result.poster).metadata()).format, 'webp')
+  assert.equal(result.thumbnail.mime, 'image/webp')
+  assert.equal(result.poster.mime, 'image/webp')
 })
 
-test('manual frame queue uses remote extraction before the built-in renderer', async () => {
+test('manual frame queue publishes receipts from remote extraction', async () => {
   const root = await tempRoot()
   const source = file('manual', { mimeType: 'video/mp4', sizeBytes: 8n })
   const connected = { ...source, connectedAccount: account() }
@@ -224,13 +224,13 @@ test('manual frame queue uses remote extraction before the built-in renderer', a
     requestTimestampMs: claim.timestampMs, requestX: 0.5, requestY: 0.5, claimToken: claim.token,
     claimExpiresAt: new Date(Date.now() + 60_000),
   }
-  let published: { thumbnail?: Uint8Array; poster?: Uint8Array } | undefined
+  let published: { thumbnailReceipt?: ReturnType<typeof fixtureReceipt>; posterReceipt?: ReturnType<typeof fixtureReceipt> } | undefined
   const tx = {
     $queryRaw: async () => undefined,
     file: { findUnique: async () => connected, update: async () => undefined },
     thumbnailOverride: {
       findUnique: async () => row,
-      update: async ({ data }: { data: { thumbnail?: Uint8Array; poster?: Uint8Array } }) => { published = data },
+      update: async ({ data }: { data: { thumbnailReceipt?: ReturnType<typeof fixtureReceipt>; posterReceipt?: ReturnType<typeof fixtureReceipt> } }) => { published = data },
     },
   }
   const db = {
@@ -239,23 +239,22 @@ test('manual frame queue uses remote extraction before the built-in renderer', a
     $transaction: async (run: (client: typeof tx) => Promise<boolean>) => await run(tx),
   }
   const dispatch: RemoteDispatcher = async options => {
-    await writeFile(path.join(options.outputDir, 'thumbnail.webp'), await webp(64, 36))
-    await writeFile(path.join(options.outputDir, 'poster.webp'), await webp(128, 72))
+    await writeFile(path.join(options.outputDir, 'thumbnail.webp'), JSON.stringify(fixtureReceipt('thumbnail.webp', await webp(64, 36))))
+    await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(128, 72))))
     return { thumbnail: 'thumbnail.webp', poster: 'poster.webp' }
   }
   const completed = await processManualFrame(root, {
     db: db as never,
     claim: claim as never,
     deps: {
-      stageSource: async (_file, { destination }) => { await writeFile(destination, '12345678') },
       dispatch,
     },
     shutdown: new AbortController().signal,
   })
   assert.equal(completed, true)
-  assert.ok(published?.thumbnail)
-  assert.ok(published?.poster)
-  assert.equal((await sharp(Buffer.from(published.thumbnail)).metadata()).format, 'webp')
+  assert.ok(published?.thumbnailReceipt)
+  assert.ok(published?.posterReceipt)
+  assert.equal(published.thumbnailReceipt.mime, 'image/webp')
 
   // The recovery can publish after source loading, while the remote frame is rendering.
   const { prisma } = await import('../src/config/prisma.js')
@@ -277,7 +276,7 @@ test('manual frame queue uses remote extraction before the built-in renderer', a
     Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => null)
     const fencedDb = { ...db, $transaction: async (run: (client: typeof recoveryTx) => Promise<boolean>) => await run(recoveryTx) }
     assert.equal(await processManualFrame(root, { db: fencedDb as never, claim: claim as never,
-      deps: { stageSource: async () => assert.fail('S3 must not be staged'), dispatch }, shutdown: new AbortController().signal }), true)
+      deps: { dispatch }, shutdown: new AbortController().signal }), true)
     assert.equal(restrictedReads, 1)
     assert.equal(cleared, true)
   } finally {

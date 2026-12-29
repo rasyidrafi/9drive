@@ -33,7 +33,7 @@ test('media spans folders, scoped to the owner and combined with search', async 
     providerFileId: 'key', checksum: null, sizeBytes: 42n, mimeType: 'image/png' }
   Reflect.set(prisma.file, 'findMany', async ({ where }: Prisma.FileFindManyArgs) => {
     assert.deepEqual(where, {
-      userId: 'owner', status: 'active', name: { contains: 'trip' },
+      userId: 'owner', status: { in: ['active', 'integrity_failed'] }, name: { contains: 'trip' },
       OR: [{ mimeType: { startsWith: 'image/' } }, { mimeType: { startsWith: 'video/' } }],
     })
     return [file]
@@ -47,13 +47,19 @@ test('only authorized active files reach worker-backed thumbnail delivery', asyn
   const url = '/photo/thumbnail'
   assert.equal((await get(url, {}, false)).code, 'AUTH_REQUIRED')
   Reflect.set(prisma, '$queryRaw', async (sql: TemplateStringsArray, profile: number, id: string, owner: string) => {
-    assert.match(sql.join('?'), /f.user_id = \? AND f.status = 'active' AND f.deleted_at IS NULL/)
+    assert.match(sql.join('?'), /f.user_id = \? AND f.status = 'active' AND f.deleted_at IS NULL AND f.pending_sha256 IS NULL/)
     assert.deepEqual([profile, id, owner], [1, 'photo', 'owner'])
     return [{ id, userId: owner, sizeBytes: 50n, mimeType: 'image/png', jobSource: 'older-revision' }]
   })
   Reflect.set(prisma.file, 'findUnique', async ({ where }: Prisma.FileFindUniqueArgs) => {
-    assert.deepEqual(where, { id: 'photo', userId: 'owner', status: 'active', deletedAt: null })
+    assert.deepEqual(where, { id: 'photo', userId: 'owner', status: 'active', deletedAt: null, pendingSha256: null })
     return { id: 'photo', userId: 'owner', sizeBytes: 50n, mimeType: 'image/png' }
+  })
+  Reflect.set(prisma.mediaJob, 'findMany', async ({ where }: Prisma.MediaJobFindManyArgs) => {
+    assert.equal(where?.fileId, 'photo')
+    assert.equal(where?.userId, 'owner')
+    assert.equal(where?.status, 'completed')
+    return []
   })
   Reflect.set(prisma.mediaJob, 'findUnique', async ({ where }: Prisma.MediaJobFindUniqueArgs) => {
     assert.equal(where.userId, 'owner')

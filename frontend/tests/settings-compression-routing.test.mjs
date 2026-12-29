@@ -114,7 +114,7 @@ async function render(routing) {
 test('compression routing edits each task and saves only external specific workers', async () => {
   await render({
     'image.compress': { mode: 'specific', workerId: 'image-box' },
-    'video.compress': { mode: 'prefer-external' },
+    'video.compress': { mode: 'external-only' },
   })
   const imageMode = container.querySelector('#compression-image-routing')
   const imageWorker = container.querySelector('#compression-image-worker')
@@ -127,7 +127,7 @@ test('compression routing edits each task and saves only external specific worke
   )
   assert.ok(container.querySelector('#compression-video-worker') === null)
 
-  await choose(imageMode, 'automatic')
+  await choose(imageMode, 'external-only')
   const videoMode = container.querySelector('#compression-video-routing')
   await choose(videoMode, 'specific')
   const videoWorker = container.querySelector('#compression-video-worker')
@@ -144,7 +144,7 @@ test('compression routing edits each task and saves only external specific worke
   assert.ok(patch)
   assert.deepEqual(patch.body, {
     routing: {
-      'image.compress': { mode: 'automatic' },
+      'image.compress': { mode: 'external-only' },
       'video.compress': { mode: 'specific', workerId: 'video-box' },
     },
   })
@@ -153,8 +153,8 @@ test('compression routing edits each task and saves only external specific worke
 
 test('compression routing validates specific workers and keeps the draft after a save error', async () => {
   await render({
-    'image.compress': { mode: 'automatic' },
-    'video.compress': { mode: 'automatic' },
+    'image.compress': { mode: 'external-only' },
+    'video.compress': { mode: 'external-only' },
   })
   const imageMode = container.querySelector('#compression-image-routing')
   await choose(imageMode, 'specific')

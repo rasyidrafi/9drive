@@ -1,11 +1,12 @@
-import { maxAnimationFrames } from '../media-frames/timeline.js'
+import { verifiedEtagSchema } from '../s3/direct-requirements.js'
+import { maxAnimationFrames } from '../media-frames/limits.js'
 import { parseMediaDimensions } from '../media-frames/dimensions.js'
 import { renewalProgress } from '../workers/progress.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { errorCallback, requestCallback } from '../../middleware/express-callback.js'
 import { HTTP } from '../../utils/http-status.js'
 import { supportedFormats as SUPPORTED_FORMATS, maxResultBytes as MAX_RESULT_BYTES } from './profile.js'
-import express, {
+import {
   Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response,
 } from 'express'
 import { z } from 'zod'
@@ -63,21 +64,10 @@ function staleLease(): HttpError {
   return new HttpError(HTTP.CONFLICT, 'LEASE_STALE', 'Lease is no longer valid.')
 }
 
-function invalidResult(): HttpError {
-  return new HttpError(HTTP.BAD_REQUEST, 'MEDIA_INVALID_RESULT', 'Invalid thumbnail result.')
-}
-
-function resultTooLarge(): HttpError {
-  return new HttpError(HTTP.CONTENT_TOO_LARGE, 'MEDIA_RESULT_TOO_LARGE', 'Thumbnail result is too large.')
-}
-
 const tokenPattern = /^[\x21-\x7e]{1,512}$/
 const leasePattern = /^[\x21-\x7e]{1,512}$/
 const failureCodePattern = /^[A-Z][A-Z0-9_]{0,47}$/
 const bearerPrefix = 'bearer '
-const riffMarkerBytes = 4
-const webpMarkerOffset = 8
-const webpHeaderBytes = 12
 const jobIdSchema = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
 
 const heartbeatSchema = z.strictObject({
@@ -87,6 +77,11 @@ const heartbeatSchema = z.strictObject({
     values => new Set(values).size === values.length,
     { message: 'Duplicate format.' },
   ), resources: resourceSchema.optional() }),
+})
+const resultSchema = z.strictObject({
+  action: z.enum(['sign', 'ack']), verifiedEtag: verifiedEtagSchema,
+  bytes: z.number().int().min(1).max(MAX_RESULT_BYTES),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
 })
 const emptySchema = z.strictObject({})
 const failSchema = z.strictObject({
@@ -127,48 +122,6 @@ function isWorkerIdentity(worker: unknown): worker is WorkerIdentity {
     && 'id' in worker && typeof worker.id === 'string'
     && 'userId' in worker && (typeof worker.userId === 'string' || worker.userId === null)
 }
-
-function isWebp(data: Buffer): boolean {
-  return data.length >= webpHeaderBytes &&
-    data.toString('ascii', 0, riffMarkerBytes) === 'RIFF' &&
-    data.toString('ascii', webpMarkerOffset, webpHeaderBytes) === 'WEBP'
-}
-
-const resultBodyLimit = express.raw({
-  type: 'image/webp',
-  limit: MAX_RESULT_BYTES,
-  inflate: false,
-})
-
-const requireResultHeaders: RequestHandler = requestCallback(([req, , next]) => {
-  const contentType = singleHeader(req.headersDistinct['content-type'])
-  if (contentType?.trim().toLowerCase() !== 'image/webp') {
-    throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must be image/webp.')
-  }
-  const encodings = req.headersDistinct['content-encoding'] ?? []
-  if (encodings.length > 0 && singleHeader(encodings)?.trim().toLowerCase() !== 'identity') {
-    throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.')
-  }
-  next()
-})
-
-const parseResultBody: RequestHandler = requestCallback(([req, res, next]) => {
-  resultBodyLimit(req, res, (error?: unknown) => {
-    if (error == null) return next()
-    const status = typeof error === 'object' && 'status' in error
-      ? error.status
-      : undefined
-    if (status === HTTP.CONTENT_TOO_LARGE) {
-      res.set('Connection', 'close')
-      return next(resultTooLarge())
-    }
-    if (status === HTTP.UNSUPPORTED_MEDIA_TYPE) {
-      return next(new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Result must not use a content encoding.'))
-    }
-    if (status === HTTP.BAD_REQUEST) return next(new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Invalid request.'))
-    next(error)
-  })
-})
 
 const parseJobRequest: RequestHandler = requestCallback(([req, res, next]) => {
   res.locals.mediaJobId = parseJobId(req)
@@ -238,18 +191,17 @@ function registerJobRoutes(router: Router, deps: WorkerRouterDeps): void {
     await deps.serveInput({ req, res }, { worker: workerOf(req), id, lease })
   })
 
-  router.put('/jobs/:id/result', requireWorker, parseJobRequest, requireResultHeaders, parseResultBody,
-    async (req, res) => {
-      const data: unknown = req.body
-      if (!Buffer.isBuffer(data) || data.length === 0 || data.length > MAX_RESULT_BYTES || !isWebp(data)) {
-        throw invalidResult()
-      }
-      const { id, lease } = jobOf(res)
-      const capture = captureMetadata(req.get('X-9Drive-Capture'))
-      const dimensions = parseMediaDimensions(req.get('X-9Drive-Dimensions'))
-      await deps.publish({ worker: workerOf(req), id, lease, data, ...(capture && { capture }), ...(dimensions && { dimensions }) })
-      res.status(HTTP.NO_CONTENT).end()
-    })
+  router.post('/jobs/:id/result', requireWorker, parseJobRequest, async (req, res) => {
+    const input = parseBody(resultSchema, req.body)
+    const { id, lease } = jobOf(res)
+    const capture = captureMetadata(req.get('X-9Drive-Capture'))
+    const dimensions = parseMediaDimensions(req.get('X-9Drive-Dimensions'))
+    const result = await deps.publish({ worker: workerOf(req), id, lease, ...input,
+      ...(capture && { capture }), ...(dimensions && { dimensions }) })
+    if (input.action === 'sign') return void res.json(result)
+    if (result) return void res.status(HTTP.ACCEPTED).json(result)
+    res.status(HTTP.NO_CONTENT).end()
+  })
 
   router.post('/jobs/:id/fail', requireWorker, parseJobRequest, async (req, res) => {
     const input = parseBody(failSchema, req.body)

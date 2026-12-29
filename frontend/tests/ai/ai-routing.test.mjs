@@ -18,7 +18,7 @@ const taskOrder = [
   'face.analysis',
 ]
 const automatic = () =>
-  Object.fromEntries(taskOrder.map((task) => [task, { mode: 'automatic' }]))
+  Object.fromEntries(taskOrder.map((task) => [task, { mode: 'external-only' }]))
 const worker = (id, grants, status = 'active') => ({
   id,
   name: id,
@@ -51,18 +51,17 @@ test('AI routing payload normalizes drafts and specific workers', () => {
   const draft = {
     ...automatic(),
     'image.ocr': { mode: 'specific', workerId: ' ocr-box ' },
-    'image.caption': { mode: 'prefer-builtin' },
+    'image.caption': { mode: 'external-only' },
   }
   const payload = buildAiRoutingPayload(draft)
   assert.deepEqual(payload['image.ocr'], { mode: 'specific', workerId: 'ocr-box' })
-  assert.deepEqual(payload['image.caption'], { mode: 'prefer-builtin' })
-  assert.deepEqual(payload['face.analysis'], { mode: 'automatic' })
+  assert.deepEqual(payload['image.caption'], { mode: 'external-only' })
+  assert.deepEqual(payload['face.analysis'], { mode: 'external-only' })
   assert.deepEqual(buildAiRoutingPayload({ ...automatic(), 'image.ocr': { mode: 'specific', workerId: ' ' } })['image.ocr'], { mode: 'specific' })
 })
 
-test('AI specific worker options follow task capability, status and built-in exclusion', () => {
+test('AI specific worker options follow task capability and status', () => {
   const workers = [
-    worker('builtin-ocr', [{ task: 'image.ocr' }]),
     worker('ocr-box', [{ task: 'image.ocr' }]),
     worker('paused-ocr', [{ task: 'image.ocr' }], 'paused'),
     worker('caption-box', [{ task: 'image.caption' }]),
@@ -71,32 +70,28 @@ test('AI specific worker options follow task capability, status and built-in exc
   const options = aiRoutingWorkerOptions({
     workers,
     task: 'image.ocr',
-    builtinWorkerIds: ['builtin-ocr'],
   })
   assert.deepEqual(options.map((option) => option.id), ['ocr-box', 'paused-ocr'])
   const missing = aiRoutingWorkerOptions({
     workers,
     task: 'image.ocr',
     selectedWorkerId: 'gone',
-    builtinWorkerIds: ['builtin-ocr'],
   })
   assert.deepEqual(missing.at(-1), { id: 'gone', name: 'gone (unavailable)', unavailable: true })
 })
 
 test('AI routing validation requires a compatible specific worker and edits tasks by mode', () => {
   const workers = [
-    worker('builtin-ocr', [{ task: 'image.ocr' }]),
     worker('ocr-box', [{ task: 'image.ocr' }]),
   ]
-  const builtinWorkerIds = ['builtin-ocr']
   let draft = withAiRoutingMode({ draft: automatic(), task: 'image.ocr', mode: 'specific' })
-  assert.match(validateAiRoutingDraft({ draft, workers, builtinWorkerIds }), /Choose a worker/)
-  draft = withAiRoutingWorker({ draft, task: 'image.ocr', workerId: 'builtin-ocr' })
-  assert.match(validateAiRoutingDraft({ draft, workers, builtinWorkerIds }), /available worker/)
+  assert.match(validateAiRoutingDraft({ draft, workers }), /Choose a worker/)
+  draft = withAiRoutingWorker({ draft, task: 'image.ocr', workerId: 'missing' })
+  assert.match(validateAiRoutingDraft({ draft, workers }), /available worker/)
   draft = withAiRoutingWorker({ draft, task: 'image.ocr', workerId: 'ocr-box' })
-  draft = withAiRoutingMode({ draft, task: 'image.ocr', mode: 'prefer-external' })
-  assert.deepEqual(validateAiRoutingDraft({ draft, workers, builtinWorkerIds }), {
+  draft = withAiRoutingMode({ draft, task: 'image.ocr', mode: 'external-only' })
+  assert.deepEqual(validateAiRoutingDraft({ draft, workers }), {
     ...automatic(),
-    'image.ocr': { mode: 'prefer-external' },
+    'image.ocr': { mode: 'external-only' },
   })
 })

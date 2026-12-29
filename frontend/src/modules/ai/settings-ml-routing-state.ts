@@ -70,7 +70,6 @@ type RoutingEditorOptions = {
   saved: AiRouting
   setSaved: Dispatch<SetStateAction<AiRouting | null>>
   workers: readonly ImageWorker[]
-  builtinWorkerIds: readonly string[]
   readBlocked: boolean
 }
 
@@ -78,7 +77,6 @@ export function useAiRoutingEditor({
   saved,
   setSaved,
   workers,
-  builtinWorkerIds,
   readBlocked,
 }: RoutingEditorOptions) {
   const [edit, setEdit] = useState<{
@@ -118,7 +116,7 @@ export function useAiRoutingEditor({
   async function save(event: FormEvent) {
     event.preventDefault()
     if (disabled || !dirty) return
-    const result = validateAiRoutingDraft({ draft, workers, builtinWorkerIds })
+    const result = validateAiRoutingDraft({ draft, workers })
     if (typeof result === 'string') {
       setFeedback({ text: result, error: true })
       return

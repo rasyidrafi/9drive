@@ -8,10 +8,10 @@ import sharp from 'sharp'
 import { bestEffort, localAsset } from '../src/modules/compressor/normalize.js'
 import { validateNormalized } from '../src/modules/compression/validate-normalized.js'
 
-test('normalization encodes and verifies animated WebP', async () => {
+for (const frames of [3, 226]) test('normalization verifies every frame of a ' + frames + '-frame WebP', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'normal-animation-'))
   try {
-    const width = 128, height = 96, frames = 3
+    const width = 128, height = 96
     const pixels = Buffer.alloc(width * height * frames * 4)
     let random = 12345
     for (let i = 0; i < pixels.length; i += 4) {
@@ -26,17 +26,20 @@ test('normalization encodes and verifies animated WebP', async () => {
     const sourcePath = join(dir, 'source.webp')
     const outputPath = join(dir, 'output.webp')
     const source = await sharp(pixels, { raw: { width, height: height * frames, channels: 4, pageHeight: height } })
-      .webp({ lossless: true, loop: 2, delay: [100, 200, 300] }).toBuffer()
+      .webp({ lossless: true, loop: 2, delay: Array.from({ length: frames }, (_, index) => (index % 3 + 1) * 100) }).toBuffer()
     await writeFile(sourcePath, source)
     const signal = AbortSignal.timeout(60_000)
     const result = await bestEffort('image')(sourcePath, { output: outputPath, signal })
     assert.deepEqual(result, { normalized: 'image/webp' })
     const output = await readFile(outputPath)
+    const after = await sharp(output, { animated: true }).metadata()
+    assert.equal(after.pages, frames)
+    assert.deepEqual(after.delay, (await sharp(source, { animated: true }).metadata()).delay)
     await validateNormalized({ source: await localAsset(sourcePath, 'image/webp'), output: await localAsset(outputPath, 'image/webp'), expectedHash: createHash('sha256').update(output).digest('hex'), signal })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-})
+}, 60_000)
 
 test('normalization encodes and verifies animated GIF', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'normal-gif-'))
@@ -111,3 +114,12 @@ test('normalizes and verifies an animation exceeding 64 million pixels', async (
     await rm(dir, { recursive: true, force: true })
   }
 }, 240_000)
+
+
+test('pixel and frame limits apply before decoding long sequences', async () => {
+  const { withinRasterBudget } = await import('../src/modules/compression/raster-budget.js')
+  assert.equal(withinRasterBudget(540 * 540, 226), true)
+  assert.equal(withinRasterBudget(1, 513), false)
+  assert.equal(withinRasterBudget(2_000_000, 226), false)
+  assert.equal(withinRasterBudget(64_000_001, 1), false)
+})

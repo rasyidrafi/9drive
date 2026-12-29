@@ -1,10 +1,8 @@
 import { privateResponse } from '../../middleware/private-response.middleware.js'
-import { aiConfig } from './config.js'
 import { installDependencies } from '../compression/dependencies.js'
 import { delayAi, retireAi } from './compression.js'
 import { installEvidenceSearch } from '../files/search.js'
 import { galleryLabels, searchLabels } from './label-search.js'
-import { startCloudScheduler } from './cloud-scheduler.js'
 import express from 'express'
 import { aiAdminRouter } from './admin.routes.js'
 import { aiRoutingRouter } from './routing.routes.js'
@@ -57,7 +55,6 @@ export function start() {
   // DESIGN: Seed at startup; reads also recover an empty taxonomy table.
   void ensureDefaultTaxonomy().catch(() => undefined)
   startQueue()
-  if (!aiConfig.externalClock) startCloudScheduler()
   if (vectors && vectors.indexingMode !== 'dedicated') startSync(vectors)
   if (people) {
     startPeople(people)

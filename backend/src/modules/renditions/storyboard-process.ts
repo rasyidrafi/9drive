@@ -13,7 +13,8 @@ const PROBE_TIMEOUT_MS = 10_000
 const MS_PER_SECOND = 1_000
 
 const FORMAT_WHITELIST = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm'
-const CODEC_WHITELIST = 'h264,hevc,mpeg4,vp8,vp9,av1,libdav1d,libaom-av1,mjpeg,libvpx,libvpx-vp9'
+// WHY: ffprobe also opens audio streams when probing a video track. Only video is mapped into the sprite.
+const CODEC_WHITELIST = 'h264,hevc,mpeg4,vp8,vp9,av1,libdav1d,libaom-av1,mjpeg,libvpx,libvpx-vp9,aac,opus,vorbis,mp3float,mp3'
 const CODEC_NAMES = new Set(['h264', 'hevc', 'mpeg4', 'vp8', 'vp9', 'av1', 'mjpeg'])
 
 export const inputSecurityArgs = [

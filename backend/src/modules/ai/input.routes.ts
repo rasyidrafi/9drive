@@ -3,7 +3,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { authenticatedWorker, requireWorker, tokenHash } from './worker-auth.js'
-import { leasedFrames } from './input-service.js'
+import { leasedArtifact } from './input-service.js'
 
 const jobIdSchema = z.uuid()
 const maxLeaseTokenLength = 256
@@ -29,13 +29,12 @@ async function handler(req: Request, res: Response): Promise<void> {
   try {
     const lease = parseInputLease(req)
     if (!lease) return denyNotFound(res)
-    const frames = await leasedFrames({ ...lease, signal: controller.signal })
-    if (!frames) return denyNotFound(res)
+    const artifact = await leasedArtifact({ ...lease, signal: controller.signal })
+    if (!artifact) return denyNotFound(res)
     res.set('Cache-Control', 'private, no-store')
     res.set('X-Content-Type-Options', 'nosniff')
     res.set('Vary', 'Authorization, X-Worker-Lease')
-    if (frames.length === 1) res.type('image/webp').send(frames[0].encoded)
-    else res.json({ frames: frames.map((frame) => frame.encoded.toString('base64')) })
+    res.json(artifact)
   } catch (error) {
     if (!controller.signal.aborted)
       throw error instanceof Error

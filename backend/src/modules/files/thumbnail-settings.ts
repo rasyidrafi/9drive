@@ -4,9 +4,9 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { sourceVersion, thumbnailVersion } from '../media/version.js'
-import { maxImageBytes } from '../media-frames/timeline.js'
+import { maxImageBytes } from '../media-frames/limits.js'
 import { manualFrameKind, maxInputBytes } from '../renditions/queue.js'
-import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 
 // WHY: Settings reads and writes need metadata, not potentially large thumbnail blobs.
 const settingsInclude = {
@@ -84,7 +84,7 @@ export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSe
       // WHY: Deleting the override also invalidates any in-flight worker claim.
       await tx.thumbnailOverride.deleteMany({ where: { fileId: id } })
     } else {
-      await assertLegacyPreviewAllowed(file)
+      await assertOriginalPreviewAllowed(file)
       assertFrameSelectionSupported(file)
       const request = {
         requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: sourceVersion(file),

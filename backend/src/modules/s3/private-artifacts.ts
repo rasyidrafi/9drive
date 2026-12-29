@@ -1,0 +1,105 @@
+import { DeleteObjectCommand, HeadObjectCommand, type HeadObjectCommandOutput } from '@aws-sdk/client-s3'
+import type { PrivateArtifact } from '@prisma/client'
+import { prisma } from '../../config/prisma.js'
+import { HTTP } from '../../utils/http-status.js'
+import { HttpError } from '../../utils/http-error.js'
+import { workerTransaction } from '../workers/runtime.js'
+import { isNotFound } from '../compression/s3-object.js'
+import type { ArtifactSource } from './direct-artifact.js'
+import { requireStorageEtag } from './direct-requirements.js'
+import { requestQuotaRefresh } from './quota-holds.js'
+import { acquireS3Client, getS3ConfigForAccount } from './s3.service.js'
+
+const batchSize = 32
+const retryMs = 120_000
+export const artifactWriteGraceMs = 120_000
+
+function stale(): never {
+  throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_STALE', 'The source or its storage has changed.')
+}
+
+export type ArtifactGeneration = { etag: string; version: string | null }
+type RecordOptions = { key: string; bytes: number; digest: string }
+
+// WHY: Register while the source is still locked. A signed PUT can outlive both a lease and its job.
+export async function registerArtifact(file: ArtifactSource, { key, bytes, digest }: RecordOptions) {
+  const { userId, connectedAccountId: accountId, id: fileId, providerFileId } = file
+  if (!key.startsWith('.9drive-private/') || key === providerFileId || file.provider !== 's3') stale()
+  await workerTransaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM files WHERE id = ${fileId} AND user_id = ${userId} FOR UPDATE`
+    const source = await tx.file.findFirst({ where: { id: fileId, userId, connectedAccountId: accountId,
+      provider: 's3', providerFileId, status: 'active', deletedAt: null, pendingSha256: null, user: { status: 'active' },
+      connectedAccount: { userId, provider: 's3', status: 'connected' } }, select: { id: true } })
+    if (!source) stale()
+    const row = await tx.privateArtifact.upsert({ where: { accountId_objectKey: { accountId, objectKey: key } },
+      create: { userId, accountId, fileId, objectKey: key, bytes: BigInt(bytes), digest }, update: {} })
+    if (row.userId !== userId || row.fileId !== fileId || row.objectKey !== key ||
+      row.digest !== digest || row.bytes !== BigInt(bytes) || row.deleteAfter !== null) stale()
+  })
+}
+
+function artifactIdentity(file: ArtifactSource, artifact: RecordOptions) {
+  return { accountId: file.connectedAccountId, objectKey: artifact.key, userId: file.userId, fileId: file.id,
+    digest: artifact.digest, bytes: BigInt(artifact.bytes), deleteAfter: null }
+}
+
+export async function confirmArtifactGeneration(file: ArtifactSource, artifact: RecordOptions & ArtifactGeneration) {
+  const where = artifactIdentity(file, artifact)
+  const updated = await prisma.privateArtifact.updateMany({ where: { ...where, verifiedEtag: null }, data: { verifiedEtag: artifact.etag, verifiedVersion: artifact.version } })
+  if (!updated.count) await requireArtifactGeneration(file, artifact)
+}
+
+export async function requireArtifactGeneration(file: ArtifactSource, artifact: RecordOptions & ArtifactGeneration) {
+  const row = await prisma.privateArtifact.findFirst({ where: artifactIdentity(file, artifact),
+    select: { objectKey: true, verifiedEtag: true, verifiedVersion: true } })
+  if (row?.objectKey !== artifact.key || row.verifiedEtag !== artifact.etag || row.verifiedVersion !== artifact.version) stale()
+}
+
+function checkKey(objectKey: string) {
+  const segments = objectKey.split('/')
+  if (!objectKey.startsWith('.9drive-private/') || segments.includes('.') || segments.includes('..')) stale()
+}
+
+function sameGeneration(row: PrivateArtifact, head: HeadObjectCommandOutput) {
+  if (row.verifiedEtag !== null && (row.verifiedEtag !== head.ETag || row.verifiedVersion !== (head.VersionId ?? null))) return false
+  const digest = row.objectKey.startsWith('.9drive-private/recovery-v1/') ? head.Metadata?.sha256 :
+    head.ChecksumSHA256 === undefined ? undefined : Buffer.from(head.ChecksumSHA256, 'base64').toString('hex')
+  return digest === undefined ? row.verifiedEtag !== null : digest === row.digest
+}
+
+async function removeArtifact(row: PrivateArtifact) {
+  const { userId, accountId, fileId, objectKey } = row
+  checkKey(objectKey)
+  const referenced = await prisma.file.findFirst({ where: { OR: [{ id: fileId },
+    { connectedAccountId: accountId, providerFileId: objectKey }] }, select: { id: true } })
+  if (referenced) stale()
+  const config = await getS3ConfigForAccount(accountId, userId)
+  const store = acquireS3Client(config)
+  const target = { Bucket: config.bucket, Key: objectKey }
+  try {
+    const head = await store.client.send(new HeadObjectCommand({ ...target, ChecksumMode: 'ENABLED' }))
+    if (!sameGeneration(row, head) || head.ContentLength !== Number(row.bytes)) stale()
+    await store.client.send(new DeleteObjectCommand({ ...target, VersionId: head.VersionId, IfMatch: requireStorageEtag(head.ETag) }))
+  } catch (error) {
+    if (!isNotFound(error)) throw error
+  } finally { store.release() }
+}
+
+export async function cleanPrivateArtifacts() {
+  const rows = await prisma.privateArtifact.findMany({ where: { deleteAfter: { lte: new Date() } },
+    orderBy: { deleteAfter: 'asc' }, take: batchSize })
+  for (const row of rows) {
+    const where = { id: row.id, userId: row.userId, accountId: row.accountId, deleteAfter: row.deleteAfter }
+    const deleteAfter = new Date(Date.now() + retryMs)
+    if (!(await prisma.privateArtifact.updateMany({ where, data: { deleteAfter } })).count) continue
+    try {
+      await removeArtifact(row)
+      await workerTransaction(async tx => {
+        if (!(await tx.privateArtifact.deleteMany({ where: { ...where, deleteAfter } })).count) return
+        await requestQuotaRefresh(tx, row.accountId)
+      })
+    } catch {
+      console.warn('[storage] Private artifact deletion deferred.')
+    }
+  }
+}

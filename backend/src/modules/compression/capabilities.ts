@@ -21,6 +21,12 @@ function supportsSize(value: unknown, job: Candidate): boolean {
   return typeof limit === 'string' && /^[1-9][0-9]{0,17}$/.test(limit) && job.originalBytes <= BigInt(limit)
 }
 
+function acceptsInput(report: Record<string, unknown>, job: Candidate) {
+  if (report.contentProbe !== true) return supportsMime(report.mimeTypes, job.mimeType)
+  return job.mimeType === 'application/octet-stream' ||
+    job.mimeType.startsWith(job.task === 'image.compress' ? 'image/' : 'video/')
+}
+
 // WHY: A task grant advertises the standard contract; extra constraints can only narrow it.
 export function supportsCompression(capabilities: unknown, job: Candidate): boolean {
   const id = job.profileId ?? defaultProfileId
@@ -28,5 +34,5 @@ export function supportsCompression(capabilities: unknown, job: Candidate): bool
   if (capabilities == null) return true
   if (typeof capabilities !== 'object' || Array.isArray(capabilities)) return false
   const report = capabilities as Record<string, unknown>
-  return supportsFormats(report.outputFormats, job.task) && supportsMime(report.mimeTypes, job.mimeType) && supportsSize(report.maxInputBytes, job)
+  return supportsFormats(report.outputFormats, job.task) && acceptsInput(report, job) && supportsSize(report.maxInputBytes, job)
 }

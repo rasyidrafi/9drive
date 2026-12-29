@@ -1,6 +1,6 @@
 # 9Drive
 
-Self-hosted file manager for Google Drive and S3-compatible storage. MySQL tracks accounts, quotas, virtual folders, shares and jobs. Originals stay with the provider.
+Self-hosted file manager with S3-compatible storage and Google Drive account integration. MySQL tracks accounts, quotas, virtual folders, shares and jobs. Direct file transfer requires a compatible S3 provider; unsupported providers do not fall back to the API.
 
 [Demo](docs/media/9drive-trailer.mp4) · [Screenshots](docs/screenshots) · [Apache 2.0](LICENSE)
 
@@ -11,13 +11,16 @@ From the application checkout, with Docker Compose:
 ```sh
 cp .env.docker.example .env
 # Replace both MySQL passwords, JWT_ACCESS_SECRET and TOKEN_ENCRYPTION_KEY.
-docker compose up -d --build
+# For first-time setup only, use pending-enrollment for both required worker IDs.
+docker compose up -d --build mysql backend frontend
 ```
 
 Use independent random secrets. Back up the encryption key with the database: losing it makes stored provider credentials unreadable. Open <http://localhost:5173> and create the first account (admin) before exposing the site. Set `ALLOW_REGISTRATION=false` to block additional sign-ups.
 
-- **Storage:** Add an S3 account in Settings or configure Google below. Virtual moves do not reorganize provider folders. Test upload, download and quota reporting before importing a library.
-- **Google Drive:** Enable the Drive API and configure a web OAuth client. Register `http://localhost:4000/connected-accounts/google/callback` or the exact public API equivalent. Save credentials in Settings or run `docker compose exec backend bun run seed:google-config` after configuring the Google variables. The app uses the encrypted database copy.
+Register [external workers](workers/README.md) from the owner account. Replace `TRUSTED_COMPRESSION_WORKER_ID` and `MEDIA_RECOVERY_REMOTE_WORKER_ID` with the approved compression and processing IDs. For the [loopback coordinator](docs/storage/media-recovery.md), provision `server.crt` and `server.key` under `MEDIA_RECOVERY_TLS_DIRECTORY` on Linux. Start the complete control stack with `docker compose up -d --build`. Start the matching worker services on a separate trusted host and check heartbeats and routes before accepting files.
+
+- **Storage:** Add an HTTPS S3 account in Settings with multipart upload, checksums and browser CORS support. File bytes move directly between S3 and the browser or trusted workers, never through the API. Virtual moves do not reorganize provider folders. Test transfers and quota reporting before importing a library.
+- **Google Drive account integration:** Enable the Drive API and configure a web OAuth client. Google Drive does not provide the required direct S3 transfer contract; uploads and downloads through the direct data plane are unsupported. Register `http://localhost:4000/connected-accounts/google/callback` or the exact public API equivalent. Save credentials in Settings or run `docker compose exec backend bun run seed:google-config` after configuring the Google variables. The app uses the encrypted database copy.
 - **HTTPS:** Keep services on loopback behind a reverse proxy. Set `FRONTEND_URL`, `VITE_API_URL` and the Google redirect URI to match public routes. Rebuild after changing Vite variables. Do not log credentials or query strings.
 - **Upgrades:** Back up MySQL, provider data and secrets. Backend startup applies migrations; investigate drift rather than resetting. Check `/health` (process), `/ready` (database) and admin-only `/system/health`. For legacy public Google permissions, inspect `docker compose exec backend bun run drive:revoke-public -- --dry-run` before removing access. Without `--dry-run`, the command revokes non-reader public permissions. `--all` includes reader links; preview that scope with `--dry-run --all` first.
 
@@ -34,7 +37,7 @@ use the original JSON refresh-token API.
 
 ## Development
 
-Use Bun 1.5.0, MySQL 8 and recent FFmpeg/ffprobe with development headers, a C compiler and pkg-config. Run `bash setup.sh` or `./setup.ps1`, configure `backend/.env` and `frontend/.env`, then run `bun run prisma:migrate` in `backend/`. The setup scripts install dependencies with `bun install --frozen-lockfile`; use the same command from each service directory for manual installs. Start `bun run dev` in each service. Bun runs the backend TypeScript directly from `backend/src/`; it does not need emitted JavaScript. For local media jobs build the native helper after installing dependencies:
+Use Bun 1.5.0, MySQL 8 and recent FFmpeg/ffprobe with development headers, a C compiler and pkg-config. Run `bash setup.sh` or `./setup.ps1`, configure `backend/.env` and `frontend/.env`, then run `bun run prisma:migrate` in `backend/`. The setup scripts install dependencies with `bun install --frozen-lockfile`; use the same command from each service directory for manual installs. Start `bun run dev` in each service. Bun runs the backend TypeScript directly from `backend/src/`; it does not need emitted JavaScript. Build the native helper only for a separate trusted media worker host:
 
 ```sh
 (cd backend && sh native/build.sh "$PWD/node_modules/.bin/9drive-video")
@@ -46,26 +49,13 @@ From the affected service, run `../scripts/safe-check.sh bun run lint` and `../s
 
 ## Upload API
 
-Create a key under **API Keys** in the app, then send files as `multipart/form-data`. Each upload is routed using the same rules as the dashboard.
+API keys with `files:upload` use the direct resumable S3 protocol. The API accepts metadata and coordinates multipart uploads; it does not accept file bodies. The older multipart form upload is not available.
 
-```bash
-# Save your key in NINE_DRIVE_API_KEY on this machine.
-bytes=$(wc -c < hello.txt | tr -d '[:space:]')
-sha256=$(sha256sum < hello.txt | cut -d ' ' -f 1)
-metadata=$(printf '[{"fieldName":"file-0","fileName":"hello.txt","mimeType":"text/plain","sizeBytes":"%s","sha256":"%s"}]' "$bytes" "$sha256")
-printf 'Authorization: Bearer %s\n' "${NINE_DRIVE_API_KEY:?Set your API key}" | \
-curl --fail-with-body "http://localhost:4000/api/v1/uploads" --header @- \
-  --form-string "filesMeta=$metadata" \
-  -F 'file-0=@hello.txt;type=text/plain'
-```
+1. Compute the full-file SHA-256. Call `POST /api/v1/uploads/resumable/init` with the file name, MIME type, size, digest and optional folder, target account and `allowDuplicate` choice. The response includes a session ID and part size.
+2. For each aligned part, compute its SHA-256 and call `POST /api/v1/uploads/resumable/part/:id` with `{offset, bytes, sha256}`. Upload those exact bytes directly to the returned short-lived HTTPS S3 URL with its required headers; never forward the API key to S3.
+3. Call `POST /api/v1/uploads/resumable/ack/:id` with the same part metadata. The API verifies S3's acknowledgement and advances the offset. The final acknowledgement completes the multipart upload. Use `GET /api/v1/uploads/resumable/status/:id` to resume from the acknowledged offset, or `DELETE /api/v1/uploads/resumable/:id` to cancel.
 
-Send `filesMeta` **before** all file fields. It is a required JSON array with one entry per file: `{ fieldName, fileName, mimeType, sizeBytes, sha256, folderId?, allowDuplicate? }`. Each `fieldName` must match its multipart file field (`file-0`, `file-1`, …). Compute `sha256` over the exact file bytes and encode it as 64 lowercase hexadecimal characters. `allowDuplicate` is an optional JSON boolean that defaults to `false`; set it to `true` only when intentionally uploading a duplicate.
-
-For resumable uploads, `POST /uploads/resumable/init` also requires `sha256` in the JSON body. Hash the entire file before starting the session, not each chunk. The optional JSON boolean `allowDuplicate` also defaults to `false`. Duplicate admission returns HTTP 409 (`DUPLICATE_FILE` or `UPLOAD_IN_PROGRESS`); a partially successful multipart request returns HTTP 201 with `files` and `failed` arrays.
-
-The browser hashes each selection in a worker, groups identical bytes, then calls the authenticated `POST /uploads/duplicates` with up to 100 `{ sha256 }` entries in `files`. Lookup is limited to the owner's active files across folders and accounts. Only identical SHA-256 digests count as duplicates. A renamed copy matches; a file with different bytes uploads normally, regardless of appearance.
-
-Form uploads verify the incoming stream. Resumable uploads publish a pending claim, then the backend reads the stored object to verify its contents. This adds provider read traffic. Pending matches are shown for review, never automatically skipped. Compression preserves the verified original SHA-256 and size, and records the verified compressed SHA-256 separately.
+A trusted external verification worker reads the completed object directly from S3 and reports the digest and metadata. The backend compares those results without reading the object. Duplicate admission can return `DUPLICATE_FILE` or `UPLOAD_IN_PROGRESS`; pending matches are shown for review, never automatically skipped. The authenticated duplicate lookup compares SHA-256 values against the owner’s active files across folders and accounts. Compression retains the verified original hash separately from the verified output hash. Presigned URLs are short-lived credentials: do not log, persist or share them. If a URL expires, request a new one after the API rechecks authorization. A provider without the required signed operations is unsupported; there is no byte relay fallback.
 
 ## File listing
 
@@ -85,28 +75,18 @@ Face analysis and image embeddings use exact model profiles. Choose a default pe
 
 Start with [installation and container targets](workers/README.md), [v2 transport](contracts/worker/v2/PROTOCOL.md), the [Python SDK](sdk/python/README.md) or [TypeScript SDK](sdk/typescript/README.md). **Workers → All** lists the owner’s workers, recent activity, measurements, failures and processing settings. Use the family tabs for thumbnail, compression and inference grants. Worker transport uses strict v2 only.
 
-The six additional tasks are `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail` and `people.grouping`. The last three are hidden when AI is off. They default to built-in only. Register only trusted processing workers, grant the minimum task set, then choose routing for each task. Renditions, manual frames and preview generation may receive original media. People workers receive bounded previews or grouping evidence. Inference credentials cannot claim processing jobs. The backend rechecks consent, leases and source eligibility, validates outputs and retains the final People merge.
+The six additional tasks are `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail` and `people.grouping`. The last three are hidden when AI is off. Routing defaults to external-only; an owner can select a specific eligible external worker. Register trusted workers and grant only their required tasks. Rendition, manual-frame and preview processing workers may receive direct, lease-scoped access to originals; inference workers receive bounded previews. People crop workers receive bounded preview artifacts and grouping workers receive metadata evidence. Inference credentials cannot claim processing jobs.
 
-For external rendering, configure external-only or specific routes **before** adding `compose.external.yml` to `docker-compose.yml` (Compose 2.24.4+). This disables local thumbnail, compression and processing workers by default. These coordinators still stage sources and publish validated artifacts; they need the shared private `RENDITION_ROOT` and must not be distributed. Built-in-only work is blocked, never sent to a worker without permission. Disable managed AI inference separately and configure approved external inference profiles. All rendering goes through worker leases. Strict jobs can time out or retry when external capacity is missing; they never silently render locally.
+The API and coordinators authenticate and schedule work, sign short-lived HTTPS S3 operations, verify provider metadata and worker receipts, and recheck source, consent and leases before publication. They do not stage media, decode it or proxy bytes. Workers read and write S3 directly. Missing worker capacity delays work; signing, authorization or unsupported provider failures do not trigger local rendering or relay. ZIP archives are also assembled by a trusted worker and delivered from S3.
 
-Use [host admission budgets](docs/worker-budgets.md) alongside container resource limits. For internal services, use `compose.validation.yml` for trusted validation and `compose.indexing.yml` with `compose.ai-qdrant.yml` for [vector synchronization](docs/vector-index.md). Neither service is an external worker. Queue history is operational metadata, not proof of publication. Worker progress and ETA appear only when reported.
+Use [host admission budgets](docs/worker-budgets.md) alongside container resource limits. For vector synchronization, use `compose.indexing.yml` with `compose.ai-qdrant.yml`; see [vector synchronization](docs/vector-index.md). Queue history is operational metadata, not proof of publication. Worker progress and ETA appear only when reported.
 
 ### File compression workers
 
-See [v2 discovery and transport](contracts/worker/v2/PROTOCOL.md). Owners can read their worker inventory at `GET /me/workers`; administrators may also use `GET /system/workers`. Compression workers can run 1–4 independent jobs (`COMPRESSION_CONCURRENCY`, default 1). Size CPU, memory and scratch space for **each** slot. Image and video routing are independent. The default prefers eligible external workers and permits built-in fallback. Use external-only to wait instead.
+See [v2 discovery and transport](contracts/worker/v2/PROTOCOL.md). Compression workers can run 1–4 independent jobs (`COMPRESSION_CONCURRENCY`, default 1); size CPU, memory and private scratch for each slot. Image and video routing are independent and external-only, with an optional specific-worker route.
 
-Completion hands the output to a durable validation queue. It does not approve replacement. By default the backend runs the trusted validator separately from maintenance. To isolate it, include `compose.validation.yml` alongside this repository's `docker-compose.yml`. This switches the backend to `COMPRESSION_VALIDATION_MODE=dedicated` and runs a restricted internal service using the same project-local core worker build. It needs database and provider decryption access; never distribute it to external worker hosts. If it stops, finished encodes wait in `validating`. Restore the service or switch back to `embedded` to resume.
+A trusted, explicitly allowed compression worker reads the source and uploads its output directly to S3. It verifies the source and result and submits a lease-bound proof; the API checks that proof, object metadata, current authorization and source generation before publication. An encode alone is not proof. Image and video recovery and normalization attempts run on the worker when appropriate; capacity shortages defer work rather than proving a file corrupt. Partial results must remain identified as partial.
 
-Automatic compression is opt-in. Replacement permanently retires the original and changes existing links. Back up first. Built-in and external compressors use the same `/worker/v2/compression` API. The built-in compressor handles images by default. Its Compose service selects SVT-AV1 for enabled video tasks; standalone workers also default to SVT and can select libaom or NVENC. Presets and encoder availability are local to each worker, not part of the job grant. For external video jobs, grant video only and store the one-time token in a private file readable by UID 10001. Use HTTPS and size scratch space for input, output and encoding overhead.
+Automatic compression is opt-in. Jobs set to keep a copy and jobs that recover damaged media preserve the original and publish a separate verified copy. An ordinary healthy result in review mode still requires the owner’s explicit decision to replace the active version. Presets and encoder availability are local to each worker. Store worker credentials in private files, grant the minimum tasks, use HTTPS and size scratch for input, output and encoding overhead.
 
-```sh
-docker build --build-arg AI_ENABLED=false -t nine-compressor ./backend
-docker run --rm --read-only --user 10001:10001 --cap-drop ALL \
-  --security-opt no-new-privileges --pids-limit 128 --cpus 2 --memory 6g \
-  --tmpfs /tmp:size=4g,uid=10001,gid=10001,mode=0700 \
-  --mount type=bind,src="$PWD/compressor.token",dst=/run/secrets/compressor,readonly \
-  -e COMPRESSION_WORKER_TOKEN_FILE=/run/secrets/compressor \
-  -e COMPRESSION_API_URL=https://drive.example.com/api/worker/v2/compression \
-  -e COMPRESSION_IMAGE_ENABLED=false -e COMPRESSION_VIDEO_ENABLED=true \
-  --entrypoint bun nine-compressor run src/scripts/compression-worker.ts
-```
+For the standalone image and container examples, see the [external worker guide](workers/README.md). Set the compression API endpoint in the worker environment before starting it.

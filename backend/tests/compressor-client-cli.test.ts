@@ -171,7 +171,7 @@ test('standalone CLI process reads the token file, advertises configured tasks a
   assert.ok(heartbeatBody.capabilities.capabilities.mimeTypes.includes('video/mp4'))
   assert.deepEqual(heartbeatBody.capabilities.capabilities.encoders, ['libsvtav1', 'libopus'])
   assert.deepEqual(heartbeatBody.capabilities.capabilities.outputFormats, ['image/webp', 'image/avif', 'video/webm'])
-  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['image.compress'], '67108864')
+  assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['image.compress'], String(128 * 1024 * 1024))
   assert.equal(heartbeatBody.capabilities.capabilities.maxInputBytes['video.compress'], String(128 * 1024 * 1024))
   assert.equal(stderr, '')
 

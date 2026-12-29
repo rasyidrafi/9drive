@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { File } from '@prisma/client'
+import { readReceipt } from './remote-artifacts.js'
 import { artifactDirectory, directoryAgeMs, ensureRoot, jobDirectory, loadJob, readJson, readManifest, releaseSlot, renditionRoot, renditionVersion, setting, writeJsonAtomic, type RenditionKind } from './queue.js'
 
 const hash = /^[a-f0-9]{64}$/
@@ -87,6 +88,26 @@ async function hasLivePins(root: string, { version, now }: { version: string; no
   }
   if (!live) await rmdir(dir).catch(() => undefined)
   return live
+}
+
+// WHY: Only a receipt we actually issued can invalidate a publication. Arbitrary segment names cannot trigger rebuilds.
+export async function discardStaleRendition(file: File, observation: { name: string; key: string }) {
+  const root = renditionRoot()
+  if (root === undefined) return
+  const version = renditionVersion(file)
+  const guard = path.join(root, 'evicting', version)
+  await mkdir(path.dirname(guard), { recursive: true, mode: 0o700 })
+  try { await mkdir(guard, { mode: 0o700 }) } catch { return }
+  try {
+    const directory = artifactDirectory(file)
+    if (!await readManifest(directory, version)) return
+    const receipt = await readReceipt(directory, { name: observation.name, maxBytes: Number.MAX_SAFE_INTEGER })
+    if (receipt.key !== observation.key) return
+    const retired = path.join(root, 'trash', `${version}-${randomUUID()}`)
+    await mkdir(path.dirname(retired), { recursive: true, mode: 0o700 })
+    await rename(directory, retired)
+    await rm(retired, { recursive: true, force: true }).catch(() => undefined)
+  } finally { await rmdir(guard).catch(() => undefined) }
 }
 
 async function evict(root: string, { version, graceMs }: { version: string; graceMs: number }): Promise<boolean> {

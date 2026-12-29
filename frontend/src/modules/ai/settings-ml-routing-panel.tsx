@@ -24,11 +24,9 @@ type RoutingController = ReturnType<typeof useAiRouting>
 
 export function AiRoutingSection({
   workers,
-  builtinWorkerIds = [],
   readBlocked,
 }: {
   workers: readonly ImageWorker[]
-  builtinWorkerIds?: readonly string[]
   readBlocked: boolean
 }) {
   const routing = useAiRouting()
@@ -71,7 +69,6 @@ export function AiRoutingSection({
           saved={routing.data}
           setSaved={routing.setData}
           workers={workers}
-          builtinWorkerIds={builtinWorkerIds}
           readBlocked={routing.readBlocked || readBlocked}
         />
       )}
@@ -83,16 +80,14 @@ type FormProps = {
   saved: AiRouting
   setSaved: RoutingController['setData']
   workers: readonly ImageWorker[]
-  builtinWorkerIds: readonly string[]
   readBlocked: boolean
 }
 
-function AiRoutingForm({ saved, setSaved, workers, builtinWorkerIds, readBlocked }: FormProps) {
+function AiRoutingForm({ saved, setSaved, workers, readBlocked }: FormProps) {
   const editor = useAiRoutingEditor({
     saved,
     setSaved,
     workers,
-    builtinWorkerIds,
     readBlocked,
   })
   return (
@@ -109,8 +104,7 @@ function AiRoutingForm({ saved, setSaved, workers, builtinWorkerIds, readBlocked
               task={task}
               rule={aiRoute(editor.draft, task)}
               workers={workers}
-              builtinWorkerIds={builtinWorkerIds}
-              disabled={editor.disabled}
+                  disabled={editor.disabled}
               onModeChange={editor.changeMode}
               onWorkerChange={editor.changeWorker}
             />
@@ -136,7 +130,6 @@ function AiRoutingTaskField({
   task,
   rule,
   workers,
-  builtinWorkerIds,
   disabled,
   onModeChange,
   onWorkerChange,
@@ -144,7 +137,6 @@ function AiRoutingTaskField({
   task: Task
   rule: AiRoutingRule
   workers: readonly ImageWorker[]
-  builtinWorkerIds: readonly string[]
   disabled: boolean
   onModeChange: (task: Task, mode: AiRoutingMode) => void
   onWorkerChange: (task: Task, workerId: string) => void
@@ -180,8 +172,7 @@ function AiRoutingTaskField({
             task={task}
             rule={rule}
             workers={workers}
-            builtinWorkerIds={builtinWorkerIds}
-            disabled={disabled}
+              disabled={disabled}
             onWorkerChange={onWorkerChange}
           />
         )}
@@ -195,7 +186,6 @@ function AiRoutingWorkerField({
   task,
   rule,
   workers,
-  builtinWorkerIds,
   disabled,
   onWorkerChange,
 }: {
@@ -203,7 +193,6 @@ function AiRoutingWorkerField({
   task: Task
   rule: AiRoutingRule
   workers: readonly ImageWorker[]
-  builtinWorkerIds: readonly string[]
   disabled: boolean
   onWorkerChange: (task: Task, workerId: string) => void
 }) {
@@ -212,7 +201,6 @@ function AiRoutingWorkerField({
     workers,
     task,
     selectedWorkerId,
-    builtinWorkerIds,
   })
   const availableCount = options.filter((option) => !option.unavailable).length
   return (

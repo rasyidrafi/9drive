@@ -1,18 +1,23 @@
-import { isInsufficientDiskSpace } from './client-protocol.js'
+import { workerCapacityCode } from '../workers/capacity.js'
 import { createReadStream } from 'node:fs'
-import { stat, writeFile } from 'node:fs/promises'
+import { lstat, writeFile } from 'node:fs/promises'
 import { normalizeImage } from './normalize-image.js'
 import { MovieLimit } from '../compression/movie-source.js'
 import { defaultVideoSettings, normalizeVideo, videoOutput, type VideoSettings } from './normalize-video.js'
-import { maxImageBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { maxImageInputBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
 import type { CompressionEngine, CompressionEngineOptions, CompressionEngineResult } from './engine.js'
 import type { SkipDetail } from '../compression/skip.js'
 
 export function normalizationFailureDetail(error: unknown): SkipDetail {
-  if (isInsufficientDiskSpace(error)) return 'INSUFFICIENT_DISK_SPACE'
+  const capacity = workerCapacityCode(error)
+  if (capacity) return capacity
   if (error instanceof MovieLimit) return 'VIDEO_DURATION'
+  return normalizationErrorCode(error)
+}
+
+function normalizationErrorCode(error: unknown): SkipDetail {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     switch (error.code) {
       case 'INVALID_CONTAINER':
@@ -26,12 +31,13 @@ export function normalizationFailureDetail(error: unknown): SkipDetail {
 }
 
 export async function localAsset(path: string, mimeType: string): Promise<Asset> {
-  const { size } = await stat(path, { bigint: true })
-  return { size, mimeType, open: (start, end) => Promise.resolve(createReadStream(path, { start: Number(start), end: Number(end) })) }
+  const info = await lstat(path, { bigint: true })
+  if (!info.isFile()) throw new Error('Missing worker file')
+  return { size: info.size, mimeType, scratchPath: path, open: (start, end) => Promise.resolve(createReadStream(path, { start: Number(start), end: Number(end) })) }
 }
 
 async function convertMovie(source: Asset, options: CompressionEngineOptions & { settings: VideoSettings }): Promise<CompressionEngineResult> {
-  await normalizeVideo(source, options)
+  await normalizeVideo(source, { ...options, settings: options.higherQuality ? qualityRetry(options.settings) : options.settings })
   const { mime } = videoOutput(options.settings.encoder)
   const candidate = await localAsset(options.output, mime)
   if (!savesEnough(source.size, candidate.size)) return 'insufficient'
@@ -45,9 +51,17 @@ async function convertImage(source: Asset, { output, signal }: CompressionEngine
   return { normalized: mime }
 }
 
-// WHY: Choose one encoder before producing bytes. The savings check never triggers another encode.
+const mp4RetryCrf = 18
+const av1RetryCrf = 24
+
+function qualityRetry(settings: VideoSettings) {
+  const limit = videoOutput(settings.encoder).mime === 'video/mp4' ? mp4RetryCrf : av1RetryCrf
+  return { ...settings, crf: Math.min(settings.crf, limit) }
+}
+
+// WHY: Retry a rejected quality measurement once with the same encoder and a smaller quantization step.
 export function bestEffort(kind: 'image' | 'video', settings: VideoSettings = defaultVideoSettings): CompressionEngine {
-  const limit = kind === 'image' ? maxImageBytes : maxVideoBytes
+  const limit = kind === 'image' ? maxImageInputBytes : maxVideoBytes
   const convert = kind === 'image' ? convertImage : convertMovie
   return async (input, options) => {
     options.signal.throwIfAborted()

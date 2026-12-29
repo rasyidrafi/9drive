@@ -30,5 +30,5 @@ export async function remoteRecoveryClientConfig() {
   if (file !== undefined && file !== '') {
     token = await readToken(file)
   }
-  return { url: required(url), root: required(root), token: required(token), policy: workerRecoveryPolicy(process.env) }
+  return { url: required(url), root: required(root), token: required(token), policy: workerRecoveryPolicy() }
 }

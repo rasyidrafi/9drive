@@ -1,4 +1,4 @@
-import { MAX_VIDEO_BYTES } from '../media-frames/budget.js'
+import { MAX_VIDEO_BYTES } from '../media-frames/limits.js'
 
 type RecordValue = Record<string, unknown>
 const ZERO_BYTES = BigInt(0)

@@ -1,3 +1,4 @@
+import { ownerFileStatus } from '../uploads/integrity.js'
 import type { Prisma } from '@prisma/client'
 import type { Response } from 'express'
 import { prisma } from '../../config/prisma.js'
@@ -33,7 +34,7 @@ function loadFolderCounts(userId: string, query: FileListQuery) {
   return wantsFolderCounts(query)
     ? prisma.file.groupBy({
         by: ['folderId'],
-        where: { userId, status: 'active', folderId: { not: null } },
+        where: { userId, status: ownerFileStatus, folderId: { not: null } },
         _count: { _all: true },
       })
     : undefined

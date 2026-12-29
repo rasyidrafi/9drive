@@ -6,6 +6,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import {
+  canCompressFile,
+  compressionMediaHint,
   compressionJobRequest,
   compressionModeNotice,
   compressionPolicySummary,
@@ -129,40 +131,46 @@ test('queue responses must confirm both counts rather than assuming success', ()
   }
 })
 
-test('review and automatic replacement copy clearly distinguish the consequences', () => {
+test('review and automatic copy modes retain originals unless review replacement is deliberate', () => {
   const review = compressionModeNotice({ mode: 'review' })
   const replace = compressionModeNotice({ mode: 'replace' })
-  assert.equal(review.title, 'Review before replacing')
-  assert.equal(review.confirmLabel, 'Queue for review')
-  assert.match(review.body, /wait in review/)
-  assert.match(review.body, /originals stay in place/)
-  assert.match(review.body, /until you choose Replace/)
-  assert.match(review.body, /7 days/)
-  assert.equal(replace.title, 'Automatic replacement is on')
-  assert.equal(replace.confirmLabel, 'Compress & replace')
-  assert.match(replace.body, /replaced automatically/)
-  assert.match(replace.body, /successful verification/)
-  assert.match(replace.body, /permanently deleted/)
-  assert.match(replace.body, /cannot be restored from Trash/)
-  assert.notEqual(review.confirmLabel, replace.confirmLabel)
-  assert.notEqual(review.body, replace.body)
+  assert.match(review.body, /Originals stay in place unless you explicitly choose Replace/)
+  assert.match(review.body, /recovered copies are kept separately/)
+  assert.match(replace.body, /copies are saved separately/)
+  assert.match(replace.body, /Originals are retained/)
+  assert.equal(replace.confirmLabel, 'Queue compression')
+})
+
+test('binary media extensions are hints while SVG and already-compressed files are excluded', () => {
+  for (const ext of ['jpg','jpeg','png','gif','webp','avif','heic','heif','tif','tiff','bmp']) {
+    assert.equal(compressionMediaHint({ name: `photo.${ext.toUpperCase()}`, mimeType: 'application/octet-stream' }), 'image')
+  }
+  for (const ext of ['mp4','mov','m4v','webm','mkv','avi','mpeg','mpg','mts','m2ts','3gp','3g2']) {
+    assert.equal(compressionMediaHint({ name: `clip.${ext}`, mimeType: 'application/octet-stream' }), 'video')
+  }
+  assert.equal(canCompressFile({ name: 'photo.jpg', mimeType: 'application/octet-stream' }), true)
+  for (const file of [
+    { name: 'picture.svg', mimeType: 'image/svg+xml' }, { name: 'picture.svg', mimeType: 'application/octet-stream' },
+    { name: 'image.png', mimeType: 'application/pdf' }, { name: 'image.png', mimeType: 'application/octet-stream', compressed: true },
+    { name: 'image.pdf', mimeType: 'application/octet-stream' }, { name: 'image.png', mimeType: '' },
+  ]) assert.equal(canCompressFile(file), false)
 })
 
 test('policy and target summaries explain scope without pretending unsupported files are queued', () => {
   assert.match(compressionPolicySummary(policy({ automatic: false })), /Automatic upload processing is off/)
   assert.match(compressionPolicySummary(policy({ automatic: true, imageMiB: 5, videoMiB: 100 })), /images above 5 MiB and videos above 100 MiB/)
-  assert.match(compressionTargetCopy({ kind: 'file', name: 'a.jpg', fileIds: ['a'] }).scope, /supported image or video/)
+  assert.match(compressionTargetCopy({ kind: 'file', name: 'a.jpg', fileIds: ['a'] }).scope, /automatically attempts recovery/)
   assert.match(compressionTargetCopy({ kind: 'folder', name: 'Trip', folderIds: ['f'] }).scope, /subfolders/)
   assert.equal(compressionTargetCopy({ kind: 'files', fileIds: ['a'] }).description, '1 selected file')
   assert.equal(compressionTargetCopy({ kind: 'files', fileIds: ['a', 'b'] }).title, 'Compress files')
-  assert.match(compressionTargetCopy({ kind: 'files', fileIds: ['a', 'b'] }).scope, /Other files are skipped/)
+  assert.match(compressionTargetCopy({ kind: 'files', fileIds: ['a', 'b'] }).scope, /Other files are not queued/)
 })
 
 test('queue result messages report both queued and skipped outcomes', () => {
-  assert.equal(formatCompressionQueueResult({ queued: 3, skipped: 2 }), '3 files queued for compression; 2 files skipped.')
+  assert.equal(formatCompressionQueueResult({ queued: 3, skipped: 2 }), '3 files queued for compression; 2 files not queued.')
   assert.equal(formatCompressionQueueResult({ queued: 1, skipped: 0 }), '1 file queued for compression.')
-  assert.equal(formatCompressionQueueResult({ queued: 0, skipped: 1 }), 'No files queued; 1 file was skipped.')
-  assert.equal(formatCompressionQueueResult({ queued: 2, skipped: 1 }), '2 files queued for compression; 1 file skipped.')
+  assert.equal(formatCompressionQueueResult({ queued: 0, skipped: 1 }), 'No files queued; 1 file was not queued.')
+  assert.equal(formatCompressionQueueResult({ queued: 2, skipped: 1 }), '2 files queued for compression; 1 file not queued.')
   assert.equal(formatCompressionQueueResult({ queued: 0, skipped: 0 }), 'No files were queued for compression.')
 })
 
@@ -190,9 +198,9 @@ test('confirmation renders the review snapshot, loading and error states', async
   assert.doesNotMatch(review, /Compress &amp; replace/)
 
   const replace = render({ policy: policy({ automatic: true, mode: 'replace' }) })
-  assert.match(replace, /role="alert"[^>]*>[\s\S]*Automatic replacement is on/)
-  assert.match(replace, /permanently deleted/)
-  assert.match(replace, /Compress &amp; replace/)
+  assert.match(replace, /Keep a compressed copy/)
+  assert.match(replace, /Originals are retained/)
+  assert.doesNotMatch(replace, /permanently deleted/)
   assert.match(replace, /images above 5 MiB and videos above 100 MiB/)
 
   const failed = render({ policy: policy(), submitError: 'Settings changed. Confirm the current mode.' })
@@ -231,6 +239,13 @@ test('file and selected-file entry points open compression, but folder menus do 
   assert.match(renderToStaticMarkup(createElement(FileContextMenu, { ...baseFileProps, onCompress: noop })), />Compress</)
   assert.doesNotMatch(renderToStaticMarkup(createElement(FileContextMenu, baseFileProps)), />Compress</)
 
+  const quarantined = { ...file, integrityError: 'UPLOAD_DIGEST_MISMATCH' }
+  assert.equal(canCompressFile(quarantined), false)
+  const quarantinedMenu = renderToStaticMarkup(createElement(FileContextMenu, { ...baseFileProps, file: quarantined, onCompress: noop }))
+  assert.match(quarantinedMenu, />Delete</)
+  assert.doesNotMatch(quarantinedMenu, />Compress<|>Share Link<|>Download<|>Preview</)
+  const pending = { ...file, verificationPending: true }
+  assert.equal(canCompressFile(pending), true)
   const folderProps = {
     x: 0, y: 0, folder: { id: 'folder-1', name: 'Vacation', updated: 'Today', color: '#7c9a54' },
     onClose: noop, onRename: noop, onInvite: noop, onCopyLink: noop, onDelete: noop,

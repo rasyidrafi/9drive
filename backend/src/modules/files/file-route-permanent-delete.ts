@@ -6,7 +6,7 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { createAuditLog } from '../../utils/audit.js'
 import { HTTP } from '../../utils/http-status.js'
 import { getAuthedGoogleClient, syncGoogleQuota } from '../google/google.service.js'
-import { deleteS3Object, syncS3Quota } from '../s3/s3.service.js'
+import { permanentlyDeleteS3 } from './s3-permanent-delete.js'
 import { batchFileSchema } from './file-route-batch.js'
 
 type DeleteFile = Prisma.FileGetPayload<{ include: { connectedAccount: true } }>
@@ -20,12 +20,13 @@ type DeleteBatchState = {
 
 async function deleteProviderFile(file: DeleteFile) {
   if (file.provider === 's3') {
-    await deleteS3Object(file)
+    await permanentlyDeleteS3(file)
     return
   }
   const auth = await getAuthedGoogleClient(file.connectedAccount)
   const drive = google.drive({ version: 'v3', auth })
   await drive.files.delete({ fileId: file.providerFileId })
+  await prisma.file.delete({ where: { id: file.id, userId: file.userId, status: 'deleted', deletedAt: file.deletedAt } })
 }
 
 async function deletePermanentlyOne(input: { file: DeleteFile; state: DeleteBatchState }) {
@@ -42,10 +43,10 @@ async function deletePermanentlyOne(input: { file: DeleteFile; state: DeleteBatc
         name: file.name,
       },
     })
-  } catch (error) {
+  } catch {
     state.failed.push({
       fileId: file.id,
-      message: error instanceof Error ? error.message : 'Delete failed',
+      message: 'The storage account could not confirm deletion.',
     })
   }
 }
@@ -55,9 +56,7 @@ async function syncDeletedAccounts(input: { files: DeleteFile[]; syncedAccountId
     const account = input.files.find(
       (file) => file.connectedAccountId === accountId,
     )?.connectedAccount
-    if (account?.provider === 's3') {
-      await syncS3Quota(accountId).catch(() => undefined)
-    } else {
+    if (account?.provider === 'google_drive') {
       await syncGoogleQuota(accountId).catch(() => undefined)
     }
   }
@@ -78,9 +77,6 @@ export async function deleteBatchFilesPermanently(req: AuthRequest, res: Respons
   }
   for (const file of files) {
     await deletePermanentlyOne({ file, state })
-  }
-  if (state.deletedIds.length > 0) {
-    await prisma.file.deleteMany({ where: { id: { in: state.deletedIds }, userId } })
   }
   await syncDeletedAccounts({ files, syncedAccountIds: state.syncedAccountIds })
   if (state.deletedIds.length === 0 && state.failed.length > 0) {

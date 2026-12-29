@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
-import { directFromPrefix, renderVideo, runVideoTool } from '../src/modules/renditions/video.js'
+import { renderVideo, runVideoTool } from '../src/modules/renditions/video.js'
 
 const exec = promisify(execFile)
 const signal = () => new AbortController().signal
@@ -46,20 +46,6 @@ async function fixture(path: string, options: { width?: number; height?: number;
     ...(options.audio ? ['-c:a', 'aac', '-threads:a', '1'] : []),
     ...(options.faststart ? ['-movflags', '+faststart'] : []), path])
 }
-test.skipIf(!available)('MP4 preflight uses leading metadata and the full size, not the truncated probe bitrate', async () => {
-  await temporary(async dir => {
-    const input = join(dir, 'movie.mp4'), prefix = join(dir, 'prefix')
-    await fixture(input, { compatible: true, faststart: true, duration: 35, audio: true })
-    const source = await readFile(input)
-    await writeFile(prefix, source.subarray(0, 256 * 1024))
-    assert.ok(source.length > 256 * 1024)
-    assert.equal(await directFromPrefix(prefix, { total: BigInt(source.length), signal: signal() }), true)
-    assert.equal(await directFromPrefix(prefix, { total: 100_000_000n, signal: signal() }), false)
-    await writeFile(prefix, source.subarray(0, 128))
-    assert.equal(await directFromPrefix(prefix, { total: BigInt(source.length), signal: signal() }), false)
-  })
-}, 120_000)
-
 async function inspect(path: string): Promise<any> {
   const { stdout } = await exec('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_streams', '-show_format', '-of', 'json', path])
   return JSON.parse(stdout)

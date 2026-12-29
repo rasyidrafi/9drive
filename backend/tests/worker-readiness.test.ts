@@ -66,7 +66,7 @@ test('owner readiness uses compression policy independently of worker routing', 
   }
   assert.equal(await ready(), true)
   rule = { mode: 'builtin-only' }
-  assert.equal(await ready(), false)
+  assert.equal(await ready(), true)
   rule = { mode: 'specific', workerId: 'other' }
   assert.equal(await ready(), false)
   rule = { mode: 'specific', workerId: 'external' }

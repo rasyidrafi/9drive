@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { copyFile, link, lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { copyFile, link, mkdir, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { mediaConfig } from '../../config/media.js'
 
@@ -28,7 +28,7 @@ export async function discardWorkspace(id: string) {
   await rm(processingDir(id), { recursive: true, force: true })
 }
 
-async function stageFile(source: string, target: string) {
+async function copyReceipt(source: string, target: string) {
   try {
     await link(source, target)
   } catch (error) {
@@ -45,13 +45,10 @@ async function prepareWorkspace(id: string) {
   return dir
 }
 
-export async function stageInput(id: string, input: string | { size: number }) {
-  const dir = await prepareWorkspace(id)
-  if (typeof input !== 'string') return BigInt(input.size)
-  const source = await lstat(input)
-  if (!source.isFile() || source.size <= 0) throw new Error('Invalid processing input')
-  await stageFile(input, path.join(dir, 'input'))
-  return BigInt(source.size)
+export async function stageInput(id: string, input: { size: number }) {
+  if (!Number.isSafeInteger(input.size) || input.size <= 0) throw new Error('Invalid processing input size')
+  await prepareWorkspace(id)
+  return BigInt(input.size)
 }
 
 export async function collectOutput(id: string, outputDir: string) {
@@ -59,5 +56,5 @@ export async function collectOutput(id: string, outputDir: string) {
   const entries = await readdir(dir, { withFileTypes: true })
   if (!entries.every(entry => entry.isFile() && SAFE_NAME.test(entry.name))) throw new Error('Invalid worker artifacts')
   await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIRECTORY })
-  for (const entry of entries) await stageFile(path.join(dir, entry.name), path.join(outputDir, entry.name))
+  for (const entry of entries) await copyReceipt(path.join(dir, entry.name), path.join(outputDir, entry.name))
 }

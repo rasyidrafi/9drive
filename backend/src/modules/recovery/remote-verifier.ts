@@ -1,3 +1,4 @@
+import { planGif } from './gif-presentation.js'
 import { createHash } from 'node:crypto'
 import { addAbortSignal } from 'node:stream'
 import { collect } from '../compression/validate-io.js'
@@ -47,6 +48,11 @@ export async function verifyRemoteOutput(options: {
   const { asset, profile, inputDigest, outputDigest, outputBytes, kind, signal } = options
   if (await digestAsset(asset, signal) !== inputDigest) return false
   if (kind === 'NORMAL') return outputBytes === asset.size && outputDigest === inputDigest
-  if (kind === 'PARTIAL') return false
+  if (kind === 'PARTIAL') {
+    if (profile !== 'gif' || asset.size > maxRasterBytes) return false
+    const plan = planGif((await collect(asset, signal)).bytes)
+    return plan?.coverage !== undefined && BigInt(plan.bytes.length) === outputBytes &&
+      createHash('sha256').update(plan.bytes).digest('hex') === outputDigest
+  }
   return await verifyRepair({ asset, profile, signal, outputBytes, outputDigest })
 }

@@ -5,7 +5,7 @@ import type { RenderOptions } from './render-options.js'
 import { configuredTiers, makeHls, outputTiers, publishHls } from './video-hls.js'
 import { preflightVideoOutput, videoOutputLimits } from './video-output-budget.js'
 import {
-  aborted, BITS_PER_BYTE, durationMatches, ENCODE_TIMEOUT_MS, fastStart, inspectVideo, nonempty,
+  aborted, durationMatches, ENCODE_TIMEOUT_MS, fastStart, inspectVideo, nonempty,
   PROBE_TIMEOUT_MS, runVideoTool, type Source, streamIndex, streamMaps, videoInputOptions,
 } from './video-source.js'
 
@@ -72,20 +72,6 @@ async function remux({ input, path, source, signal }: Output): Promise<void> {
     throw new Error('invalid video remux')
   }
   await chmod(path, PRIVATE_FILE)
-}
-
-/* WHY: Only a complete leading moov describes the streams without reading payload.
-   ffprobe computes bitrate from the truncated file, so recalculate it from total bytes. */
-export async function directFromPrefix(input: string, { total, signal }: { total: bigint; signal: AbortSignal }): Promise<boolean> {
-  try {
-    if (!await fastStart(input, (await lstat(input)).size)) return false
-    const source = await inspectVideo(input, { size: Number(total), signal })
-    return source.mp4 && source.compatible && Math.max(source.width, source.height) < DIRECT_MAX_AXIS_EXCLUSIVE &&
-      (source.duration <= DIRECT_SHORT_SECONDS || Number(total) * BITS_PER_BYTE / source.duration <= DIRECT_MAX_BITRATE)
-  } catch {
-    signal.throwIfAborted()
-    return false
-  }
 }
 
 async function statInput(input: string, outputDir: string): Promise<BigIntStats> {

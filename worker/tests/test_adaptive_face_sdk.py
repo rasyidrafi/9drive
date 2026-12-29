@@ -1,4 +1,4 @@
-import base64
+import hashlib
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -39,8 +39,9 @@ def response(mime, body):
 
 
 def frame_manifest(count):
-    encoded = base64.b64encode(WEBP).decode('ascii')
-    return json.dumps({'frames': [encoded] * count}).encode('ascii')
+    item = {'url': 'https://storage.example/frame?X-Amz-Signature=fixture', 'bytes': len(WEBP),
+            'sha256': hashlib.sha256(WEBP).hexdigest(), 'mimeType': 'image/webp'}
+    return json.dumps({'frames': [item] * count}).encode('ascii')
 
 
 def face(identity, quality):
@@ -52,17 +53,23 @@ def face(identity, quality):
 
 
 class AdaptiveFrameParsingTests(unittest.TestCase):
+    def setUp(self):
+        opener = patch('nine_drive_worker.client.build_opener').start()
+        self.addCleanup(patch.stopall)
+        opener.return_value.open.return_value.__enter__.return_value = response('image/webp', WEBP)
+        self.open = opener.return_value.open
+
     def test_structural_parser_accepts_boundary_counts_and_rejects_over_limit_before_decode(self):
-        self.assertEqual(_read_frames(response('image/webp', WEBP), max_frames=1), [WEBP])
+        self.assertEqual(_read_frames(response('application/json', frame_manifest(1)), max_frames=1), [WEBP])
         for count in (4, 5, 8, 12):
             self.assertEqual(_read_frames(response('application/json', frame_manifest(count)),
                                           max_frames=12), [WEBP] * count)
 
         oversized = response('application/json', frame_manifest(13))
-        with patch('nine_drive_worker.client.base64.b64decode') as decode:
-            with self.assertRaises(InvalidPreview):
-                _read_frames(oversized, max_frames=12)
-            decode.assert_not_called()
+        self.open.reset_mock()
+        with self.assertRaises(InvalidPreview):
+            _read_frames(oversized, max_frames=12)
+        self.open.assert_not_called()
 
         with self.assertRaises(InvalidPreview):
             _read_frames(response('application/json', frame_manifest(5)), max_frames=4)
@@ -70,10 +77,10 @@ class AdaptiveFrameParsingTests(unittest.TestCase):
     def test_aggregate_binary_budget_stops_decoding_before_the_next_frame(self):
         with patch('nine_drive_worker.client.MAX_FRAME_BYTES', 2 * len(WEBP)):
             self.assertEqual(_read_frames(response('application/json', frame_manifest(2))), [WEBP] * 2)
-            with patch('nine_drive_worker.client.base64.b64decode', wraps=base64.b64decode) as decode:
-                with self.assertRaises(InvalidPreview):
-                    _read_frames(response('application/json', frame_manifest(5)))
-                self.assertEqual(decode.call_count, 3)
+            self.open.reset_mock()
+            with self.assertRaises(InvalidPreview):
+                _read_frames(response('application/json', frame_manifest(5)))
+            self.assertEqual(self.open.call_count, 2)
 
     def test_client_passes_the_resolved_profile_limit_to_the_parser(self):
         client = Client(Config('https://example.invalid/api/worker/v2/ai', ()))

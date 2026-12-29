@@ -86,6 +86,17 @@ async function list(query: Record<string, unknown> = {}) {
 }
 const ids = (body: any) => body.files.map((file: any) => file.id)
 
+test('quarantine is visible only to the owner and never exposes private digests', async () => {
+  const mismatched = { status: 'integrity_failed', pendingSha256: 'b'.repeat(64), contentSha256: 'a'.repeat(64) }
+  rows = [row('wrong', mismatched), row('foreign', { ...mismatched, userId: 'other' })]
+  const { body } = await list()
+  assert.equal(body.files.length, 1)
+  assert.equal(body.files[0].id, 'wrong')
+  assert.equal(body.files[0].integrityError, 'UPLOAD_DIGEST_MISMATCH')
+  assert.equal('pendingSha256' in body.files[0], false)
+  assert.equal('contentSha256' in body.files[0], false)
+})
+
 test('legacy listing retains its shape and default query', async () => {
   const { body } = await list()
   assert.deepEqual(Object.keys(body), ['files'])
@@ -200,7 +211,7 @@ test('folderCounts returns unfiltered active owned counts only on the requested 
   const query = { folderCounts: '1', limit: '1' }
   const { body } = await list({ ...query, q: 'before' })
   assert.deepEqual(body.folderCounts, { folder: 3 })
-  assert.deepEqual(groups[0], { by: ['folderId'], where: { userId: 'owner', status: 'active', folderId: { not: null } }, _count: { _all: true } })
+  assert.deepEqual(groups[0], { by: ['folderId'], where: { userId: 'owner', status: { in: ['active', 'integrity_failed'] }, folderId: { not: null } }, _count: { _all: true } })
   assert.equal((await list({ ...query, cursor: 'f' })).body.folderCounts, undefined)
   assert.equal((await list({ ...query, folderId: 'folder' })).body.folderCounts, undefined)
   assert.equal(groups.length, 1)
@@ -210,8 +221,8 @@ test('folderCounts returns unfiltered active owned counts only on the requested 
 test('owner list includes current recovery presentation without changing original metadata', async () => {
   const { sourceVersion } = require('../src/modules/media/version.js')
   const originalFind = prisma.mediaRecoveryJob.findMany
-  const oldRoot = process.env.MEDIA_RECOVERY_DIRECTORY
-  process.env.MEDIA_RECOVERY_DIRECTORY = '/tmp'
+  const oldRoot = process.env.MEDIA_RECOVERY_ENABLED
+  process.env.MEDIA_RECOVERY_ENABLED = 'true'
   const current = row('media', { mimeType: 'application/octet-stream', deletedAt: null,
     pendingSha256: null, contentSha256: 'a'.repeat(64) })
   rows = [current]
@@ -226,7 +237,7 @@ test('owner list includes current recovery presentation without changing origina
     assert.equal(body.files[0].presentation.outputDigest, undefined)
   } finally {
     Reflect.set(prisma.mediaRecoveryJob, 'findMany', originalFind)
-    if (oldRoot === undefined) delete process.env.MEDIA_RECOVERY_DIRECTORY
-    else process.env.MEDIA_RECOVERY_DIRECTORY = oldRoot
+    if (oldRoot === undefined) delete process.env.MEDIA_RECOVERY_ENABLED
+    else process.env.MEDIA_RECOVERY_ENABLED = oldRoot
   }
 })

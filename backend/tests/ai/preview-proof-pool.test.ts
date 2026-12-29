@@ -18,7 +18,7 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
   const encrypted = encryptText('preview-proof-pool-fixture')
   let bucket = 'first-bucket'
   const config = spyOn(prisma.s3StorageConfig, 'findFirstOrThrow').mockImplementation(async (query: unknown) => {
-    assert.deepEqual(query, { where: { connectedAccountId: 'account', userId: 'owner', status: 'active' } })
+    assert.deepEqual(query, { where: { connectedAccountId: 'account', userId: 'owner', status: 'active', connectedAccount: { userId: 'owner', provider: 's3', status: 'connected' } } })
     return { region: 'test-region', endpoint: null, forcePathStyle: false,
       accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, bucket }
   })
@@ -95,7 +95,7 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
   }
 })
 
-test('only a successful correct-length S3 HEAD with an unusable validator enables verified fallback', async () => {
+test('classifies correct-length S3 HEAD validators and fails closed on missing metadata', async () => {
   const encrypted = encryptText('preview-proof-status-fixture')
   spyOn(prisma.s3StorageConfig, 'findFirstOrThrow').mockImplementation(async () => ({
     region: 'test-region', endpoint: null, forcePathStyle: false,

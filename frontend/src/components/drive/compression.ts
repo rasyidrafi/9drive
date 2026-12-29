@@ -44,8 +44,26 @@ export function isCompressibleMime(mimeType?: string | null) {
   return /^(image|video)\/[a-z0-9][a-z0-9.+_-]*$/.test(type) && !type.startsWith('image/svg')
 }
 
-export function canCompressFile(file: { mimeType?: string | null; compressed?: boolean }) {
-  return file.compressed !== true && isCompressibleMime(file.mimeType)
+const imageExtensions = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'heif', 'tif', 'tiff', 'bmp'])
+const videoExtensions = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi', 'mpeg', 'mpg', 'mts', 'm2ts', '3gp', '3g2'])
+
+function extensionMediaHint(extension: string | undefined): 'image' | 'video' | null {
+  if (extension === undefined) return null
+  if (imageExtensions.has(extension)) return 'image'
+  if (videoExtensions.has(extension)) return 'video'
+  return null
+}
+
+export function compressionMediaHint(file: { mimeType?: string | null; name?: string | null }): 'image' | 'video' | null {
+  const type = (file.mimeType ?? '').split(';')[0].trim().toLowerCase()
+  const extension = /\.([a-z0-9]+)$/i.exec(file.name ?? '')?.[1].toLowerCase()
+  if (extension === 'svg' || extension === 'svgz') return null
+  if (isCompressibleMime(type)) return type.startsWith('image/') ? 'image' : 'video'
+  return type === 'application/octet-stream' ? extensionMediaHint(extension) : null
+}
+
+export function canCompressFile(file: { mimeType?: string | null; name?: string | null; compressed?: boolean; integrityError?: string }) {
+  return file.integrityError === undefined && file.compressed !== true && compressionMediaHint(file) !== null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -152,27 +170,18 @@ export async function queueCompressionJobs(
 }
 
 export function compressionTargetCopy(target: CompressionTarget) {
-  if (target.kind === 'file') {
-    return {
-      title: 'Compress file',
-      description: target.name,
-      scope:
-        'This file is queued only if it is a supported image or video. Unsupported formats and files without a smaller output are skipped.',
-    }
+  if (target.kind === 'file') return {
+    title: 'Compress file', description: target.name,
+    scope: 'A worker checks the file contents and automatically attempts recovery if needed. Your original is retained.',
   }
-  if (target.kind === 'folder') {
-    return {
-      title: 'Compress folder',
-      description: target.name,
-      scope:
-        'Supported images and videos in this folder and its subfolders are queued. Other files are skipped.',
-    }
+  if (target.kind === 'folder') return {
+    title: 'Compress folder', description: target.name,
+    scope: 'Images and videos in this folder and its subfolders are considered. Other files are not queued.',
   }
   const count = uniqueIds(target.fileIds).length
   return {
-    title: 'Compress files',
-    description: `${count} selected ${count === 1 ? 'file' : 'files'}`,
-    scope: 'Supported images and videos in your selection are queued. Other files are skipped.',
+    title: 'Compress files', description: `${count} selected ${count === 1 ? 'file' : 'files'}`,
+    scope: 'Images and videos in your selection are considered. Other files are not queued.',
   }
 }
 
@@ -182,15 +191,15 @@ export function compressionModeNotice(
   if (policy.mode === 'replace') {
     return {
       mode: 'replace',
-      title: 'Automatic replacement is on',
-      body: 'After successful verification, the original is replaced automatically, permanently deleted and cannot be restored from Trash.',
-      confirmLabel: 'Compress & replace',
+      title: 'Keep a compressed copy',
+      body: 'Verified compressed copies are saved separately. Originals are retained, including when automatic replacement was previously selected.',
+      confirmLabel: 'Queue compression',
     }
   }
   return {
     mode: 'review',
     title: 'Review before replacing',
-    body: 'Compressed versions wait in review and your originals stay in place until you choose Replace. Unreviewed outputs are discarded after 7 days.',
+    body: 'Healthy compressed copies wait in review for seven days. Originals stay in place unless you explicitly choose Replace; recovered copies are kept separately.',
     confirmLabel: 'Queue for review',
   }
 }
@@ -204,9 +213,9 @@ export function compressionPolicySummary(policy: CompressionPolicy) {
 export function formatCompressionQueueResult({ queued, skipped }: CompressionQueueResult) {
   if (queued === 0) {
     if (skipped === 0) return 'No files were queued for compression.'
-    return `No files queued; ${skipped} ${skipped === 1 ? 'file was' : 'files were'} skipped.`
+    return `No files queued; ${skipped} ${skipped === 1 ? 'file was' : 'files were'} not queued.`
   }
   const queuedText = `${queued} ${queued === 1 ? 'file' : 'files'} queued for compression`
   if (skipped === 0) return `${queuedText}.`
-  return `${queuedText}; ${skipped} ${skipped === 1 ? 'file' : 'files'} skipped.`
+  return `${queuedText}; ${skipped} ${skipped === 1 ? 'file' : 'files'} not queued.`
 }

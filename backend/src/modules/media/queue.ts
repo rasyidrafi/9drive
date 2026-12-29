@@ -71,7 +71,7 @@ export async function enqueueInTransaction(tx: Prisma.TransactionClient, options
 }
 
 async function queueTask(tx: Prisma.TransactionClient, file: QueueSource): Promise<MediaTask | null> {
-  if (file.status !== 'active' || file.deletedAt != null) return null
+  if (file.provider !== 's3' || file.status !== 'active' || file.deletedAt != null) return null
   const task = taskFor(file.mimeType)
   if (!task) return null
   const policy = await tx.mediaPolicy.findUnique({ where: { userId: file.userId } })
@@ -104,7 +104,7 @@ type BackfillPolicy = Pick<Prisma.MediaPolicyGetPayload<object>, 'userId' | 'bac
 
 async function backfillPage(policy: BackfillPolicy) {
   const files = await prisma.file.findMany({
-    where: { userId: policy.userId, status: 'active', ...(policy.backfillCursor != null && policy.backfillCursor !== '' ? { id: { gt: policy.backfillCursor } } : {}) },
+    where: { userId: policy.userId, provider: 's3', status: 'active', ...(policy.backfillCursor != null && policy.backfillCursor !== '' ? { id: { gt: policy.backfillCursor } } : {}) },
     orderBy: { id: 'asc' }, take: filesPerBatch,
   })
   const published = await prisma.mediaJob.findMany({

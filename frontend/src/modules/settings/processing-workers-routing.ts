@@ -20,7 +20,7 @@ export function processingRoutingDescription(mode: ProcessingRoutingMode): strin
   return compressionRoutingDescription(mode)
 }
 
-const DEFAULT_ROUTING_MODE = 'builtin-only' as const
+const DEFAULT_ROUTING_MODE = 'external-only' as const
 const SPECIFIC_ROUTING_MODE = 'specific' as const
 
 export type ProcessingRoutingRule = {
@@ -132,7 +132,7 @@ export function processingRoutingWorkerOptions({
   }
   const name =
     selectedWorkerId === BUILTIN_PROCESSING_WORKER_ID
-      ? 'Built-in worker is not available for specific routing'
+      ? 'Worker unavailable'
       : `${selectedWorkerId} (unavailable)`
   return [...eligible, { id: selectedWorkerId, name, unavailable: true }]
 }

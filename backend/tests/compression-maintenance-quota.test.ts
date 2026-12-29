@@ -24,9 +24,9 @@ function fixture(accounts: string[]) {
   }
   const key = encryptText('fixture')
   const rows = accounts.map((accountId, i) => ({ id: `file-${i}`, jobId: `file-${i}`, accountId,
-    objectId: `file-${i}`, userId: 'owner', state: 'promote', etag: 'version', nextCheck: new Date(0) }))
+    objectId: `file-${i}`, userId: 'owner', state: 'promote', etag: '"version"', nextCheck: new Date(0) }))
   const files = rows.map(row => ({ id: row.id, providerFileId: row.objectId, sizeBytes: 1n,
-    checksum: 'version', name: row.id, connectedAccountId: row.accountId }))
+    checksum: '"version"', name: row.id, connectedAccountId: row.accountId }))
   const markers = new Map<string, Marker>()
   const events: string[] = []
   let duringList: (() => void | Promise<void>) | undefined
@@ -68,6 +68,7 @@ function fixture(accounts: string[]) {
     if (match(where)) markers.delete(where.accountId)
   })
   stub(prisma, '$transaction', async run => run(prisma))
+  stub(prisma.storageAccount, 'findUnique', async () => null)
   stub(prisma.storageAccount, 'upsert', async ({ where, create }) => {
     assert.equal(create.usedBytes, 3n)
     events.push(`quota:${where.connectedAccountId}`)
@@ -75,7 +76,7 @@ function fixture(accounts: string[]) {
   spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand | ListObjectsV2Command) => {
     if (command instanceof HeadObjectCommand) {
       events.push(`head:${command.input.Key}`)
-      return { ContentLength: 1, ETag: 'version' }
+      return { ContentLength: 1, ETag: '"version"' }
     }
     assert.ok(command instanceof ListObjectsV2Command)
     const { Bucket, ContinuationToken } = command.input

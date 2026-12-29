@@ -1,4 +1,5 @@
 FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir 'moto[s3]==5.1.17' 'flask==3.1.2' 'flask-cors==6.0.2'
-# Only the S3 emulator, not the rest of the AWS services.
-CMD ["python", "-c", "from moto.moto_server.werkzeug_app import create_backend_app; create_backend_app('s3').run(host='0.0.0.0', port=5000, threaded=True)"]
+COPY s3-fixture.py s3-cert.sh /fixture/
+CMD ["python", "/fixture/s3-fixture.py"]

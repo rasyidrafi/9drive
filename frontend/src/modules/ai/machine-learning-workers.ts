@@ -1,4 +1,3 @@
-import { cloudProviderLabel, findCloudModel, type BuiltinWorker, type Builtins, type CloudConfig } from './machine-learning-cloud.ts'
 import { taskName, taskNames, type Task } from './task-names.ts'
 
 export { taskNames, type Task } from './task-names.ts'
@@ -162,15 +161,14 @@ export function isPolicyDirty(draft: AiPolicy, saved: AiPolicy): boolean {
 
 type RunWorkerCounts = { online: number; offline: number }
 export type RunChoice = { id: string; task: Task; label: string; badge: string; counts: RunWorkerCounts; target?: Target; detail?: string; video?: boolean }
-type RunContext = { workers: readonly ImageWorker[]; local: readonly BuiltinWorker[] }
+type RunContext = { workers: readonly ImageWorker[] }
 
 function matchingWorkers(context: RunContext, predicate: (grant: Grant) => boolean) {
   const online: ImageWorker[] = []
   let offline = 0
   for (const worker of context.workers) {
     if (worker.status !== 'active' || !worker.grants.some(predicate)) continue
-    const builtin = context.local.find(entry => entry.workerId === worker.id)
-    if (worker.online && (!builtin || (builtin.enabled && builtin.online))) online.push(worker)
+    if (worker.online) online.push(worker)
     else offline++
   }
   return { online, counts: { online: online.length, offline } }
@@ -194,18 +192,9 @@ function exactRunChoices(profile: AiProfile, context: RunContext): RunChoice[] {
   }))
 }
 
-function cloudRunChoice(cloud: CloudConfig, { builtins, context }: { builtins: Builtins; context: RunContext }): RunChoice {
-  const model = findCloudModel(builtins.cloudModels, cloud)
-  const name = [cloud.modelName, model?.modelName].find(Boolean) ?? cloud.modelId
-  const endpoint = [cloud.baseUrl].find(Boolean) ?? cloudProviderLabel(cloud.provider)
-  return { ...openRunChoice(classificationTask, context), target: { grant: { task: classificationTask } }, badge: `Cloud · ${name}`,
-    detail: `Scheduled cloud processing: previews will be sent to ${endpoint} at the next scheduled run.` }
-}
-
-export function runChoices({ workers, profiles, builtins }: { workers: readonly ImageWorker[]; profiles: readonly AiProfile[]; builtins: Builtins }): RunChoice[] {
-  const context = { workers, local: builtins.local }
+export function runChoices({ workers, profiles }: { workers: readonly ImageWorker[]; profiles: readonly AiProfile[] }): RunChoice[] {
+  const context = { workers }
   return taskOrder.flatMap(task => {
-    if (task === classificationTask && builtins.cloud) return [cloudRunChoice(builtins.cloud, { builtins, context })]
     if (isModelAgnosticTask(task)) return [openRunChoice(task, context)]
     const candidates = profiles.filter(profile => profile.task === task)
     if (!candidates.length) return [{ id: task, task, label: taskName(task), badge: 'No registered profiles', counts: { online: 0, offline: 0 } }]

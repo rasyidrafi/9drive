@@ -6,10 +6,14 @@ import { validateImage } from './validate-image.js'
 import { validateVideo } from './validate-video.js'
 import { check, unsafe } from './validate-io.js'
 
+export { VideoQualityError } from './validate-video.js'
+
 // DESIGN: open() reads the inclusive range from the same immutable provider version.
 export type Asset = {
   size: bigint
   mimeType: string
+  // WHY: Only a worker-owned immutable download can be decoded directly from its private file.
+  scratchPath?: string
   open: (start: bigint, end: bigint) => Promise<Readable>
 }
 

@@ -1,9 +1,10 @@
 import { coalesceFlight, type Flight } from './canvas-flight.js'
 import { captureProviderProof } from './preview-proof.js'
-import { canonicalSourceVersion, getPublishedCanonicalPreview, putCanonicalPreviews } from './canonical-preview.js'
+import { getPublishedCanonicalPreview, putCanonicalPreviews } from './canonical-preview.js'
 import { parseFrameSamplesForProfile } from './frame-samples.js'
-import type { SelectedFrame } from './frame-selection.js'
-import { withinBudgets } from './frame-wire.js'
+import type { PreviewFrame } from './still-preview-remote.js'
+import { createVisualFrames } from './still-preview.js'
+import { MAX_FACE_BINARY_BYTES } from './frame-wire.js'
 import { timingSafeEqual } from 'node:crypto'
 import {
   type AiJob,
@@ -16,19 +17,19 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import {
-  frameDigest,
-  inputRendition,
-  MAX_INPUT_FRAMES,
+  inputRendition, MAX_INPUT_FRAMES,
   MAX_PREVIEW_BYTES,
 } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { getProfile, type ProfileSpec } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
-import { createVisualFrames } from './still-preview.js'
 import { isModelAgnostic, permitsExecution } from './tasks.js'
-import { allowsExecutor } from '../workers/executor-mode.js'
-import { isBuiltinAiWorker } from './routing.js'
 import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
+import { profileVersion } from '../media/profile.js'
+import { sourceVersion, activeThumbnailOverride } from '../media/version.js'
+import { thumbnailArtifact } from '../media/artifact.js'
+import { enqueue, taskFor } from '../media/queue.js'
+import { artifactNeedsRepair, signArtifactGet, verifyArtifactHead } from '../s3/direct-artifact.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
@@ -69,7 +70,7 @@ function isAuthorizedWorker(current: LeaseWorker, worker: RegisteredWorker): boo
   return (
     current.id === worker.id &&
     current.userId === worker.userId &&
-    current.status === 'active' &&
+    current.status === 'active' && current.managedKey === null &&
     current.processingGrants == null && current.compressionGrants == null &&
     current.user.status === 'active' &&
     current.user.role === 'admin'
@@ -104,9 +105,8 @@ function sessionsMatch(
 type AssignedSnapshot = LeaseSnapshot & { worker: LeaseWorker }
 
 function allowsPreviewMedia({ file, job, worker, profile }: AssignedSnapshot): boolean {
-  if (worker.managedKey === 'cloud' && profile?.sampling === 'face-adaptive-v2') return false
   return mediaAllowsTask(file.mimeType, job.task) && (!isVideo(file.mimeType) ||
-    (profile?.video === true && job.videoFaceConsent && worker.managedKey !== 'cloud'))
+    (profile?.video === true && job.videoFaceConsent))
 }
 
 function filePermitsPreview(snapshot: AssignedSnapshot): boolean {
@@ -116,7 +116,7 @@ function filePermitsPreview(snapshot: AssignedSnapshot): boolean {
     file.connectedAccount.status === 'connected' &&
     file.id === job.fileId &&
     file.userId === job.userId &&
-    file.status === 'active' &&
+    file.status === 'active' && file.provider === 's3' && file.pendingSha256 == null &&
     file.deletedAt == null &&
     job.sourceVersion === resultSourceVersion(file) &&
     allowsPreviewMedia(snapshot)
@@ -143,7 +143,6 @@ function leaseIsLive(
   const token = { hash: job.leaseHash, expiresAt: job.leaseExpiresAt }
   return (
     isAssignedLease(job, worker) &&
-    allowsExecutor(isBuiltinAiWorker(current)) &&
     isAuthorizedWorker(current, worker) &&
     permitsExecution(current, job) &&
     hasLiveToken(token, now) &&
@@ -157,120 +156,11 @@ function sameFileVersion(before: PreviewFile, after: PreviewFile): boolean {
   return resultSourceVersion(before) === resultSourceVersion(after)
 }
 
-const WEBP_FOURCC_OFFSET = 8
-const WEBP_HEADER_BYTES = 12
-
-function isWebP(data: Buffer): boolean {
-  return (
-    data.length >= WEBP_HEADER_BYTES &&
-    data.toString('latin1', 0, 'RIFF'.length) === 'RIFF' &&
-    data.toString('latin1', WEBP_FOURCC_OFFSET, WEBP_HEADER_BYTES) === 'WEBP'
-  )
-}
-
 type RenderRequest = {
   worker: RegisteredWorker
   id: string
   leaseHash: string
   signal: AbortSignal
-}
-
-async function faceFrames({ job, file, profile }: LeaseSnapshot): Promise<SelectedFrame[] | null> {
-  if (job.task !== 'face.analysis') return null
-  const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
-  if (!samples.length) return null
-  const frames: SelectedFrame[] = []
-  for (const sample of samples) {
-    const encoded = await getPublishedCanonicalPreview(prisma, {
-      userId: file.userId, fileId: file.id, digest: sample.digest,
-    })
-    if (!encoded) return null
-    frames.push({ encoded, timestampMs: sample.timestampMs })
-    assertBoundedFrames(frames, profile?.maxFrames ?? MAX_INPUT_FRAMES)
-  }
-  return frames
-}
-
-async function bindFrames(
-  snapshot: LeaseSnapshot,
-  { worker, id, leaseHash, signal, beginCommit }: RenderRequest & { beginCommit: () => void },
-) {
-  const { file, job, profile } = snapshot
-  const cached = await faceFrames(snapshot)
-  if (cached !== null) return cached
-  const proof = job.task === 'face.analysis' ? await captureProviderProof(file, signal) : null
-  const { edge, adaptiveFace } = inputRendition(job.task, profile)
-  const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
-
-  return await createVisualFrames({
-    file,
-    task: job.task,
-    edge,
-    adaptiveFace,
-    signal,
-    singleFrame: worker.managedKey === 'cloud' || profile?.sampling === 'single-v1',
-    authorize: () => canContinueRendering(snapshot, { worker, id, leaseHash, signal }),
-  })
-    .then(async (rendered) => {
-      if (signal.aborted) return null
-      assertBoundedFrames(rendered, adaptiveFace ? limit : MAX_INPUT_FRAMES)
-      const frames = adaptiveFace ? rendered : rendered.slice(0, limit)
-      if (proof !== null && await captureProviderProof(file, signal) !== proof) return null
-      if (!await canContinueRendering(snapshot, { worker, id, leaseHash, signal })) return null
-      beginCommit()
-      const bind = bindFaceInput({ job, frames }, { id, worker, leaseHash })
-      return await persistBoundInput({ file, frames, bind, proof, face: job.task === 'face.analysis' }, { id, leaseHash }) ? frames : null
-    })
-    .catch((error: unknown) => ({ error }))
-}
-
-async function canContinueRendering({ job, file }: LeaseSnapshot, { worker, id, leaseHash }: RenderRequest) {
-  const current = await loadLease(id)
-  return leaseIsLive(current, { worker, leaseHash, now: new Date() }) &&
-    sameJob(job, current.job) && sameFileVersion(file, current.file) &&
-    !await requiresRecoveryPresentation(current.file)
-}
-
-function assertBoundedFrames(frames: SelectedFrame[], limit: number) {
-  if (frames.length === 0 || frames.length > limit || !withinBudgets(frames) ||
-    frames.some(({ encoded, timestampMs }, index) => encoded.length > MAX_PREVIEW_BYTES || !isWebP(encoded) ||
-      !Number.isSafeInteger(timestampMs) || timestampMs < 0 || (index > 0 && timestampMs < frames[index - 1].timestampMs))) {
-    throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
-  }
-}
-
-// WHY: A concurrent input fetch cannot replace the coordinate basis for the same attempt.
-function bindFaceInput({ job, frames }: { job: AiJob; frames: SelectedFrame[] }, { id, worker, leaseHash }: Pick<RenderRequest, 'id' | 'worker' | 'leaseHash'>) {
-  const frameDigests = frames.map(({ encoded, timestampMs }) => ({ digest: frameDigest(encoded), timestampMs }))
-  return async (tx: Pick<Prisma.TransactionClient, 'aiJob'>) => (await tx.aiJob.updateMany({
-    where: {
-      id,
-      workerId: worker.id,
-      status: 'leased',
-      leaseHash,
-      attempt: job.attempt,
-      sourceVersion: job.sourceVersion,
-      scopeEpoch: job.scopeEpoch,
-      leaseExpiresAt: { gt: new Date() },
-      automaticRevoked: false,
-      OR: [
-        { frameDigests: { equals: Prisma.DbNull } },
-        { frameDigests: { equals: frameDigests } },
-      ],
-    },
-    data: { frameDigests },
-  })).count === 1
-}
-
-type BoundInput = { file: PreviewFile; frames: SelectedFrame[]; bind: ReturnType<typeof bindFaceInput>; proof: string | null; face: boolean }
-
-async function persistBoundInput({ file, frames, bind, proof, face }: BoundInput, { id, leaseHash }: Pick<RenderRequest, 'id' | 'leaseHash'>): Promise<boolean> {
-  if (!face) return await bind(prisma)
-  return await putCanonicalPreviews(prisma, {
-    userId: file.userId, fileId: file.id, sourceVersion: canonicalSourceVersion(file),
-    jobId: id, leaseHash, proof: proof ?? 'lease-canvas-v1', bind,
-    frames: frames.map(({ encoded }) => ({ digest: frameDigest(encoded), bytes: encoded })),
-  })
 }
 
 function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
@@ -292,28 +182,6 @@ function isAborted(signal: AbortSignal): boolean {
   return signal.aborted
 }
 
-const inputFlights = new Map<string, Flight<Awaited<ReturnType<typeof bindFrames>>>>()
-const MAX_INPUT_FLIGHTS = 32
-
-async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
-  const { worker, id, leaseHash, signal } = request
-  const key = JSON.stringify([id, before.job.attempt, before.job.sourceVersion, leaseHash])
-  try {
-    return await coalesceFlight({
-      map: inputFlights, key, limit: MAX_INPUT_FLIGHTS, callerSignal: signal,
-      overflow: () => new HttpError(HTTP.TOO_MANY_REQUESTS, 'AI_INPUT_BUSY', 'Retry preview later.'),
-      produce: async (workSignal, beginCommit) => {
-        const current = await loadLease(id)
-        if (!leaseIsLive(current, { worker, leaseHash, now: new Date() }) || !sameJob(before.job, current.job) ||
-          await requiresRecoveryPresentation(current.file)) return null
-        return await bindFrames(current, { ...request, signal: workSignal, beginCommit })
-      },
-    })
-  } catch (error) {
-    if (!isAborted(signal)) throw error
-  }
-}
-
 async function previewLeaseIsLive(snapshot: LeaseSnapshot | null, { request, signal }: { request: LeaseRequest; signal: AbortSignal }): Promise<boolean> {
   return !isAborted(signal) && leaseIsLive(snapshot, request) && !await requiresRecoveryPresentation(snapshot.file)
 }
@@ -322,21 +190,176 @@ function samePreviewLease(before: LeaseSnapshot, after: LeaseSnapshot): boolean 
   return sameFileVersion(before.file, after.file) && sameJob(before.job, after.job)
 }
 
-export async function leasedFrames({ worker, id, leaseHash, signal }: RenderRequest) {
-  const before = await loadLease(id)
-  if (!leaseIsLive(before, { worker, leaseHash, now: new Date() })) return null
-  if (!await previewLeaseIsLive(before, { request: { worker, leaseHash, now: new Date() }, signal })) return null
-  const rendered = await sharedInput(before, { worker, id, leaseHash, signal })
-  if (isAborted(signal)) return
-  const after = await loadLease(id)
-  if (
-    !leaseIsLive(after, { worker, leaseHash, now: new Date() }) ||
-    !samePreviewLease(before, after)
-  ) {
-    return null
+async function authorizedThumbnail({ file, job, profile }: LeaseSnapshot) {
+  if (job.task === 'face.analysis' || ['image/gif', 'image/webp'].includes(file.mimeType)) return null
+  if (inputRendition(job.task, profile).descriptor.rendition !== 'preview-384' || !file.mimeType.startsWith('image/') || file.provider !== 's3' ||
+    activeThumbnailOverride(file) !== undefined) return null
+  const task = taskFor(file.mimeType)
+  if (!task) return null
+  const where = { fileId: file.id, userId: file.userId, task, sourceVersion: sourceVersion(file), profileVersion, status: 'completed' }
+  const thumbnail = await prisma.mediaJob.findFirst({ where, orderBy: [{ completedAt: 'desc' }, { id: 'desc' }] })
+  const artifact = thumbnailArtifact(thumbnail)
+  if (thumbnail === null || artifact === null) return null
+  return { where, thumbnail, artifact }
+}
+
+async function artifactLeaseStillValid({ before, request }: { before: LeaseSnapshot; request: RenderRequest }, selected: NonNullable<Awaited<ReturnType<typeof authorizedThumbnail>>>) {
+  const after = await loadLease(request.id)
+  if (!after || !await previewLeaseIsLive(after, { request: { worker: request.worker, leaseHash: request.leaseHash, now: new Date() }, signal: request.signal }) ||
+    !samePreviewLease(before, after) || activeThumbnailOverride(after.file) !== undefined ||
+    sourceVersion(after.file) !== selected.where.sourceVersion) return false
+  return Boolean(await prisma.mediaJob.findFirst({ where: { ...selected.where, id: selected.thumbnail.id, outputKey: selected.artifact.key, outputBytes: selected.artifact.bytes } }))
+}
+
+const previewPriority = 50
+
+async function leasedThumbnail(request: RenderRequest, { before, selected }: { before: LeaseSnapshot; selected: NonNullable<Awaited<ReturnType<typeof authorizedThumbnail>>> }) {
+  const { worker, id, leaseHash } = request
+  const { artifact } = selected
+  const { file, job } = before
+  if (artifact.bytes > MAX_PREVIEW_BYTES) return null
+  const url = await signArtifactGet(file, { ...artifact, expiresAt: job.leaseExpiresAt }).catch(async (error: unknown) => {
+    if (!artifactNeedsRepair(error)) throw error
+    await enqueue({ file, priority: previewPriority, repair: selected.thumbnail })
+    return undefined
+  })
+  if (url === undefined) return await deferMissingArtifact(job, request)
+  const frameDigests = [{ digest: artifact.digest, timestampMs: 0 }]
+  const bound = await prisma.aiJob.updateMany({ where: {
+    id, workerId: worker.id, status: 'leased', leaseHash, attempt: job.attempt,
+    sourceVersion: job.sourceVersion, scopeEpoch: job.scopeEpoch, leaseExpiresAt: { gt: new Date() },
+    automaticRevoked: false, OR: [{ frameDigests: { equals: Prisma.DbNull } }, { frameDigests: { equals: frameDigests } }],
+  }, data: { frameDigests } })
+  if (bound.count !== 1) return null
+  if (!await artifactLeaseStillValid({ before, request }, selected)) return null
+  return { frames: [{ url, bytes: artifact.bytes, sha256: artifact.digest, mimeType: artifact.mime }] }
+}
+
+async function currentLease(before: LeaseSnapshot, request: RenderRequest) {
+  const current = await loadLease(request.id)
+  return current !== null && samePreviewLease(before, current) && await previewLeaseIsLive(current, {
+    request: { worker: request.worker, leaseHash: request.leaseHash, now: new Date() }, signal: request.signal,
+  })
+}
+
+async function cachedFrames({ file, job, profile }: LeaseSnapshot): Promise<PreviewFrame[] | null> {
+  if (job.task !== 'face.analysis') return null
+  const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
+  if (!samples.length) return null
+  const frames: PreviewFrame[] = []
+  for (const { digest, timestampMs } of samples) {
+    const receipt = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
+    if (!receipt) return null
+    try { await verifyArtifactHead(file, receipt) }
+    catch (error) {
+      if (artifactNeedsRepair(error)) return null
+      throw error
+    }
+    frames.push({ ...receipt, timestampMs })
   }
-  if (!await previewLeaseIsLive(after, { request: { worker, leaseHash, now: new Date() }, signal })) return null
-  if (isAborted(signal)) return
-  if (rendered && 'error' in rendered) throw rendered.error
-  return rendered
+  return frames
+}
+
+async function persistFrames({ file, job }: LeaseSnapshot, { request, frames, proof }: {
+  request: RenderRequest; frames: PreviewFrame[]; proof: string | null
+}) {
+  const { worker, id, leaseHash } = request
+  const frameDigests = frames.map(({ digest, timestampMs }) => ({ digest, timestampMs }))
+  const bind = async (tx: Pick<Prisma.TransactionClient, 'aiJob'>) => (await tx.aiJob.updateMany({ where: {
+    id, userId: file.userId, workerId: worker.id, status: 'leased', leaseHash, attempt: job.attempt,
+    sourceVersion: job.sourceVersion, scopeEpoch: job.scopeEpoch, leaseExpiresAt: { gt: new Date() },
+    automaticRevoked: false, OR: [{ frameDigests: { equals: Prisma.DbNull } }, { frameDigests: { equals: frameDigests } }],
+  }, data: { frameDigests } })).count === 1
+  if (job.task !== 'face.analysis') return await bind(prisma)
+  return await putCanonicalPreviews(prisma, {
+    userId: file.userId, fileId: file.id, sourceVersion: resultSourceVersion(file),
+    jobId: id, leaseHash, proof: proof ?? 'lease-canvas-v1', bind, frames,
+  })
+}
+
+async function renderFrames(snapshot: LeaseSnapshot, request: RenderRequest) {
+  const { file, job, profile } = snapshot
+  const { edge, adaptiveFace } = inputRendition(job.task, profile)
+  const singleFrame = profile?.sampling === 'single-v1'
+  const frames = await createVisualFrames({
+    file, task: job.task, edge, adaptiveFace, singleFrame, signal: request.signal,
+    authorize: () => currentLease(snapshot, request),
+  })
+  const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
+  if (adaptiveFace && frames.length > limit) return null
+  return frames.slice(0, limit)
+}
+
+function withinFrameBudget(frames: PreviewFrame[] | null): frames is PreviewFrame[] {
+  return frames !== null && frames.length > 0 && frames.reduce((sum, frame) => sum + frame.bytes, 0) <= MAX_FACE_BINARY_BYTES
+}
+
+async function initialFrameProof(snapshot: LeaseSnapshot, request: RenderRequest) {
+  return snapshot.job.task === 'face.analysis' ? await captureProviderProof(snapshot.file, request.signal) : null
+}
+
+async function bindFrames(snapshot: LeaseSnapshot, { request, beginCommit }: { request: RenderRequest; beginCommit: () => void }) {
+  const { file } = snapshot
+  const cached = await cachedFrames(snapshot)
+  if (cached) return withinFrameBudget(cached) && await currentLease(snapshot, request) ? cached : null
+  const proof = await initialFrameProof(snapshot, request)
+  const frames = await renderFrames(snapshot, request)
+  if (!withinFrameBudget(frames)) return null
+  for (const frame of frames) await verifyArtifactHead(file, frame)
+  if (proof !== null && await captureProviderProof(file, request.signal) !== proof) return null
+  if (!await currentLease(snapshot, request)) return null
+  beginCommit()
+  return await persistFrames(snapshot, { request, frames, proof }) ? frames : null
+}
+
+const inputFlights = new Map<string, Flight<PreviewFrame[] | null>>()
+const MAX_INPUT_FLIGHTS = 32
+async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
+  const key = JSON.stringify([request.id, before.job.attempt, before.job.sourceVersion, request.leaseHash])
+  return await coalesceFlight({
+    map: inputFlights, key, limit: MAX_INPUT_FLIGHTS, callerSignal: request.signal,
+    produce: async (signal, beginCommit) => await bindFrames(before, { request: { ...request, signal }, beginCommit }),
+  })
+}
+
+async function signedFrames(before: LeaseSnapshot, request: RenderRequest) {
+  const selected = await sharedInput(before, request)
+  if (!selected || !await currentLease(before, request)) return null
+  const frames = await Promise.all(selected.map(async frame => ({
+    url: await signArtifactGet(before.file, { ...frame, expiresAt: before.job.leaseExpiresAt }),
+    bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
+  })))
+  return await currentLease(before, request) ? { frames } : null
+}
+
+function permanentPreviewFailure(error: unknown) {
+  return error instanceof HttpError && !artifactNeedsRepair(error) && error.status < HTTP.INTERNAL_SERVER_ERROR && error.status !== HTTP.TOO_MANY_REQUESTS
+}
+
+export async function leasedArtifact(request: RenderRequest) {
+  const { worker, id, leaseHash, signal } = request
+  const before = await loadLease(id)
+  if (!before || !await previewLeaseIsLive(before, { request: { worker, leaseHash, now: new Date() }, signal })) return null
+  try {
+    const selected = await authorizedThumbnail(before)
+    return selected ? await leasedThumbnail(request, { before, selected }) : await signedFrames(before, request)
+  } catch (error) {
+    if (signal.aborted || !await currentLease(before, request)) return null
+    if (permanentPreviewFailure(error)) throw error
+    return await deferMissingArtifact(before.job, request)
+  }
+}
+
+const previewRetryMs = 60_000
+
+async function deferMissingArtifact(job: AiJob, request: RenderRequest): Promise<null> {
+  const result = await prisma.aiJob.updateMany({ where: {
+    id: job.id, userId: job.userId, workerId: request.worker.id, status: 'leased', leaseHash: request.leaseHash,
+    leaseExpiresAt: { gt: new Date() }, attempt: job.attempt, automaticRevoked: false,
+  }, data: {
+    status: 'queued', attempt: Math.max(0, job.attempt - 1), workerId: null, leaseHash: null, leaseExpiresAt: null,
+    availableAt: new Date(Date.now() + previewRetryMs), errorCode: 'AI_PREVIEW_PENDING',
+  } })
+  if (!result.count) return null
+  throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'AI_PREVIEW_PENDING', 'Waiting for a verified preview.')
 }

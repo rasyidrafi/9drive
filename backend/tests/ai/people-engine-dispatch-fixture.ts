@@ -1,41 +1,31 @@
-import { spyOn } from 'bun:test'
-import type { dispatch } from '../../src/modules/workers/dispatch.js'
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 
-// Exercise real engines while retaining the producer's source and abort checks.
-export async function installPeopleEngineDispatch(onTask?: (task: string) => void) {
-  const platform = await import('../../src/modules/workers/dispatch.js')
-  const run: typeof dispatch = async options => {
-    onTask?.(options.task)
-    const verify = async () => {
-      options.signal.throwIfAborted()
-      if (options.check && !(await options.check())) throw new Error('Processing source changed')
+export async function startPeopleProcessor(origin: string, userId: string) {
+  const { registerProcessingWorker } = await import('../../src/modules/workers/processing-admin-workers.js')
+  const { ProcessingWorkerClient } = await import('../../src/modules/processing-worker/client.js')
+  const { capabilityReport } = await import('../../src/modules/processing-worker/engines.js')
+  const { processProcessingJob } = await import('../../src/modules/processing-worker/runner.js')
+  const { prisma } = await import('../../src/config/prisma.js')
+  const tasks = ['ai.preview', 'people.thumbnail', 'people.grouping'] as const
+  const { token } = await registerProcessingWorker({ userId, name: 'Isolated preview worker', tasks: [...tasks] })
+  const client = new ProcessingWorkerClient(origin + '/worker/v2/processing', token)
+  const capabilities = capabilityReport({ tasks, concurrency: 1 })
+  const signal = AbortSignal.timeout(45_000)
+  await client.heartbeat(tasks, { signal, capabilities, concurrency: 1 })
+  const executed: string[] = []
+  let stop = false
+  async function processQueue() {
+    while (!stop) {
+      const job = await client.claim(signal)
+      if (!job) { await delay(35, undefined, { signal }); continue }
+      executed.push(job.task)
+      await processProcessingJob(client, { job, signal, options: { capabilities, acquireSlot: async () => async () => {} } })
+      const saved = await prisma.processingJob.findUniqueOrThrow({ where: { id: job.id } })
+      assert.equal(saved.status, 'completed', 'failed processing task ' + job.task)
     }
-    await verify()
-    if (options.sourceRef) {
-      const { prisma } = await import('../../src/config/prisma.js')
-      const { stageSource } = await import('../../src/modules/renditions/source.js')
-      const { sourceVersion } = await import('../../src/modules/media/version.js')
-      const file = await prisma.file.findFirst({
-        where: { id: options.sourceRef.id, userId: options.userId, status: 'active', deletedAt: null },
-        include: { connectedAccount: true },
-      })
-      if (!file?.connectedAccount || file.provider !== 's3' ||
-          file.sizeBytes !== BigInt(options.sourceRef.size) || sourceVersion(file) !== options.sourceRef.version) {
-        throw new Error('Processing source unavailable')
-      }
-      await stageSource({ ...file, connectedAccount: file.connectedAccount }, {
-        destination: options.input, signal: options.signal,
-      })
-    }
-    const engine = options.task === 'ai.preview'
-      ? await import('../../src/modules/ai/preview-remote-engine.js')
-      : options.task === 'people.thumbnail'
-        ? await import('../../src/modules/ai/people-remote-engine.js')
-        : undefined
-    if (!engine) throw new Error('Unexpected processing task')
-    const result = await engine.execute(options)
-    await verify()
-    return result
   }
-  return spyOn(platform, 'dispatch').mockImplementation(run)
+  const pending = processQueue()
+  void pending.catch(() => undefined)
+  return { executed, async close() { stop = true; await pending } }
 }

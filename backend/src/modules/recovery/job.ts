@@ -24,6 +24,7 @@ export type RecoveryOutcome = 'NORMAL' | 'REPAIRED' | 'PARTIAL' | 'UNAVAILABLE' 
 const MAX_ATTEMPTS = 3
 
 export function eligibleRecoverySource(file: File): boolean {
+  if (file.provider !== 's3' || !/^(?:(?:image|video)\/[\w+.-]+|application\/octet-stream)(?:;|$)/i.test(file.mimeType)) return false
   return file.status === 'active' && file.deletedAt === null && file.sizeBytes > BigInt(0) && file.sizeBytes <= RECOVERY_MAX_BYTES
 }
 
@@ -39,8 +40,9 @@ export async function enqueueRecoveryInTransaction(tx: Prisma.TransactionClient,
   }] })
   if (digest !== null) await tx.mediaRecoveryJob.updateMany({
     where: { userId: file.userId, fileId: file.id, sourceVersion: version,
-      policyVersion: RECOVERY_POLICY_VERSION, status: 'WAITING_SOURCE' },
-    data: { sourceSha256: digest, status: 'QUEUED', availableAt: new Date() },
+      policyVersion: RECOVERY_POLICY_VERSION, OR: [{ status: 'WAITING_SOURCE' },
+        { status: 'UNAVAILABLE', reasonCode: 'DIRECT_STORAGE_UNSUPPORTED', sourceSha256: null }] },
+    data: { sourceSha256: digest, status: 'QUEUED', availableAt: new Date(), outcome: null, reasonCode: null, completedAt: null },
   })
 }
 
@@ -49,7 +51,7 @@ export async function sourceVerifiedInTransaction(tx: Prisma.TransactionClient, 
   await enqueueRecoveryInTransaction(tx, options)
 }
 
-function fileFence(file: File): Prisma.FileWhereInput {
+export function recoverySourceFence(file: File): Prisma.FileWhereInput {
   return { id: file.id, userId: file.userId, status: 'active', deletedAt: null,
     provider: file.provider, connectedAccountId: file.connectedAccountId, providerFileId: file.providerFileId,
     checksum: file.checksum, sizeBytes: file.sizeBytes, mimeType: file.mimeType,
@@ -77,7 +79,7 @@ async function resumeVerifiedRecoveryJob(job: MediaRecoveryJob & { file: File })
     job.sourceBytes !== file.sizeBytes) return
   await prisma.mediaRecoveryJob.updateMany({
     where: { id: job.id, status: 'WAITING_SOURCE', sourceVersion: job.sourceVersion, sourceSha256: job.sourceSha256,
-      policyVersion: job.policyVersion, userId: file.userId, file: fileFence(file) },
+      policyVersion: job.policyVersion, userId: file.userId, file: recoverySourceFence(file) },
     data: { status: 'QUEUED', sourceSha256: digest, availableAt: new Date() },
   })
 }
@@ -120,7 +122,7 @@ async function claimCandidate(candidate: RecoveryCandidate, { now, leaseMs, auth
   const token = randomBytes(LEASE_TOKEN_BYTES).toString('hex')
   const tokenHash = createHash('sha256').update(token).digest('hex')
   const update = (db: Prisma.TransactionClient) => db.mediaRecoveryJob.updateMany({ where: { id: candidate.id, updatedAt: candidate.updatedAt, policyVersion: candidate.policyVersion, sourceVersion: candidate.sourceVersion, sourceSha256: candidate.sourceSha256, detectedFormat: candidate.detectedFormat, reasonCode: candidate.reasonCode,
-    status: candidate.status, leaseToken: candidate.leaseToken, file: fileFence(file) }, data: {
+    status: candidate.status, leaseToken: candidate.leaseToken, file: recoverySourceFence(file) }, data: {
       status: 'LEASED', leaseToken: tokenHash, leaseExpiresAt: new Date(now.getTime() + leaseMs), attempt: { increment: 1 },
   } })
   const changed = authorize === undefined ? await update(prisma) : await prisma.$transaction(async tx => {
@@ -132,17 +134,27 @@ async function claimCandidate(candidate: RecoveryCandidate, { now, leaseMs, auth
   return job !== null ? { job, file, token } : null
 }
 
-export async function claimRecoveryJob(leaseMs: number, { policy, ownerId, authorize }: { policy?: ReturnType<typeof workerRecoveryPolicy>; ownerId?: string; authorize?: RecoveryPublicationFence } = {}): Promise<RecoveryClaim | null> {
+const MIN_INPUT_BYTES = 1n
+
+function deferredCandidates(policy: ReturnType<typeof workerRecoveryPolicy> | undefined): Prisma.MediaRecoveryJobWhereInput[] {
+  if (policy === undefined) return []
+  return [
+    { status: 'PROFILE_DEFERRED', reasonCode: 'RECOVERY_PROFILE_DISABLED', detectedFormat: { in: [...policy.profiles] } },
+    ...(policy.partialGif && policy.profiles.has('gif') ? [{ status: 'PROFILE_DEFERRED' as const, reasonCode: 'RECOVERY_PARTIAL_GIF_DISABLED', detectedFormat: 'gif' }] : []),
+  ]
+}
+
+export async function claimRecoveryJob(leaseMs: number, { policy, ownerId, authorize, s3Only, maxInputBytes }: { policy?: ReturnType<typeof workerRecoveryPolicy>; ownerId?: string; authorize?: RecoveryPublicationFence; s3Only?: boolean; maxInputBytes?: bigint } = {}): Promise<RecoveryClaim | null> {
   validateLeaseMs(leaseMs)
+  if (maxInputBytes !== undefined && (maxInputBytes < MIN_INPUT_BYTES || maxInputBytes > RECOVERY_MAX_BYTES)) throw new RangeError('Invalid recovery input capacity')
   const now = new Date()
   const candidates = await prisma.mediaRecoveryJob.findMany({
-    where: { policyVersion: RECOVERY_POLICY_VERSION, ...(ownerId === undefined ? {} : { userId: ownerId }), file: { user: { status: 'active' }, connectedAccount: { status: 'connected' } },
+    where: { policyVersion: RECOVERY_POLICY_VERSION, ...(ownerId === undefined ? {} : { userId: ownerId }),
+      ...(maxInputBytes === undefined ? {} : { sourceBytes: { lte: maxInputBytes } }),
+      file: { ...(s3Only ? { provider: 's3' } : {}), user: { status: 'active' }, connectedAccount: { status: 'connected' } },
       OR: [{ status: { in: ['QUEUED', 'RETRY_WAIT'] }, availableAt: { lte: now } },
         { status: 'LEASED', leaseExpiresAt: { lte: now } },
-        ...(policy === undefined ? [] : [
-          { status: 'PROFILE_DEFERRED', reasonCode: 'RECOVERY_PROFILE_DISABLED', detectedFormat: { in: [...policy.profiles] } },
-          ...(policy.partialGif && policy.profiles.has('gif') ? [{ status: 'PROFILE_DEFERRED', reasonCode: 'RECOVERY_PARTIAL_GIF_DISABLED', detectedFormat: 'gif' }] : []),
-        ])] },
+        ...deferredCandidates(policy)] },
     orderBy: [{ priority: 'desc' }, { availableAt: 'asc' }, { id: 'asc' }], take: CLAIM_SCAN_LIMIT, include: { file: { include: { connectedAccount: true } } },
   })
   for (const candidate of candidates) {
@@ -155,7 +167,7 @@ export async function claimRecoveryJob(leaseMs: number, { policy, ownerId, autho
 function ownership(claim: RecoveryClaim): Prisma.MediaRecoveryJobWhereInput {
   return { id: claim.job.id, userId: claim.job.userId, fileId: claim.job.fileId,
     sourceVersion: claim.job.sourceVersion, policyVersion: claim.job.policyVersion, sourceSha256: claim.job.sourceSha256, status: 'LEASED', leaseToken: createHash('sha256').update(claim.token).digest('hex'),
-    leaseExpiresAt: { gt: new Date() }, file: fileFence(claim.file) }
+    leaseExpiresAt: { gt: new Date() }, file: recoverySourceFence(claim.file) }
 }
 
 export async function heartbeatRecoveryJob(claim: RecoveryClaim, { leaseMs, authorize }: { leaseMs: number; authorize?: RecoveryPublicationFence }): Promise<boolean> {
@@ -188,6 +200,7 @@ function terminalUpdate(result: Extract<RecoveryResult, { kind: 'terminal' }>): 
     throw new Error('Partial recovery requires verified GIF frame coverage')
   }
   return { status: result.outcome === 'NOT_MEDIA' ? 'NOT_MEDIA' : result.outcome === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'READY',
+    ...(result.outcome === 'NORMAL' ? { previewRestricted: false } : {}),
     outcome: result.outcome, reasonCode: result.reasonCode, artifactKey: result.artifactKey, outputMime: result.outputMime,
     outputBytes: result.outputBytes, outputDigest: result.outputDigest, coverageSummary: result.coverage, completedAt: new Date() }
 }

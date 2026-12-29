@@ -119,8 +119,8 @@ function CompressionTaskChoices({
               <strong className="block font-semibold">{compressionTaskLabel(task)}</strong>
               <span className="storage-meta block">
                 {isImage
-                  ? 'Allow this worker to read and compress images. Results must save at least 5%.'
-                  : 'Allow this worker to read and compress videos. Results must save at least 5%.'}
+                  ? 'Allow this worker to read and compress images. The original remains unchanged while the worker verifies and recovers media.'
+                  : 'Allow this worker to read and compress videos. The original remains unchanged while the worker verifies and recovers media.'}
               </span>
             </span>
           </label>

@@ -1,4 +1,3 @@
-import { restoreMatchingCrops, snapshotCrops } from './people-crop-transfer.js'
 import { randomUUID } from 'node:crypto'
 import { type AiJob, type AiResult, Prisma } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
@@ -44,6 +43,7 @@ async function invalidatePeopleSource(tx: Tx, { id, userId, profileId }: { id: s
   if (clusters.length) await tx.aiPeopleQuestion.deleteMany({ where: { userId, profileId, OR: [
     { firstId: { in: clusters } }, { secondId: { in: clusters } },
   ] } })
+  await tx.aiPeopleScope.updateMany({ where: { userId, profileId }, data: { workKey: null, cursor: null } })
   await tx.aiPeopleState.updateMany({ where: { userId }, data: { revision: { increment: 1 } } })
 }
 
@@ -69,10 +69,8 @@ export async function publishResult(tx: Tx, { job, result, now }: { job: AiJob; 
   const previous = await tx.aiResult.findUnique({ where: { jobId: job.id }, select: { id: true } })
   if (!await baseMatches(tx, { job, previousId: previous?.id ?? null })) return false
   if (!previous || !await samePublication(tx, { id: previous.id, job, result })) {
-    const crops = previous ? await snapshotCrops(tx, { job, resultId: previous.id }) : []
     if (previous) await removePublishedResult(tx, { id: previous.id, task: job.task, userId: job.userId, profileId: job.profileId })
-    const resultId = await insertPublication(tx, { job, result, now })
-    if (crops.length) await restoreMatchingCrops(tx, { job, resultId, crops })
+    await insertPublication(tx, { job, result, now })
   }
   await tx.aiJob.update({ where: { id: job.id }, data: {
     status: 'completed', completedAt: now, leaseExpiresAt: null, errorCode: null, frameDigests: Prisma.DbNull,

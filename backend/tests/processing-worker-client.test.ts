@@ -1,6 +1,7 @@
 import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -27,6 +28,16 @@ function job(overrides: Partial<ProcessingJob> = {}): ProcessingJob {
   }
 }
 
+test('only grouping claims may exceed the normal JSON control bound', async () => {
+  const { readClaimJson, readJson } = await import('../src/modules/processing-worker/http.js')
+  const large = 'x'.repeat(70_000)
+  const claim = (task: ProcessingJob['task']) => Response.json({ job: job({ task, params: { request: large } }) })
+  const parsed = await readClaimJson(claim('people.grouping'), 'INPUT_UNAVAILABLE') as { job: ProcessingJob }
+  assert.equal(parsed.job.params.request, large)
+  await assert.rejects(readClaimJson(claim('image.rendition'), 'INPUT_UNAVAILABLE'))
+  await assert.rejects(readJson(claim('people.grouping'), 'INPUT_UNAVAILABLE'))
+})
+
 test('processing claims accept only optional integer priorities in range', () => {
   assert.equal('priority' in parseProcessingJob(job()), false)
   for (const priority of [0, 1, 2, 3, 4]) {
@@ -34,6 +45,47 @@ test('processing claims accept only optional integer priorities in range', () =>
   }
   for (const priority of [-1, 5, 1.5, null, '3', undefined]) {
     assert.throws(() => parseProcessingJob({ ...job(), priority }), ProcessingWorkerError)
+  }
+})
+
+test('output signs, streams to storage without worker credentials, and acknowledges', async () => {
+  const { spyOnFetch } = await import('./fetch-spy.js')
+  const directory = await temporary()
+  const path = join(directory, 'output')
+  const data = Buffer.from('output fixture')
+  await writeFile(path, data)
+  const digest = createHash('sha256').update(data).digest('hex')
+  const calls: string[] = []
+  let mode = 'ok'
+  const mock = spyOnFetch(async (url, init) => {
+    const headers = new Headers(init?.headers)
+    assert.equal(init?.redirect, 'error')
+    if (new URL(String(url)).hostname === 'storage.invalid') {
+      calls.push('put')
+      assert.equal(init?.method, 'PUT')
+      assert.equal(headers.has('authorization'), false)
+      assert.equal(headers.has('x-worker-lease'), false)
+      assert.equal(headers.get('content-type'), 'image/webp')
+      assert.deepEqual(Buffer.from(await new Response(init?.body).arrayBuffer()), data)
+      return new Response(null, { status: mode === 'put-failure' ? 403 : 200 })
+    }
+    assert.equal(headers.get('authorization'), `Bearer ${credential}`)
+    assert.equal(headers.get('x-worker-lease'), lease)
+    assert.equal(init?.method, 'POST')
+    const payload = JSON.parse(String(init?.body)) as { action: string; bytes: number; digest: string }
+    assert.deepEqual(payload, { action: payload.action, bytes: data.length, digest })
+    calls.push(payload.action)
+    if (payload.action === 'ack') return new Response(null, { status: mode === 'ack-failure' ? 500 : 204 })
+    return Response.json({ url: mode === 'bad-url' ? 'http://storage.invalid/object' : 'https://storage.invalid/object?signature=secret', headers: { 'Content-Type': 'image/webp' } })
+  })
+  onTestFinished(() => mock.mockRestore())
+  const client = new ProcessingWorkerClient('https://api.invalid', credential)
+  const upload = () => client.uploadOutput({ job: job(), name: 'image.webp', filePath: path, signal: new AbortController().signal })
+  await upload()
+  assert.deepEqual(calls.splice(0), ['sign', 'put', 'ack'])
+  for (mode of ['bad-url', 'put-failure', 'ack-failure']) {
+    await assert.rejects(upload(), { code: 'OUTPUT_FAILED' })
+    assert.deepEqual(calls.splice(0), mode === 'bad-url' ? ['sign'] : mode === 'put-failure' ? ['sign', 'put'] : ['sign', 'put', 'ack'])
   }
 })
 
@@ -78,16 +130,39 @@ async function temporary(): Promise<string> {
   return dir
 }
 
+function sendTicket(res: ServerResponse) {
+  res.writeHead(200, { 'X-9Drive-Input': 's3', 'Content-Type': 'application/json' })
+    .end(JSON.stringify({ url: 'https://storage.invalid/input?X-Amz-Signature=fixture', etag: '"fixture"' }))
+}
+
+async function storageFixture(reply: () => Response) {
+  const { spyOnFetch } = await import('./fetch-spy.js')
+  const original = globalThis.fetch
+  const fetchSpy = spyOnFetch(async (url, init) => {
+    if (new URL(String(url)).hostname !== 'storage.invalid') return original(url, init)
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get('if-match'), '"fixture"')
+    assert.equal(headers.has('authorization'), false)
+    assert.equal(headers.has('x-worker-lease'), false)
+    const result = reply()
+    result.headers.set('etag', '"fixture"')
+    return result
+  })
+  onTestFinished(() => fetchSpy.mockRestore())
+}
+
 test('range input requires exact partial response and bounded bytes', async () => {
   let mode = 'valid'
   const { url, errors } = await fixture((req, res) => {
     assert.equal(req.headers.range, 'bytes=2-4')
     assert.equal(req.headers['x-worker-lease'], lease)
     assert.equal(req.headers['accept-encoding'], 'identity')
-    res.statusCode = mode === 'full' ? 200 : 206
-    res.setHeader('Content-Range', mode === 'wrong' ? 'bytes 2-4/9' : 'bytes 2-4/10')
-    res.end(mode === 'short' ? 'ab' : 'abc')
+    sendTicket(res)
   })
+  await storageFixture(() => new Response(mode === 'short' ? 'ab' : 'abc', {
+    status: mode === 'full' ? 200 : 206,
+    headers: mode === 'full' ? {} : { 'Content-Range': mode === 'wrong' ? 'bytes 2-4/9' : 'bytes 2-4/10' },
+  }))
   const client = new ProcessingWorkerClient(url, credential)
   const options = { start: 2, end: 4, total: 10, signal: new AbortController().signal }
   assert.equal((await client.readRange(job(), options)).toString(), 'abc')
@@ -169,10 +244,8 @@ test('processing worker configuration parses CSV tasks, bounds concurrency and r
 test('processing client uses bearer auth, lease headers and exact protocol payloads', async () => {
   const directory = await temporary()
   const input = Buffer.from('0123456789abcdef')
-  const output = Buffer.from('remote-rendition-output')
+  await storageFixture(() => new Response(input, { headers: { 'Content-Length': String(input.length) } }))
   const inputPath = join(directory, 'input')
-  const outputPath = join(directory, 'image.webp')
-  await writeFile(outputPath, output)
   const seen: Array<{
     method?: string
     path: string
@@ -215,16 +288,7 @@ test('processing client uses bearer auth, lease headers and exact protocol paylo
       assert.deepEqual(JSON.parse(raw.toString('utf8')), { progressPercent: 50, etaSeconds: 30 })
       res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
     } else if (path === '/jobs/job-1/input') {
-      res.writeHead(200, {
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(input.length),
-      }).end(input)
-    } else if (path === '/jobs/job-1/output/image.webp') {
-      assert.deepEqual(raw, output)
-      assert.equal(req.headers['content-length'], String(output.length))
-      assert.equal(req.headers['content-type'], 'application/octet-stream')
-      assert.equal(req.headers['accept-encoding'], 'identity')
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
+      sendTicket(res)
     } else if (path === '/jobs/job-1/complete') {
       assert.deepEqual(JSON.parse(raw.toString('utf8')), { result: { state: 'ready', image: 'image.webp' } })
       res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
@@ -248,7 +312,6 @@ test('processing client uses bearer auth, lease headers and exact protocol paylo
   await client.renew(activeJob, { signal, progressPercent: 50, etaSeconds: 30 })
   await client.downloadInput({ job: activeJob, destination: inputPath, signal })
   assert.deepEqual(await readFile(inputPath), input)
-  await client.uploadOutput({ job: activeJob, name: 'image.webp', filePath: outputPath, signal })
   await client.complete(activeJob, { result: { state: 'ready', image: 'image.webp' }, signal })
   await client.fail(activeJob, signal)
   assert.deepEqual(fixtureServer.errors, [])
@@ -259,7 +322,6 @@ test('processing client uses bearer auth, lease headers and exact protocol paylo
       ['POST', '/claim', `Bearer ${credential}`, undefined],
       ['POST', '/jobs/job-1/renew', `Bearer ${credential}`, lease],
       ['GET', '/jobs/job-1/input', `Bearer ${credential}`, lease],
-      ['PUT', '/jobs/job-1/output/image.webp', `Bearer ${credential}`, lease],
       ['POST', '/jobs/job-1/complete', `Bearer ${credential}`, lease],
       ['POST', '/jobs/job-1/fail', `Bearer ${credential}`, lease],
     ],
@@ -335,23 +397,13 @@ test('processing client streams exact input bytes and removes partial files on f
       res.writeHead(403).end()
       return
     }
-    if (mode === 'encoded') {
-      res.writeHead(200, { 'Content-Encoding': 'gzip' }).end(data)
-      return
-    }
-    if (mode === 'wrong-length') {
-      res.writeHead(200, { 'Content-Length': String(data.length - 1) }).end(data)
-      return
-    }
-    if (mode === 'short') {
-      res.writeHead(200, { 'Content-Length': String(data.length + 2) }).end(data)
-      return
-    }
-    if (mode === 'long') {
-      res.writeHead(200, { 'Content-Length': String(data.length - 1) }).end(data)
-      return
-    }
-    res.writeHead(200, { 'Content-Length': String(data.length) }).end(data)
+    sendTicket(res)
+  })
+  await storageFixture(() => {
+    const headers = new Headers({ 'Content-Length': String(mode === 'wrong-length' ? data.length - 1 : data.length) })
+    if (mode === 'encoded') headers.set('Content-Encoding', 'gzip')
+    const body = mode === 'short' ? data.subarray(1) : mode === 'long' ? Buffer.concat([data, data]) : data
+    return new Response(body, { headers })
   })
   const client = new ProcessingWorkerClient(fixtureServer.url, credential)
   const signal = new AbortController().signal
@@ -368,7 +420,7 @@ test('processing client streams exact input bytes and removes partial files on f
     const partial = join(directory, `partial-${next}`)
     await assert.rejects(
       client.downloadInput({
-        job: job({ inputBytes: String(data.length + 1) }),
+        job: job({ inputBytes: String(data.length) }),
         destination: partial,
         signal,
       }),
@@ -389,7 +441,7 @@ test('processing client streams exact input bytes and removes partial files on f
   assert.deepEqual(fixtureServer.errors, [])
 })
 
-test('S3 full inputs and AI preview ranges use only signed storage headers and recover truncated downloads', async () => {
+test('S3 full inputs and AI preview ranges use only signed storage headers and reject truncated downloads', async () => {
   const { spyOnFetch } = await import('./fetch-spy.js')
   const root = await mkdtemp(join(tmpdir(), '9drive-signed-input-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
@@ -404,25 +456,31 @@ test('S3 full inputs and AI preview ranges use only signed storage headers and r
     if (new URL(String(url)).hostname === 'api.invalid') {
       assert.equal(headers.get('x-worker-lease'), lease)
       api.push(headers.get('x-9drive-input') ?? 'relay')
-      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://s3.invalid/object?X-Amz-Signature=fixture', etag: 'version' }, { headers: { 'X-9Drive-Input': 's3' } })
+      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://s3.invalid/object?X-Amz-Signature=fixture', etag: '"version"' }, { headers: { 'X-9Drive-Input': 's3' } })
       return new Response('relay', { headers: { 'Content-Length': '5' } })
     }
     storage.push(range ?? 'full')
     assert.equal(headers.has('authorization'), false)
     assert.equal(headers.has('x-worker-lease'), false)
-    assert.equal(headers.get('if-match'), 'version')
-    if (range) return new Response('bc', { status: 200, headers: { 'Content-Range': 'bytes 1-2/5', 'Content-Length': '2' } })
-    return new Response(truncate ? 'a' : 'abcde', { headers: { 'Content-Length': '5' } })
+    assert.equal(headers.get('if-match'), '"version"')
+    if (range) return new Response('bc', { status: 200, headers: { etag: '"version"', 'Content-Range': 'bytes 1-2/5', 'Content-Length': '2' } })
+    return new Response(truncate ? 'a' : 'abcde', { headers: { etag: '"version"', 'Content-Length': '5' } })
   })
   onTestFinished(() => mock.mockRestore())
   const input = job({ inputBytes: '5', task: 'video.rendition' })
   for (truncate of [false, true]) {
     const destination = join(root, String(truncate))
-    await worker.downloadInput({ job: input, destination, signal })
-    assert.equal(await readFile(destination, 'utf8'), truncate ? 'relay' : 'abcde')
+    const download = worker.downloadInput({ job: input, destination, signal })
+    if (truncate) {
+      await assert.rejects(download)
+      await assert.rejects(stat(destination), { code: 'ENOENT' })
+    } else {
+      await download
+      assert.equal(await readFile(destination, 'utf8'), 'abcde')
+    }
   }
   const bytes = await worker.readRange(job({ task: 'ai.preview', inputBytes: '5' }), { start: 1, end: 2, total: 5, signal })
   assert.equal(bytes.toString(), 'bc')
-  assert.deepEqual(api, ['s3','s3','relay','s3'])
+  assert.deepEqual(api, ['s3','s3','s3'])
   assert.deepEqual(storage, ['full','full','bytes=1-2'])
 })

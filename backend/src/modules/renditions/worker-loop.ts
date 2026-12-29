@@ -17,7 +17,6 @@ const ITERATION_RETRY_MS = 5_000
 type Database = typeof import('../../config/prisma.js')['prisma']
 type WorkerModules = {
   database: Database
-  stageSource: typeof import('./source.js')['stageSource']
   dispatch: RemoteDispatcher
 }
 type WorkerLoopContext = {
@@ -70,14 +69,12 @@ function startWorkerHeartbeat(lock: WorkerLock, stop: () => void): NodeJS.Timeou
 }
 
 async function loadWorkerModules(): Promise<WorkerModules> {
-  const [db, source, dispatch] = await Promise.all([
+  const [db, dispatch] = await Promise.all([
     import('../../config/prisma.js'),
-    import('./source.js'),
     loadRemoteDispatcher(),
   ])
   return {
     database: db.prisma,
-    stageSource: source.stageSource,
     dispatch,
   }
 }
@@ -85,7 +82,6 @@ async function loadWorkerModules(): Promise<WorkerModules> {
 function createDependencies(modules: WorkerModules, ownsLock: () => Promise<boolean>): WorkerDependencies {
   return {
     loadFile: id => modules.database.file.findUnique({ where: { id }, include: { connectedAccount: true } }),
-    stageSource: modules.stageSource,
     dispatch: modules.dispatch,
     ownsLock,
   }
@@ -120,7 +116,6 @@ async function processManualClaim(context: WorkerLoopContext): Promise<boolean> 
   const claim = await claimManualFrame(context.database)
   if (claim === undefined) return false
   const deps = {
-    stageSource: context.deps.stageSource,
     dispatch: context.deps.dispatch,
     ownsLock: context.lock.owns,
   }

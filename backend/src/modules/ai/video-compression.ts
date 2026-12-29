@@ -1,16 +1,11 @@
 import { Prisma } from '@prisma/client'
 import type { VideoReplacement } from '../compression/dependencies.js'
-import type { ObjectInfo } from '../compression/provider.js'
-import { canonicalIdentity, verifiedFrameBytes, type CanonicalPreviewRow } from './canonical-preview.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { parseFaceFrame, cropIdentityKey, sameLinkedPeopleSource } from './people-crop-identity.js'
-import { s3ObjectProof } from './s3-proof.js'
 import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
-import { parseFrameSamplesForProfile } from './frame-samples.js'
 
-const ZERO_BYTES = 0n
 
 type PreservedResult = {
   id: string
@@ -30,74 +25,6 @@ type PreservedResult = {
     fileId: string
     version: Date
   } | null
-}
-
-/* WHY: Reuse the live S3 proof format and strong-ETag rule, including rejecting the
- * quoted-empty placeholder ETag so previews are never relabeled under an unstable proof. */
-function replacementProof(info: ObjectInfo, size: bigint): string | null {
-  if (info.size !== size || size < ZERO_BYTES || size > BigInt(Number.MAX_SAFE_INTEGER)) return null
-  return s3ObjectProof({ etag: info.observedEtag ?? info.etag, versionId: info.versionId, size: Number(size) })
-}
-
-/* WHY: A compressed frame is not byte-identical. Carry only rows whose bytes are
- * the exact consented manifest digest and a valid encoded canvas, under the new proof, and
- * never extend expiry or add rows. The same manifest still references them. */
-function selectVerifiedPreviews(
-  { rows, nextHash }: { rows: CanonicalPreviewRow[]; nextHash: string },
-): CanonicalPreviewRow[] {
-  const kept = new Map<string, CanonicalPreviewRow>()
-  for (const row of rows) {
-    if (verifiedFrameBytes(row) === null) continue
-    const current = kept.get(row.digest)
-    // WHY: Prefer a frame already bound to the new proof, else the longest-lived verified copy.
-    if (current === undefined || (row.sourceVersion === nextHash && current.sourceVersion !== nextHash) ||
-      (row.sourceVersion === current.sourceVersion && row.expiresAt > current.expiresAt)) {
-      kept.set(row.digest, row)
-    }
-  }
-  return [...kept.values()]
-}
-
-async function relabelPreviews(
-  tx: Prisma.TransactionClient,
-  { scope, rows, nextHash }: { scope: { userId: string; fileId: string }; rows: CanonicalPreviewRow[]; nextHash: string },
-) {
-  if (rows.length === 0) {
-    await tx.aiCanonicalPreview.deleteMany({ where: scope })
-    return
-  }
-  const keepIds = rows.map(row => row.id)
-  await tx.aiCanonicalPreview.deleteMany({ where: { ...scope, id: { notIn: keepIds } } })
-  for (const row of rows) {
-    if (row.sourceVersion === nextHash) continue
-    await tx.aiCanonicalPreview.updateMany({ where: { id: row.id, ...scope }, data: { sourceVersion: nextHash } })
-  }
-}
-
-async function carryPreviews(tx: Prisma.TransactionClient, { replacement, digests }: {
-  replacement: VideoReplacement; digests: string[]
-}) {
-  const { before, after, output } = replacement
-  const scope = { userId: before.userId, fileId: before.id }
-  if (before.provider !== 's3' || digests.length === 0) {
-    await tx.aiCanonicalPreview.deleteMany({ where: scope })
-    return
-  }
-  const nextProof = replacementProof(output, after.sizeBytes)
-  if (nextProof === null) {
-    // WHY: Without a verifiable new proof never relabel; keep the exact referenced canvases intact.
-    await tx.aiCanonicalPreview.deleteMany({ where: { ...scope, digest: { notIn: digests } } })
-    return
-  }
-  const next = canonicalIdentity({
-    ...scope, sourceVersion: resultSourceVersion(after), proof: nextProof, digest: digests[0],
-  })
-  const rows = await tx.aiCanonicalPreview.findMany({
-    where: { ...scope, digest: { in: digests } },
-    select: { id: true, sourceVersion: true, digest: true, bytes: true, sizeBytes: true, expiresAt: true },
-  })
-  const kept = selectVerifiedPreviews({ rows, nextHash: next.sourceVersion })
-  await relabelPreviews(tx, { scope, rows: kept, nextHash: next.sourceVersion })
 }
 
 function preservedProfile(result: Pick<PreservedResult, 'profileId' | 'modelId' | 'modelRevision'>) {
@@ -234,9 +161,6 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
   const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed', 'failed'] } }
-  const jobs = await tx.aiJob.findMany({ where, select: {
-    id: true, profileId: true, modelId: true, modelRevision: true, frameDigests: true,
-  } })
   // WHY: A failed or cancelled replacement attempt does not revoke its last publication.
   const published = { ...scope, sourceVersion: previous }
   const results = await tx.aiResult.findMany({
@@ -249,13 +173,9 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   })
   await tx.aiJob.updateMany({ where, data: { sourceVersion } })
   await tx.aiResult.updateMany({ where: published, data: { sourceVersion } })
-  const digests = [...new Set([...jobs, ...results].flatMap(row => {
-    const profile = preservedProfile(row)
-    if (!profile?.video) return []
-    return parseFrameSamplesForProfile(row.frameDigests, profile).map(frame => frame.digest)
-  }))]
   await carryCrops(tx, { replacement, previous, sourceVersion, results })
-  await carryPreviews(tx, { replacement, digests })
+  // WHY: The old canvases cannot be validated on Ono. Invalidate rather than relabel them.
+  await tx.aiCanonicalPreview.deleteMany({ where: { userId: before.userId, fileId: before.id } })
   /* WHY: Unclaimed jobs bind to the active object at claim. For a missing job only,
    * let the upload reconciler check original upload time, current grants and video consent. */
   if (!await tx.aiJob.count({ where: { fileId: before.id, userId: before.userId, task: scope.task } })) {

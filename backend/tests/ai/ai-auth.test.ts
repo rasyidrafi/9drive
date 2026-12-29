@@ -1,14 +1,11 @@
-import { afterAll, mock, spyOn, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
+import { afterAll, beforeAll, beforeEach, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { request, type Server } from 'node:http'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
-import type { AuthRequest } from '../../src/middleware/auth.middleware.js'
 import { enrollmentGrantsSchema } from '../../src/modules/ai/enrollment.js'
 import { loadProfileCatalog, profiles } from '../../src/modules/ai/profile-catalog.js'
-import { localWorkerKey } from '../../src/modules/ai/routing.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -18,19 +15,8 @@ Object.assign(process.env, {
 const { prisma } = await import('../../src/config/prisma.js')
 const { errorMiddleware } = require('../../src/middleware/error.middleware.js') as typeof import('../../src/middleware/error.middleware.js')
 const { authenticatedWorker, issueToken, requireWorker, tokenHash, workerAuthRouter } = require('../../src/modules/ai/worker-auth.js') as typeof import('../../src/modules/ai/worker-auth.js')
-const statusWrites: unknown[] = []
-const admin = await import('../../src/modules/ai/admin-service.js')
-beforeAll(() => {
-  spyOn(admin, 'setWorkerStatus').mockImplementation(async input => {
-    statusWrites.push(input)
-    return undefined as unknown as Awaited<ReturnType<typeof admin.setWorkerStatus>>
-  })
-})
-afterAll(() => { mock.restore() })
-const { builtinRouter } = require('../../src/modules/ai/builtins.routes.js') as typeof import('../../src/modules/ai/builtins.routes.js')
-
 type Owner = { status: string; role: string }
-type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
+type Where = Partial<Pick<RegisteredWorker, 'id' | 'userId' | 'status' | 'managedKey' | 'enrollmentHash' | 'credentialHash' | 'sessionHash'>> & {
   user?: Owner
   processingGrants?: unknown
   compressionGrants?: unknown
@@ -85,10 +71,6 @@ beforeAll(async () => {
   app.post('/worker/v2/ai/jobs/no-middleware', (req, res) => {
     res.json({ workerId: authenticatedWorker(req).id })
   })
-  app.use('/builtins-probe', (req: AuthRequest, _res, next) => {
-    req.user = { id: 'owner', sessionId: 'test' }
-    next()
-  }, builtinRouter)
   app.use(errorMiddleware)
   await new Promise<void>((resolve, reject) => {
     server = app.listen(0, '127.0.0.1', (error) => error ? reject(error) : resolve())
@@ -116,7 +98,7 @@ beforeEach(() => {
     processingResources: null, processingCapabilities: null,
     compressionGrants: null, compressionTasks: null, compressionConcurrency: 1, compressionHeartbeatAt: null, compressionCooldownUntil: null,
     mediaCapacity: 1, mediaCooldownUntil: null, mediaFailures: 0, mediaFormats: null, mediaHeartbeatAt: null, mediaOnlineSince: null,
-    managedKey: null, cloudConfig: null, cloudLastRun: null, cloudError: null,
+    managedKey: null,
     enrollmentHash: tokenHash(enrollmentToken), enrollmentExpiresAt: new Date(now.getTime() + 60_000),
     credentialHash: null, sessionHash: null, sessionExpiresAt: null, lastSeenAt: null,
     createdAt: now, updatedAt: now,
@@ -303,36 +285,6 @@ test('one worker may enroll two approved Face models without conflating their gr
   assert.deepEqual(worker.grants, [s, a])
 })
 
-test('built-in controls target worker IDs, never every model of one task', async () => {
-  const a = { task: 'face.analysis', modelId: 'test/face', modelRevision: 'A' } as const
-  const s = { ...a, modelRevision: 'S' }
-  const ids = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
-  const rows = [a, s].map((face, index) => ({
-    id: ids[index], userId: 'owner', grants: [face], managedKey: localWorkerKey(face), name: 'Face', status: 'paused', lastSeenAt: null,
-  }))
-  const cloud = { ...rows[0], id: '00000000-0000-4000-8000-000000000003', managedKey: 'cloud' }
-  Reflect.set(prisma.registeredWorker, 'findMany', async ({ where }: { where: { userId: string; id?: string; managedKey: { startsWith?: string } } }) =>
-    [...rows, cloud].filter(row => row.userId === where.userId && (where.id === undefined || row.id === where.id) &&
-      (where.managedKey.startsWith === undefined || row.managedKey.startsWith(where.managedKey.startsWith))))
-  const url = `http://127.0.0.1:${port}/builtins-probe`
-  const listing = await fetch(url)
-  assert.equal(listing.status, 200)
-  const { local } = z.object({ local: z.array(z.object({ workerId: z.string() })) }).parse(await listing.json())
-  assert.deepEqual(local.map(({ workerId }) => workerId), ids)
-  const toggle = async (json: object) => {
-    const result = await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(json) })
-    await result.arrayBuffer()
-    return result.status
-  }
-  assert.equal(await toggle({ workerId: ids[1], enabled: true }), 204)
-  assert.deepEqual(statusWrites.splice(0), [{ userId: 'owner', id: ids[1], status: 'active', managed: true }])
-  assert.equal(await toggle({ task: 'face.analysis', enabled: false }), 400)
-  assert.equal(await toggle({ workerId: cloud.id, enabled: false }), 400)
-  assert.deepEqual(statusWrites, [])
-  assert.equal(await toggle({ enabled: false }), 204)
-  assert.deepEqual(statusWrites.splice(0), ids.map(id => ({ userId: 'owner', id, status: 'paused', managed: true })))
-})
-
 test('registration strictly validates the protocol, exact profile, and owner before consuming enrollment', async () => {
   for (const body of [
     { protocolVersion: 1 }, { protocolVersion: '1' }, { aiSchemaVersion: undefined },
@@ -508,4 +460,25 @@ test('updates fail if authorization changes after the read', async () => {
   afterRead = () => { owner.role = 'user' }
   assert.equal((await call('/session', bearer(credential))).status, 401)
   assert.equal(worker.lastSeenAt, lastSeenAt)
+})
+
+
+test('managed local and cloud identities cannot enroll or authenticate as external workers', async () => {
+  for (const managedKey of ['local:image.classification', 'cloud', 'other-managed']) {
+    worker.managedKey = managedKey
+    assert.equal((await register()).status, 401)
+    worker.status = 'active'
+    const session = issueToken()
+    worker.sessionHash = tokenHash(session)
+    worker.sessionExpiresAt = new Date(Date.now() + 60_000)
+    assert.equal((await call('/jobs/probe', { authorization: `Bearer ${session}` })).status, 401)
+    worker.status = 'pending'
+  }
+})
+
+
+test('a worker becoming managed between authorization and enrollment fails atomically', async () => {
+  afterRead = () => { worker.managedKey = 'local:image.classification' }
+  assert.equal((await register()).status, 401)
+  assert.equal(worker.credentialHash, null)
 })

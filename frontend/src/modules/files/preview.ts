@@ -26,7 +26,7 @@ type PreviewOptions = {
 export type MediaFile = FileItem & { id: string; thumbnailVersion: string }
 
 export function isMediaPreviewFile(file: FileItem): file is MediaFile {
-  if ((file.id ?? '') === '') return false
+  if (file.integrityError !== undefined || file.verificationPending || (file.id ?? '') === '') return false
   if ((file.thumbnailVersion ?? '') === '') return false
   const kind = getPreviewKind(file.presentation?.mimeType ?? file.mimeType)
   return kind === 'image' || kind === 'video'
@@ -144,12 +144,16 @@ function useUnavailablePreview({ options, previewId, selectedPreview, missing, l
   return { unavailable, unavailableError, retryUnavailable }
 }
 
+function availablePreview(file: FileItem | undefined) {
+  return file?.integrityError === undefined && !file?.verificationPending ? file : undefined
+}
+
 export function useFilePreview(options: PreviewOptions) {
   const { previewId, selectPreview } = useFilePreviewRoute()
   const { listed, linkedPath } = previewTarget(options, previewId)
   const linkedPreview = useDriveListing({ path: linkedPath, load: fetchFiles, fallbackError: 'Failed to load preview' })
   const linkedFile = linkedPreview.data?.files[0]
-  const selectedPreview = listed ?? linkedFile
+  const selectedPreview = availablePreview(listed ?? linkedFile)
   const selectedKind = previewKindFor(selectedPreview)
   const isMedia = selectedKind === 'image' || selectedKind === 'video'
   const previewFile = isMedia ? undefined : selectedPreview
@@ -163,11 +167,14 @@ export function useFilePreview(options: PreviewOptions) {
   })
   const { unavailable, unavailableError, retryUnavailable } = useUnavailablePreview({ options, previewId, selectedPreview, missing, linkedPath, linkedPreview })
 
+  const { notify } = options
   const openPreview = useCallback((file: FileItem) => {
+    if (file.integrityError !== undefined) return notify('File mismatch. Upload the file again.', true)
+    if (file.verificationPending) return notify('Verifying upload. Preview will be available when verification finishes.')
     const id = file.id
     if (id === undefined || id === '') return
     selectPreview(id)
-  }, [selectPreview])
+  }, [notify, selectPreview])
   const closePreview = useCallback(() => { selectPreview(null) }, [selectPreview])
   const selectMediaAt = useCallback((index: number) => {
     const target = media.at(index)

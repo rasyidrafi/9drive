@@ -13,7 +13,7 @@ const { enqueueInTransaction } = require('../src/modules/media/queue.js') as typ
 function fixture(index: number): File {
   return {
     id: `file-${index}`, userId: 'owner', connectedAccountId: 'account', folderId: null,
-    provider: 's3', providerFileId: `object-${index}`, name: 'photo.png', mimeType: 'image/png',
+    provider: 's3', providerFileId: `object-${index}`, name: 'photo.png', storageMimeType: null, mimeType: 'image/png',
     sizeBytes: 100n, checksum: null, status: 'active', starred: false, capturedAt: null,
     mediaWidth: null, mediaHeight: null,
     originalSha256: null, originalSizeBytes: null, contentSha256: null,

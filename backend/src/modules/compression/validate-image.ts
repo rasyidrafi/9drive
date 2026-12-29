@@ -1,4 +1,4 @@
-import { maxImageBytes } from './policy.js'
+import { maxBufferedImageBytes } from './policy.js'
 import { compareHeif } from './heif.js'
 import { parseGif } from './validate-image-gif.js'
 import { parseJpeg } from './validate-image-jpeg.js'
@@ -70,7 +70,7 @@ async function validateHeifImage(options: ValidateImageOptions): Promise<void> {
 
 export async function validateImage(options: ValidateImageOptions): Promise<void> {
   const { source, output, expectedHash, signal } = options
-  if (source.size > maxImageBytes || output.size > maxImageBytes || output.mimeType !== 'image/webp') unsafe()
+  if (source.size > maxBufferedImageBytes || output.size > maxBufferedImageBytes || output.mimeType !== 'image/webp') unsafe()
   if (HEIF_MIME_TYPES.includes(source.mimeType)) {
     await validateHeifImage(options)
     return

@@ -1,22 +1,21 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import type { AiPolicy, AiProfile, Builtins, ImageWorker } from './machine-learning'
+import type { AiPolicy, AiProfile, ImageWorker } from './machine-learning'
 import {
   emptyBackfillConsents, resolveBackfillView, resolveQueuedTarget,
   type BackfillRunner,
 } from './settings-ml-backfill-model'
 
-export function useBackfillForm({ runner, workers, policy, profiles, builtins, unavailable, onFinished }: {
+export function useBackfillForm({ runner, workers, policy, profiles, unavailable, onFinished }: {
   runner: BackfillRunner
   workers: ImageWorker[]
   policy: AiPolicy | null
   profiles: readonly AiProfile[]
-  builtins: Builtins
   unavailable: boolean
   onFinished: () => void
 }) {
   const progress = useSyncExternalStore(runner.subscribe, runner.getSnapshot, runner.getSnapshot)
   const [selection, setSelection] = useState('image.classification')
-  const view = resolveBackfillView({ workers, policy, profiles, builtins, unavailable, selection, progress, consents: emptyBackfillConsents })
+  const view = resolveBackfillView({ workers, policy, profiles, unavailable, selection, progress, consents: emptyBackfillConsents })
 
   function queue(includeVideos: boolean) {
     if (!view.current || !view.canRun || view.inProgress || progress.phase === 'complete' || (includeVideos && !view.videoEnabled) || (view.includesVideos && !includeVideos)) return

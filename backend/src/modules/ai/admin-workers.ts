@@ -6,7 +6,6 @@ import { mediaGrants } from '../media/types.js'
 import { online, workerTransaction } from '../workers/runtime.js'
 import { clearedAttempt, clearedLease, wakeQueue } from './admin-job-write.js'
 import { enrollmentGrantsSchema, isApprovedGrant } from './enrollment.js'
-import { managedLocalGrant } from './routing.js'
 import type { Grant } from './tasks.js'
 import { issueToken, tokenHash } from './worker-auth.js'
 
@@ -45,10 +44,10 @@ function workerNotFound() {
 type OwnedWorkerKey = { userId: string; id: string }
 export async function ownedWorker(db: Prisma.TransactionClient, { userId, id }: OwnedWorkerKey) {
   const worker = await db.registeredWorker.findFirst({
-    where: { id, userId, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
+    where: { id, userId, managedKey: null, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     select: workerSelect,
   })
-  if (!worker || worker.compressionGrants != null || mediaGrants(worker.grants).length)
+  if (!worker || worker.managedKey !== null || worker.compressionGrants != null || mediaGrants(worker.grants).length)
     throw workerNotFound()
   return worker
 }
@@ -62,18 +61,18 @@ export async function lockWorker(tx: Prisma.TransactionClient, { userId, id }: O
   return await ownedWorker(tx, { userId, id: rows[0].id })
 }
 
-export async function listWorkers(userId: string, externalOnly = false) {
+export async function listWorkers(userId: string) {
   const rows = await prisma.registeredWorker.findMany({
     where: {
       userId,
       processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull },
-      ...(externalOnly ? { managedKey: null } : {}),
+      managedKey: null,
     },
     select: workerSelect,
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   })
   return rows
-    .filter((row) => row.compressionGrants == null && !mediaGrants(row.grants).length)
+    .filter((row) => row.managedKey === null && row.compressionGrants == null && !mediaGrants(row.grants).length)
     .map(publicWorker)
 }
 
@@ -98,18 +97,15 @@ export async function createWorker(
   return { worker: publicWorker(worker), enrollmentToken }
 }
 
-type WorkerStatusOptions = OwnedWorkerKey & { status: WorkerStatus; managed?: boolean }
+type WorkerStatusOptions = OwnedWorkerKey & { status: WorkerStatus }
 
 export async function setWorkerStatus({
   userId,
   id,
   status,
-  managed = false,
 }: WorkerStatusOptions) {
   const { worker, released } = await workerTransaction(async (tx) => {
     const before = await lockWorker(tx, { userId, id })
-    if (managed ? managedLocalGrant(before) === undefined : before.managedKey !== null)
-      throw workerNotFound()
     if (before.status === status) return { worker: before, released: 0 }
     if (before.status === 'revoked' || (before.status === 'pending' && status !== 'revoked')) {
       throw new HttpError(

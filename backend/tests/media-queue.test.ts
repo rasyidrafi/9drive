@@ -1,8 +1,6 @@
-import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { afterEach, mock, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { File, MediaJob } from '@prisma/client'
-import { Readable } from 'node:stream'
-import { HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -11,8 +9,6 @@ Object.assign(process.env, {
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
 const { taskFor, enqueueInTransaction, runMediaQueueBatch } = require('../src/modules/media/queue.js') as typeof import('../src/modules/media/queue.js')
-const { commitGoogleSession } = require('../src/modules/uploads/google-session.js') as typeof import('../src/modules/uploads/google-session.js')
-const { receiveS3Session, recoverS3Session } = require('../src/modules/uploads/s3-session.js') as typeof import('../src/modules/uploads/s3-session.js')
 const { syncGoogleAppFolderFiles } = require('../src/modules/google/google.service.js') as typeof import('../src/modules/google/google.service.js')
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
 const { google } = require('../src/modules/google/google-sdk.js') as typeof import('../src/modules/google/google-sdk.js')
@@ -20,7 +16,7 @@ const { google } = require('../src/modules/google/google-sdk.js') as typeof impo
 function file(id = 'file', fields: Partial<File> = {}): File {
   return {
     id, userId: 'owner', connectedAccountId: 'account', folderId: null, localPlacement: false, providerMissing: false, provider: 'google_drive', providerFileId: `provider-${id}`,
-    name: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
+    name: 'picture.jpg', storageMimeType: null, mimeType: 'image/jpeg', sizeBytes: 100n, checksum: 'md5-before', status: 'active', starred: false,
     originalSha256: null, originalSizeBytes: null, contentSha256: null,
     pendingSha256: null, verifyAfter: null,
     compressedVersion: null, thumbnailPositionX: 0.5, thumbnailPositionY: 0.5,
@@ -108,7 +104,8 @@ test('supported tasks match the media profile; arbitrary image and SVG are rejec
 test('enqueue is idempotent, promotes only queued work, respects policy, and repairs only the observed completion', async () => {
   const { db, jobs, policies } = memoryDb()
   const tx = db as any
-  const photo = file()
+  const photo = file('photo', { provider: 's3' })
+  assert.equal(await enqueueInTransaction(tx, { file: file(), priority: 10 }), null)
   await Promise.all(Array.from({ length: 12 }, () => enqueueInTransaction(tx, { file: photo, priority: 10 })))
   assert.equal(jobs.size, 1)
   await enqueueInTransaction(tx, { file: photo, priority: 50 })
@@ -139,9 +136,9 @@ test('enqueue is idempotent, promotes only queued work, respects policy, and rep
   assert.equal(job.status, 'failed', 'exhausted jobs need explicit retry')
 
   policies.set('other', { imageEnabled: false, videoEnabled: true })
-  assert.equal(await enqueueInTransaction(tx, { file: file('other', { userId: 'other' }), priority: 50 }), null)
-  assert.equal(await enqueueInTransaction(tx, { file: file('deleted', { status: 'deleted' }), priority: 50 }), null)
-  assert.equal(await enqueueInTransaction(tx, { file: file('svg', { mimeType: 'image/svg+xml' }), priority: 50 }), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('other', { provider: 's3', userId: 'other' }), priority: 50 }), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('deleted', { provider: 's3', status: 'deleted' }), priority: 50 }), null)
+  assert.equal(await enqueueInTransaction(tx, { file: file('svg', { provider: 's3', mimeType: 'image/svg+xml' }), priority: 50 }), null)
   assert.equal(jobs.size, 1)
 })
 
@@ -150,8 +147,8 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
   policies.set('a', { userId: 'a', backfillActive: true, backfillCursor: null })
   policies.set('b', { userId: 'b', backfillActive: true, backfillCursor: null })
   const allFiles = [
-    ...Array.from({ length: 105 }, (_, n) => file(`a-${String(n).padStart(3, '0')}`, { userId: 'a' })),
-    file('b-000', { userId: 'b' }),
+    ...Array.from({ length: 105 }, (_, n) => file(`a-${String(n).padStart(3, '0')}`, { userId: 'a', provider: 's3' })),
+    file('b-000', { userId: 'b', provider: 's3' }),
   ]
   replace(prisma, '$transaction', async (run: Function) => run(db))
   replace(prisma.mediaPolicy, 'findMany', async ({ where, take }: any) => [...policies.values()]
@@ -164,7 +161,7 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
     return { count: 1 }
   })
   replace(prisma.file, 'findMany', async ({ where, take }: any) => allFiles
-    .filter(row => row.userId === where.userId && row.status === 'active' && (!where.id?.gt || row.id > where.id.gt))
+    .filter(row => row.userId === where.userId && row.provider === where.provider && row.status === 'active' && (!where.id?.gt || row.id > where.id.gt))
     .sort((a, b) => a.id.localeCompare(b.id)).slice(0, take))
   await db.mediaJob.createMany({ data: [{ fileId: allFiles[0].id, userId: 'a', task: 'image.thumbnail',
     sourceVersion: sourceVersion(allFiles[0]), profileVersion: 999, priority: 10 }] })
@@ -187,91 +184,6 @@ test('backfill checkpoints bounded pages, resumes after failures, and does not l
   assert.equal([...jobs.values()].filter(row => row.fileId === published.fileId).length, 1)
   assert.equal(published.outputKey, 'immutable.webp')
   assert.ok([...jobs.values()].every(row => row.priority === 10))
-})
-
-test('Google upload publishes its automatic job in the same transaction and retries after failure', async () => {
-  const { db, jobs, setFailure } = memoryDb()
-  let committed: File | null = null
-  const session = { id: 'session', userId: 'owner', folderId: null, fileName: 'picture.jpg', mimeType: 'image/jpeg', sizeBytes: 100n, status: 'google_busy', s3UpdatedAt: new Date() }
-  replace(prisma, '$transaction', async (run: Function) => {
-    let pending: File | null = null
-    const tx = {
-      ...db,
-      uploadSession: { updateMany: async () => ({ count: committed ? 0 : 1 }) },
-      file: {
-        findFirst: async () => committed,
-        create: async ({ data }: any) => { pending = file('new-file', { ...data, status: 'active', deletedAt: null }); return pending },
-      },
-    }
-    const result = await run(tx)
-    if (pending) committed = pending
-    return result
-  })
-  setFailure('new-file')
-  await assert.rejects(commitGoogleSession(session as any, { accountId: 'account', response: Response.json({ id: 'provider', md5Checksum: 'new-md5' }) }), /injected/)
-  assert.equal(committed, null)
-  assert.equal(jobs.size, 0)
-  setFailure(null)
-  await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({ id: 'provider', md5Checksum: 'new-md5' }) })
-  assert.ok(committed)
-  assert.equal(jobs.size, 1)
-  assert.equal([...jobs.values()][0].priority, 50)
-  assert.equal([...jobs.values()][0].sourceVersion, sourceVersion(committed!))
-})
-
-test('S3 upload commits a video job atomically and can retry a failed queue write', async () => {
-  const { db, jobs, setFailure } = memoryDb()
-  const secret = encryptText('fixture')
-  const session = { id: 's3-id', userId: 'owner', targetConnectedAccountId: 'account', sizeBytes: 6n,
-    fileName: 'video.mp4', mimeType: 'video/mp4', folderId: null, status: 's3_ready', s3UpdatedAt: null as Date | null }
-  let row = { ...session }
-  let committed: File | null = null
-  let puts = 0
-  replace(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({
-    connectedAccountId: 'account', bucket: 'bucket', prefix: 'drive', quotaBytes: null, region: 'us-east-1', accessKeyIdEncrypted: secret, secretAccessKeyEncrypted: secret,
-  }))
-  replace(prisma.auditLog, 'create', async () => ({}))
-  replace(prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
-    if (row.status !== where.status || row.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return { count: 0 }
-    row = { ...row, ...data }
-    return { count: 1 }
-  })
-  replace(prisma, '$transaction', async (run: Function) => {
-    let pending: File | null = null
-    let next = row
-    const result = await run({
-      ...db,
-      storageAccount: { updateMany: async () => ({ count: 1 }) },
-      file: { create: async ({ data }: any) => { pending = file('s3-id', { ...data, checksum: null, status: 'active', deletedAt: null }); return pending } },
-      uploadSession: { updateMany: async ({ where, data }: any) => {
-        if (next.status !== where.status || next.s3UpdatedAt?.getTime() !== where.s3UpdatedAt?.getTime()) return { count: 0 }
-        next = { ...next, ...data }; return { count: 1 }
-      } },
-    })
-    if (pending) committed = pending
-    row = next
-    return result
-  })
-  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: PutObjectCommand | HeadObjectCommand) => {
-    if (command instanceof HeadObjectCommand) return { ContentLength: 6, ContentType: 'video/mp4', Metadata: { '9drive-upload-session': 's3-id' } }
-    assert.ok(command instanceof PutObjectCommand)
-    puts++
-    for await (const _chunk of command.input.Body as Readable) { /* drain */ }
-    return {}
-  })
-  const request = () => Object.assign(Readable.from([Buffer.from('sample')]), { headers: { 'content-length': '6' } })
-  setFailure('s3-id')
-  await assert.rejects(receiveS3Session(request() as any, { session: session as any, accountId: 'account' }), /injected/)
-  assert.equal(row.status, 's3_sending')
-  assert.equal(committed, null)
-  assert.equal(jobs.size, 0)
-  setFailure(null)
-  assert.equal(await recoverS3Session(row as any, false), 'completed')
-  assert.equal(puts, 1)
-  assert.equal(row.status, 'completed')
-  assert.ok(committed)
-  assert.equal([...jobs.values()][0].task, 'video.thumbnail')
-  assert.equal([...jobs.values()][0].priority, 50)
 })
 
 test('Google import reconciles provider content without undoing local moves or trash', async () => {
@@ -304,7 +216,7 @@ test('Google import reconciles provider content without undoing local moves or t
   replace(prisma.folder, 'findFirstOrThrow', async () => virtual)
   replace(prisma.auditLog, 'create', async () => ({}))
   replace(prisma.file, 'findMany', async ({ where }: any) => [...records.values()]
-    .filter(row => (!where.id || where.id.in.includes(row.id)) && (!where.status || where.status === row.status))
+    .filter(row => (!where.id || where.id.in.includes(row.id)) && (!where.status || where.status === row.status || where.status.in?.includes(row.status)))
     .map(row => ({ ...row, connectedAccount: account, folder: row.folderId === virtual.id ? virtual : null })))
   const update = async ({ where, data }: any) => {
     const row = records.get(where.id)!
@@ -314,7 +226,7 @@ test('Google import reconciles provider content without undoing local moves or t
   }
   replace(prisma.file, 'update', update)
   replace(prisma.file, 'updateMany', async ({ where, data }: any) => {
-    const matching = [...records.values()].filter(row => row.userId === where.userId && row.status === where.status &&
+    const matching = [...records.values()].filter(row => row.userId === where.userId && (row.status === where.status || where.status.in?.includes(row.status)) &&
       (where.id ? where.id.in.includes(row.id) : where.OR.some((key: File) => key.id === row.id && key.providerFileId === row.providerFileId && key.updatedAt === row.updatedAt)))
     for (const row of matching) Object.assign(row, data)
     return { count: matching.length }
@@ -365,7 +277,8 @@ test('Google import reconciles provider content without undoing local moves or t
   assert.deepEqual([records.get('existing')!.mediaWidth, records.get('existing')!.mediaHeight], [null, null])
   assert.equal(records.get('unknown')!.checksum, 'first-md5')
   assert.deepEqual(records.get('unknown')!.capturedAt, captured)
-  assert.equal(jobs.size, 3)
+  assert.equal(jobs.size, 0, 'metadata sync cannot dispatch non-S3 bytes')
+  assert.equal(records.get('new')!.verifyAfter, null)
   const { fileRouter } = require('../src/modules/files/file.routes.js')
   const { publicRouter } = require('../src/modules/public/public.routes.js')
   const handler = (router: any, path: string, method: string) => router.stack.find((layer: any) => layer.route?.path === path && layer.route.methods[method]).route.stack.at(-1).handle
@@ -400,7 +313,7 @@ test('Google import reconciles provider content without undoing local moves or t
   assert.equal((await sync()).contentChanged, false)
   assert.equal(row.name, 'renamed.jpg')
   assert.equal(row.folderId, virtual.id)
-  assert.equal(jobs.size, 3, 'a metadata-only import does not generate new work')
+  assert.equal(jobs.size, 0, 'a metadata-only import does not generate new work')
   assert.equal((await lookup()).file.id, row.id)
   assert.equal((await request('/batch', 'delete', { fileIds })).deleted, 1)
   const trashedAt = row.deletedAt
@@ -434,10 +347,11 @@ test('Google import reconciles provider content without undoing local moves or t
   assert.equal(row.deletedAt, null)
   assert.equal((await lookup()).file.id, row.id)
 
+  await db.mediaJob.createMany({ data: [{ fileId: row.id, userId: row.userId, task: 'image.thumbnail',
+    sourceVersion: sourceVersion(row), profileVersion: 1, priority: 10 }] })
   remote[0].md5Checksum = 'replacement-md5'
   await syncGoogleAppFolderFiles('account', 'owner')
-  assert.equal(jobs.size, 3, 'same-size replacements retire the stale job')
-  assert.ok([...jobs.values()].some(job => job.sourceVersion === sourceVersion(records.get('existing')!)))
+  assert.equal(jobs.size, 0, 'same-size replacements retire the stale job without dispatching Google content')
 })
 
 afterEach(() => { mock.restore() })

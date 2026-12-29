@@ -7,8 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { faceGrant, faceQuality, faceVector } from './face-fixture.js'
 import type { RegisteredWorker } from '@prisma/client'
 import express from 'express'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Point, VectorConfig } from '../../src/modules/ai/vector/types.js'
 
@@ -97,7 +96,7 @@ test('claims and completions reject malformed requests before accessing the queu
     prisma.$transaction = transaction
   })
   prisma.registeredWorker.findFirst = (async () => ({
-    status: 'active', sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
+    status: 'active', managedKey: null, sessionHash: tokenHash(session), sessionExpiresAt: new Date(Date.now() + 60_000),
     grants: [{ task: 'image.classification', modelId: 'test', modelRevision: 'V1' }],
     user: { status: 'active', role: 'admin' },
   })) as unknown as typeof find
@@ -135,7 +134,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
   const [{ prisma }] = await modules
   const { claimJob } = await import('../../src/modules/ai/job-service.js')
   const at = new Date()
-  const worker = { id: 'worker', userId: 'owner', status: 'active', maxConcurrency: 1,
+  const worker = { id: 'worker', userId: 'owner', status: 'active', managedKey: null, maxConcurrency: 1,
     sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000), grants: [] } as unknown as RegisteredWorker
   for (const [task, rendition] of [
     ['image.classification', 'preview-384'], ['image.embedding', 'preview-384'],
@@ -161,9 +160,7 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
         if (sql.includes('FROM files')) return [file]
         if (sql.includes("'queued'")) {
           assert.match(sql, /j\.automatic_revoked = FALSE/)
-          assert.match(sql, /c\.user_id = j\.user_id AND c\.managed_key = 'cloud'/)
-          // Candidate now carries the queue profile so the claim binder can
-          // prefer an exact grant and fall back per-task for agnostic tasks.
+          assert.doesNotMatch(sql, /managed_key = 'cloud'/)
           return [candidate]
         }
         throw new Error('Unexpected query')
@@ -197,7 +194,7 @@ test('revoked automatic leases cancel on release, failure or expiry and cannot p
   const { actOnLease, reapExpiredJobLeases } = await import('../../src/modules/ai/job-service.js')
   const at = new Date()
   const grant = { task: 'image.ocr' as const, modelId: 'test', modelRevision: 'V1' }
-  const worker = { id: 'worker', userId: 'owner', status: 'active', grants: [grant],
+  const worker = { id: 'worker', userId: 'owner', status: 'active', managedKey: null, grants: [grant],
     sessionHash: 'test-session', sessionExpiresAt: new Date(at.getTime() + 60_000) } as unknown as RegisteredWorker
   const token = 'test-lease'
   const job = { ...grant, id: 'job', userId: worker.userId, workerId: worker.id, fileId: 'file', attempt: 1,
@@ -333,9 +330,8 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
   test('canonical face preview: concurrent writes, identity, revocation and expiry', async () => {
     const fixture = await jobsFixture()
     const { owner, worker, job, allowFace, prisma, tokenHash, issueToken } = fixture
-    const { default: sharp } = await import('sharp')
     const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
-    const { canonicalSourceVersion, getCanonicalPreview, putCanonicalPreviews, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
+    const { canonicalIdentity, canonicalSourceVersion, getPublishedCanonicalPreview, putCanonicalPreviews, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
     const owned = await owner()
     const local = await worker(owned.userId)
     const queued = await job(owned, local.row)
@@ -345,52 +341,61 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
     const where = { id: queued.id }
     await prisma.aiJob.update({ where, data: { status: 'leased', workerId: local.row.id,
       sourceVersion: resultSourceVersion(file), scopeEpoch: 0, leaseHash, leaseExpiresAt: new Date(Date.now() + 60_000) } })
-    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).webp().toBuffer()
+    // WHY: The coordinator persists only the receipt for a worker-verified preview.
+    const bytes = Buffer.from('synthetic face preview')
     const digest = frameDigest(bytes)
-    const input = { digest, frames: [{ digest, bytes }], fileId: file.id, userId: file.userId, jobId: queued.id,
+    const receipt = { key: `.9drive-private/processing/${queued.id}/frame-0.webp/${digest}`,
+      digest, bytes: bytes.length, mime: 'image/webp' as const }
+    const input = { digest, frames: [receipt], fileId: file.id, userId: file.userId, jobId: queued.id,
       leaseHash, sourceVersion: canonicalSourceVersion(file), proof: 'provider-generation' }
     assert.deepEqual(await Promise.all([putCanonicalPreviews(prisma, input), putCanonicalPreviews(prisma, input)]), [true, true])
     assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 1)
-    assert.deepEqual(await getCanonicalPreview(prisma, input), bytes)
-    assert.equal(await getCanonicalPreview(prisma, { ...input, proof: 'changed' }), null)
+    assert.deepEqual(await getPublishedCanonicalPreview(prisma, input), receipt)
+    assert.equal(await getPublishedCanonicalPreview(prisma, { ...input, userId: randomUUID() }), null)
+    const saved = await prisma.aiCanonicalPreview.findFirstOrThrow({ where: { fileId: file.id } })
+    assert.equal(saved.sourceVersion, canonicalIdentity(input).sourceVersion)
+    assert.notEqual(saved.sourceVersion, canonicalIdentity({ ...input, proof: 'changed' }).sourceVersion)
+    assert.equal(saved.objectKey, receipt.key)
+    assert.equal(saved.sizeBytes, bytes.length)
     assert.equal(await putCanonicalPreviews(prisma, { ...input, leaseHash: tokenHash(issueToken()) }), false)
     await prisma.aiJob.update({ where, data: { automaticRevoked: true } })
     assert.equal(await putCanonicalPreviews(prisma, input), false)
     await prisma.aiCanonicalPreview.updateMany({ where: { fileId: file.id }, data: { expiresAt: new Date(0) } })
-    assert.equal(await getCanonicalPreview(prisma, input), null)
+    assert.deepEqual(await getPublishedCanonicalPreview(prisma, input), receipt)
     assert.ok(await sweepCanonicalPreviews(prisma) >= 1)
     assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), 0)
   }, 30_000)
 
-  test('scheduled cloud routing excludes local claims until the schedule is removed', async () => {
+  test('specific external routing excludes other workers until the rule is removed', async () => {
     const fixture = await jobsFixture()
     const { owner, worker, prisma, job, bind } = fixture
     const owned = await owner()
-    const local = await worker(owned.userId)
-    const cloud = await worker(owned.userId, 'CloudModel')
-    const where = { id: cloud.row.id }
-    await prisma.registeredWorker.update({ where, data: { managedKey: 'cloud', cloudConfig: 'opaque' } })
-    const queued = await job(owned, local.row)
+    const other = await worker(owned.userId)
+    const target = await worker(owned.userId, 'TargetModel')
+    await prisma.workerPolicy.create({ data: { userId: owned.userId, routing: JSON.stringify({
+      'image.classification': { mode: 'specific', workerId: target.row.id },
+    }) } })
+    const queued = await job(owned, other.row)
     const { actOnLease, claimJob } = await import('../../src/modules/ai/job-service.js')
     const signal = new AbortController().signal
-    assert.equal(await claimJob(local.row, signal), null)
-    const lease = await claimJob(cloud.row, signal)
+    assert.equal(await claimJob(other.row, signal), null)
+    const lease = await claimJob(target.row, signal)
     assert.equal(lease?.id, queued.id)
-    assert.equal(lease?.modelId, 'CloudModel')
+    assert.equal(lease?.modelId, 'TargetModel')
     assert.ok(lease)
     assert.equal(Object.hasOwn(lease, 'profileDigest'), false)
     await bind(queued.id)
     const result = { taxonomyVersion: 1, labels: [{ label: 'other', score: 0.5 }] }
-    const complete = () => actOnLease(cloud.row, { id: queued.id, rawToken: lease.leaseToken, action: { kind: 'complete', result } })
+    const complete = () => actOnLease(target.row, { id: queued.id, rawToken: lease.leaseToken, action: { kind: 'complete', result } })
     assert.deepEqual(await complete(), { status: 'completed' })
     const published = await prisma.aiResult.findUniqueOrThrow({ where: { jobId: queued.id } })
-    assert.equal(published.modelId, 'CloudModel')
+    assert.equal(published.modelId, 'TargetModel')
     assert.deepEqual(published.result, result)
     assert.deepEqual(await complete(), { status: 'completed' })
     assert.equal((await prisma.aiResult.findUniqueOrThrow({ where: { jobId: queued.id } })).id, published.id)
-    await prisma.registeredWorker.update({ where, data: { status: 'paused', cloudConfig: null, sessionHash: null } })
-    const next = await job(owned, local.row)
-    assert.equal((await claimJob(local.row, signal))?.id, next.id)
+    await prisma.workerPolicy.update({ where: { userId: owned.userId }, data: { routing: '{}' } })
+    const next = await job(owned, other.row)
+    assert.equal((await claimJob(other.row, signal))?.id, next.id)
   }, 30_000)
 
   test('label search combines sources on owned images and filters before gallery pagination', async () => {
@@ -434,35 +439,22 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
     const { userId } = owned
     const local = await worker(userId)
     await prisma.registeredWorker.update({ where: { id: local.row.id }, data: { grants: [faceGrant] } })
-    const root = await mkdtemp(join(tmpdir(), 'people-grouping-'))
-    const originalEnv = { RENDITION_ROOT: process.env.RENDITION_ROOT, PROCESSING_WORKER_TOKEN: process.env.PROCESSING_WORKER_TOKEN }
-    process.env.RENDITION_ROOT = root
-    const processingToken = randomUUID() + randomUUID()
-    process.env.PROCESSING_WORKER_TOKEN = processingToken
-    const { processingRouter } = await import('../../src/modules/workers/processing.routes.js')
-    const { ProcessingWorkerClient } = await import('../../src/modules/processing-worker/client.js')
-    const { runProcessingWorker } = await import('../../src/modules/processing-worker/runner.js')
-    const api = express()
-    api.use(express.json())
-    api.use('/worker/v2/processing', processingRouter)
-    const renderer = api.listen(0, '127.0.0.1')
-    await once(renderer, 'listening')
-    const endpoint = `http://127.0.0.1:${(renderer.address() as AddressInfo).port}/worker/v2/processing`
-    const stop = new AbortController()
-    const loop = runProcessingWorker(new ProcessingWorkerClient(endpoint, processingToken), {
-      tasks: ['people.grouping'], signal: stop.signal, idlePollMs: 30,
+    const platform = await import('../../src/modules/workers/dispatch.js')
+    const { execute } = await import('../../src/modules/ai/people-remote-engine.js')
+    let groupingResults = 0
+    const grouping = spyOn(platform, 'dispatch').mockImplementation(async options => {
+      assert.equal(options.task, 'people.grouping')
+      assert.equal(options.userId, userId)
+      assert.equal(options.sourceRef, undefined)
+      assert.equal('input' in options, false)
+      assert.ok(options.check)
+      assert.ok(await options.check())
+      const result = await execute({ task: options.task, input: '', outputDir: '', params: options.params, signal: options.signal })
+      assert.ok(await options.check())
+      groupingResults++
+      return result
     })
-    onTestFinished(async () => {
-      stop.abort()
-      await loop
-      renderer.closeAllConnections()
-      renderer.close()
-      await rm(root, { recursive: true, force: true })
-      for (const [key, value] of Object.entries(originalEnv)) {
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
-      }
-    })
+    onTestFinished(() => grouping.mockRestore())
     const { startPeople } = await import('../../src/modules/ai/people-sync.js')
     const { inventory, writer } = await import('../../src/modules/ai/people-repository.js')
     const { readDecisionSet, readAnchors, readResultFaces } = await import('../../src/modules/ai/people-retrieval-rows.js')
@@ -579,6 +571,7 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
     assert.equal(await prisma.aiCluster.count({ where: scope }), 0, 'stale matching decisions did not commit')
     await Promise.all([scan(), scan()])
     assert.equal(await prisma.aiCluster.count({ where: scope }), 2)
+    assert.ok(groupingResults > 0, 'metadata was processed by the real grouping engine')
     await scan()
     assert.equal(await prisma.aiCluster.count({ where: scope }), 2)
     const activeScope = await retrieval()

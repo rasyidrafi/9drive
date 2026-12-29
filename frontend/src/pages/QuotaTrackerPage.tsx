@@ -143,7 +143,7 @@ function QuotaBreakdown({ accounts, loading, syncingId, sync }: {
   const filters = useQuotaFilters(accounts ?? [])
   if (accounts === null) return loading ? <QuotaLoading slots={slots} /> : null
   if (accounts.length === 0) return <div className="storage-stack">
-    <div className="storage-identity"><ProviderBadge provider="" /><div><h3>No connected storage yet</h3><p className="storage-muted">Connect an S3-compatible bucket or, if enabled on this server, Google Drive.</p></div></div>
+    <div className="storage-identity"><ProviderBadge provider="" /><div><h3>No connected storage yet</h3><p className="storage-muted">Connect an S3-compatible bucket for uploads. Google Drive can also be connected if enabled on this server.</p></div></div>
   </div>
   const { visibleAccounts } = filters
   const metrics = getWorkspaceMetrics(visibleAccounts)
@@ -210,8 +210,9 @@ function RoutingPreferences({ accounts, accountsLoaded, report }: {
 function RoutingOrder({ accounts, policy, disabled, savePolicy }: {
   accounts: ConnectedAccount[]; policy: RoutingPolicy; disabled: boolean; savePolicy: (policy: RoutingPolicy) => Promise<void>
 }) {
-  if (accounts.length === 0) return <p className="storage-meta">Connect storage to set its order.</p>
-  const ordered = orderRoutingAccounts(accounts, policy.priorityAccountIds)
+  const s3Accounts = accounts.filter(account => account.provider === 's3')
+  if (s3Accounts.length === 0) return <p className="storage-meta">Connect S3 storage to set its upload order.</p>
+  const ordered = orderRoutingAccounts(s3Accounts, policy.priorityAccountIds)
   const movableCount = Math.min(ordered.length, MAX_ROUTING_PRIORITY_ACCOUNTS)
   return <><ol className="storage-list" aria-label="Upload account order">
     {ordered.map((account, index) => {

@@ -8,7 +8,6 @@ import { HTTP } from '../../utils/http-status.js'
 import {
   builtinRoutingId,
   MAX_ROUTING_WORKER_ID_LENGTH,
-  routingModes,
 } from '../compression/routing.js'
 import { processingTasks } from './processing-store.js'
 import {
@@ -30,14 +29,14 @@ const MAX_TASKS = processingTasks.length
 
 const routingRuleSchema = z
   .strictObject({
-    mode: z.enum(routingModes),
+    mode: z.enum(['external-only', 'specific']),
     workerId: z.string().min(1).max(MAX_ROUTING_WORKER_ID_LENGTH).optional(),
   })
   .superRefine((rule, context) => {
     if (rule.mode === 'specific') {
       if (rule.workerId === undefined) {
         context.addIssue({ code: z.ZodIssueCode.custom, message: 'Worker required.' })
-      } else if (rule.workerId === builtinRoutingId) {
+      } else if (rule.workerId === builtinRoutingId || rule.workerId === '00000000-0000-4000-8000-000000000002') {
         context.addIssue({ code: z.ZodIssueCode.custom, message: 'External worker required.' })
       }
     } else if (rule.workerId !== undefined) {

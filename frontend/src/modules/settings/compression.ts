@@ -164,7 +164,7 @@ export function compressionWorkersForTask(
   workers: CompressionWorker[],
   task: CompressionTask,
 ): CompressionWorker[] {
-  return workers.filter((worker) => worker.online && !worker.paused && worker.tasks.includes(task))
+  return workers.filter((worker) => worker.id !== BUILTIN_COMPRESSION_WORKER_ID && worker.online && !worker.paused && worker.tasks.includes(task))
 }
 
 export function compressionAvailabilityLabel(
@@ -173,9 +173,6 @@ export function compressionAvailabilityLabel(
 ): string {
   const online = compressionWorkersForTask(workers, task)
   if (!online.length) return 'Waiting for worker'
-  const builtin = online.some((worker) => worker.id === BUILTIN_COMPRESSION_WORKER_ID)
-  if (builtin && online.length === 1) return 'Built-in online'
-  if (builtin) return `Built-in + ${online.length - 1} external online`
   return `${online.length} external online`
 }
 
@@ -185,6 +182,8 @@ export type CompressionJob = {
   name: string
   task: string
   status: string
+  partialFrames?: number | null
+  retainedCopy?: boolean
   mimeType: string
   outputMime: string | null
   originalBytes: string

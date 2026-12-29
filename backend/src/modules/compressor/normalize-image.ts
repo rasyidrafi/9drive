@@ -6,7 +6,7 @@ import type { Asset } from '../compression/validate.js'
 export async function normalizeImage(source: Asset, signal: AbortSignal) {
   const { image, meta, pages, bytes: sourceBytes } = await prepareImage(source, signal)
   if (pages > 1) {
-    if (!sourceBytes) unsafe()
+    if (sourceBytes === undefined) unsafe()
     return { bytes: await normalizeAnimation(sourceBytes, { meta, pages, signal }), mime: 'image/webp' as const }
   }
   // WHY: Lossy AVIF can quantize alpha; WebP supports exact alpha alongside lossy colour.

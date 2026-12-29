@@ -54,10 +54,9 @@ async function createJobExecution(options: JobSetupOptions): Promise<JobExecutio
   const { root, job, shutdown } = options
   const scratch = await mkdtemp(path.join(root, 'scratch', `${job.kind}-${job.version}-`))
   const output = path.join(scratch, 'output')
-  const input = path.join(scratch, 'source')
   await mkdir(output, { mode: 0o700 })
   const run = createJobRun({ scratch, kind: job.kind, shutdown })
-  return { ...options, scratch, output, input, run }
+  return { ...options, scratch, output, run }
 }
 
 async function runJobPhases(ctx: JobExecutionContext): Promise<void> {

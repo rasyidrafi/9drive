@@ -1,6 +1,5 @@
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
-import { builtinRouter } from './builtins.routes.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import {
@@ -80,10 +79,9 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 export const aiAdminRouter = Router()
 aiAdminRouter.use(privateResponse(), requireAuth, requireAdmin)
 
-aiAdminRouter.use('/builtins', builtinRouter)
 
 aiAdminRouter.get('/workers', async (req: AuthRequest, res) => {
-  res.json({ workers: await listWorkers(authenticatedUser(req).id, req.query.external === 'true') })
+  res.json({ workers: await listWorkers(authenticatedUser(req).id) })
 })
 
 aiAdminRouter.post('/workers', async (req: AuthRequest, res) => {

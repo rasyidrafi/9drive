@@ -1,3 +1,4 @@
+import { mockDirectFetch } from './upload-storage-fixture.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, jest, mock, onTestFinished, spyOn, test } from 'bun:test'
@@ -44,7 +45,7 @@ async function until(predicate) {
 
 const CHUNK = 5 * 1024 * 1024
 const S3_PART = 8 * 1024 * 1024
-const init = (sessionId, provider = 's3', partSize) => Response.json({ sessionId, provider, partSize }, { status: 201 })
+const init = (sessionId, provider = 's3', partSize = S3_PART) => Response.json({ sessionId, provider, partSize }, { status: 201 })
 const uploading = (offset, partSize) => Response.json({ status: 'uploading', offset, partSize })
 const complete = () => Response.json({ status: 'completed' })
 const canceled = () => Response.json({ status: 'canceled' })
@@ -66,77 +67,64 @@ const uploadOptions = (files, { folderId = null, targetAccountId } = {}) => ({
   files, identities: files.map(file => fileIdentities.get(file)), folderId, targetAccountId,
 })
 
-test('Google refreshes a chunk and automatically reconciles a lost response before replay', async () => {
+test('refresh retries the same acknowledgement without resending the part to storage', async () => {
   const upload = setup()
   const file = testFile([new Uint8Array(CHUNK), 'tail'], 'Photo.AVIF')
-  const calls = []
-  const chunks = []
-  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+  const acknowledgements = []
+  const parts = []
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
-    calls.push([path, options.headers.get?.('Authorization')])
     if (path.endsWith('/init')) {
       assert.deepEqual(JSON.parse(options.body), {
-        fileName: file.name, mimeType: 'image/avif', sizeBytes: String(file.size), folderId: 'folder', targetAccountId: 'drive',
+        fileName: file.name, mimeType: 'image/avif', sizeBytes: String(file.size), folderId: 'folder', targetAccountId: 'storage',
         ...fileIdentities.get(file),
       })
-      return init('drive-session', 'google_drive')
+      return init('session', 's3', CHUNK)
     }
     if (path === '/auth/refresh') return Response.json({ accessToken: 'renewed' })
-    if (path.includes('/status/')) return uploading(String(CHUNK))
-    chunks.push({ range: options.headers.get('Content-Range'), body: options.body })
-    assert.equal(options.headers.get('Content-Type'), 'application/octet-stream')
-    assert.equal(options.headers.has('Content-Length'), false)
-    if (chunks.length === 1) return rejected(401)
-    if (chunks.length === 2) return uploading(String(CHUNK))
-    if (chunks.length === 3) throw new TypeError('Connection lost')
-    return complete()
+    assert.ok(path.includes('/ack/'))
+    const ack = JSON.parse(options.body)
+    acknowledgements.push(ack)
+    if (acknowledgements.length === 1) return rejected(401)
+    assert.equal(options.headers.get('Authorization'), 'Bearer renewed')
+    return ack.offset === 0 ? uploading(String(CHUNK)) : complete()
+  }, (options, descriptor) => {
+    parts.push({ blob: options.body, start: descriptor.offset })
+    return new Response(null, { status: 200 })
   })
-  await upload.uploadFiles(uploadOptions([file], { folderId: 'folder', targetAccountId: 'drive' }))
+  await upload.uploadFiles(uploadOptions([file], { folderId: 'folder', targetAccountId: 'storage' }))
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
-  assert.ok(upload.snapshots.some(snapshot => snapshot.files[0].status === 'retrying'))
-  assert.deepEqual(calls.map(call => call[0]), [
-    '/uploads/resumable/init', '/uploads/resumable/chunk/drive-session', '/auth/refresh',
-    '/uploads/resumable/chunk/drive-session', '/uploads/resumable/chunk/drive-session',
-    '/uploads/resumable/status/drive-session', '/uploads/resumable/chunk/drive-session',
-  ])
-  assert.strictEqual(chunks[0].body, chunks[1].body)
-  assert.deepEqual(chunks.map(chunk => chunk.range), [
-    `bytes 0-${CHUNK - 1}/${file.size}`, `bytes 0-${CHUNK - 1}/${file.size}`,
-    `bytes ${CHUNK}-${file.size - 1}/${file.size}`, `bytes ${CHUNK}-${file.size - 1}/${file.size}`,
-  ])
-  assert.equal(await chunks.at(-1).body.text(), 'tail')
+  assert.deepEqual(acknowledgements[0], acknowledgements[1])
+  assert.deepEqual(acknowledgements.map(item => item.offset), [0, 0, CHUNK])
+  assert.deepEqual(parts.map(part => part.start), [0, CHUNK])
+  assert.equal(await parts.at(-1).blob.text(), 'tail')
 })
 
-test('Google continues from both a partial PUT acknowledgement and a later status offset', async () => {
+test('status advances over an acknowledged multipart boundary when the response is lost', async () => {
   const upload = setup()
   const partial = 1024 * 1024
   const file = testFile([new Uint8Array(partial), new Uint8Array(partial).fill(2), new Uint8Array(partial).fill(3)], 'video.mp4')
   const calls = []
-  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
-    if (path.endsWith('/init')) return init('partial-ack', 'google_drive')
+    if (path.endsWith('/init')) return init('partial-ack', 's3', partial)
     if (path.includes('/status/')) {
       calls.push('status')
       return uploading(String(2 * partial))
     }
-    calls.push(options.headers.get('Content-Range'))
-    if (calls.length === 1) return uploading(String(partial))
-    if (calls.length === 2) throw new TypeError('Lost partial acknowledgement')
-    assert.equal(options.body.size, partial)
-    assert.equal(new Uint8Array(await options.body.arrayBuffer())[0], 3)
+    const { offset, bytes } = JSON.parse(options.body)
+    assert.equal(bytes, partial)
+    calls.push(offset)
+    if (offset === 0) return uploading(String(partial))
+    if (offset === partial) throw new TypeError('Lost acknowledgement')
     return complete()
   })
-
   await upload.uploadFiles(uploadOptions([file]))
-  assert.deepEqual(calls, [
-    `bytes 0-${file.size - 1}/${file.size}`,
-    `bytes ${partial}-${file.size - 1}/${file.size}`,
-    'status',
-    `bytes ${2 * partial}-${file.size - 1}/${file.size}`,
-  ])
+  assert.deepEqual(calls, [0, partial, 'status', 2 * partial])
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
+  assert.ok(upload.snapshots.some(snapshot => snapshot.files[0].status === 'retrying'))
 })
 
 test('a temporary refresh outage is retried without discarding the upload session', async () => {
@@ -144,7 +132,7 @@ test('a temporary refresh outage is retried without discarding the upload sessio
   const file = testFile(['hello'], 'photo.HEIF')
   const calls = []
   let refreshes = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     calls.push(path)
     if (path.endsWith('/init')) return init('single')
@@ -162,17 +150,17 @@ test('a temporary refresh outage is retried without discarding the upload sessio
   assert.equal(upload.commits, 1)
   assert.equal(storage.get('9drive.sessionId'), 'refresh')
   assert.deepEqual(calls, [
-    '/uploads/resumable/init', '/uploads/resumable/chunk/single', '/auth/refresh',
+    '/uploads/resumable/init', '/uploads/resumable/ack/single', '/auth/refresh',
     '/uploads/resumable/status/single', '/auth/refresh', '/uploads/resumable/status/single',
-    '/uploads/resumable/chunk/single',
+    '/uploads/resumable/ack/single',
   ])
 })
 
-test('an ambiguous S3 PUT reconciled as completed is not sent twice', async () => {
+test('a lost final acknowledgement reconciled as completed is sent once', async () => {
   const upload = setup()
   const file = testFile(['hello'], 'photo.HEIF')
   const calls = []
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     calls.push(path)
     if (path.endsWith('/init')) {
@@ -180,18 +168,18 @@ test('an ambiguous S3 PUT reconciled as completed is not sent twice', async () =
       return init('single')
     }
     if (path.includes('/status/')) return complete()
-    assert.strictEqual(options.body, file)
+    assert.deepEqual(JSON.parse(options.body), { offset: 0, bytes: file.size, sha256: fileIdentities.get(file).sha256 })
     throw new TypeError('Lost acknowledgement')
   })
   await upload.uploadFiles(uploadOptions([file]))
   assert.equal(upload.progress.status, 'done')
   assert.equal(upload.commits, 1)
-  assert.deepEqual(calls, ['/uploads/resumable/init', '/uploads/resumable/chunk/single', '/uploads/resumable/status/single'])
+  assert.deepEqual(calls, ['/uploads/resumable/init', '/uploads/resumable/ack/single', '/uploads/resumable/status/single'])
 })
 
 test('the queue rejects a batch without one identity per file', async () => {
   const upload = setup()
-  const fetch = spyOn(globalThis, 'fetch').mockImplementation(() => { throw new Error('must not request') })
+  const fetch = mockDirectFetch(() => { throw new Error('must not request') })
   await assert.rejects(upload.uploadFiles({
     files: [testFile(['a'], 'a')], identities: [], folderId: null,
   }), /Upload identities must align with files/)
@@ -205,7 +193,7 @@ test('same-name files keep independent stable retry identities', async () => {
   const identities = files.map((file, index) => ({ ...fileIdentities.get(file), allowDuplicate: index === 1 }))
   const inits = new Map()
   const chunks = new Map()
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) {
       const { mimeType, sha256, allowDuplicate } = JSON.parse(options.body)
@@ -237,7 +225,7 @@ test('concurrent upload conflicts are reported per file and never retried', asyn
   const gate = deferred()
   const inits = []
   const chunkPaths = []
-  spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+  mockDirectFetch(async (url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) {
       const { fileName } = JSON.parse(options.body)
@@ -265,12 +253,12 @@ test('concurrent upload conflicts are reported per file and never retried', asyn
   await upload.retryFailedUpload(0)
   await upload.retryFailedUploads()
   assert.deepEqual(inits, [...codes, 'winner'])
-  assert.deepEqual(chunkPaths, ['/uploads/resumable/chunk/winner'])
+  assert.deepEqual(chunkPaths, ['/uploads/resumable/ack/winner'])
 })
 
 test('closing finished uploads resets the history and progress for the next batch', async () => {
   const upload = setup()
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) =>
+  mockDirectFetch((url, options) =>
     pathOf(url).endsWith('/init') ? init(JSON.parse(options.body).fileName) : complete())
   await upload.uploadFiles(uploadOptions([testFile(['a'], 'first')]))
   assert.equal(upload.progress.status, 'done')
@@ -289,11 +277,11 @@ test('uploads append with stable indexes, bounded concurrency, queued cancel and
   const upload = setup()
   const starts = []
   const transfers = new Map()
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init(JSON.parse(options.body).fileName)
     const id = path.split('/').at(-1)
-    assert.ok(path.includes('/chunk/'))
+    assert.ok(path.includes('/ack/'))
     starts.push(id)
     const gate = deferred()
     transfers.set(id, gate)
@@ -328,7 +316,7 @@ test('cancel during init drains its response and deletes the newly created sessi
   const upload = setup()
   const gate = deferred()
   const calls = []
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     calls.push([options.method, path])
     return path.endsWith('/init') ? gate.promise : canceled()
@@ -346,7 +334,7 @@ test('cancel during init drains its response and deletes the newly created sessi
 test('cancel interrupts transient backoff without starting another init', async () => {
   const upload = setup()
   let inits = 0
-  spyOn(globalThis, 'fetch').mockImplementation(() => { inits++; return rejected(503) })
+  mockDirectFetch(() => { inits++; return rejected(503) })
   const work = upload.uploadFiles(uploadOptions([testFile(['x'], 'x')]))
   await until(() => upload.progress.files[0].status === 'retrying')
   await upload.cancelUpload(0)
@@ -358,7 +346,7 @@ test('cancel interrupts transient backoff without starting another init', async 
 test('transient retries are bounded and never run earlier than a long Retry-After', async () => {
   const upload = setup()
   let inits = 0
-  spyOn(globalThis, 'fetch').mockImplementation(() => {
+  mockDirectFetch(() => {
     inits++
     return Response.json({ message: 'Wait' }, { status: 429, headers: { 'Retry-After': '60' } })
   })
@@ -372,11 +360,14 @@ test('active cancellation aborts the request and retries a busy DELETE', async (
   const started = deferred()
   const calls = []
   let deletes = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     calls.push([options.method, path])
-    if (path.endsWith('/init')) return init('cancel', 'google_drive')
+    if (path.endsWith('/init')) return init('cancel')
     if (options.method === 'DELETE') return ++deletes === 1 ? rejected(409) : canceled()
+    assert.fail('A cancelled part must not be acknowledged')
+  }, options => {
+    calls.push([options.method, '/object'])
     started.resolve()
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
@@ -398,7 +389,7 @@ test('a final completion wins both an in-flight cancel and a completed DELETE re
     const started = deferred()
     const gate = deferred()
     let deletes = 0
-    const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+    const fetch = mockDirectFetch((url, options) => {
       if (pathOf(url).endsWith('/init')) return init('race')
       if (options.method === 'DELETE') { deletes++; return complete() }
       started.resolve()
@@ -422,7 +413,7 @@ test('failed cancellation is retried as DELETE, never as a resumed upload', asyn
   const started = deferred()
   let puts = 0
   let deletes = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     if (pathOf(url).endsWith('/init')) return init('cancel-retry')
     if (options.method === 'DELETE') return ++deletes === 1 ? new Response(null, { status: 204 }) : canceled()
     puts++
@@ -448,7 +439,7 @@ test('durably pending cancellation releases the checkpoint and can be checked la
   let puts = 0
   let deletes = 0
   let finalized = false
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('pending', 's3', S3_PART)
     if (options.method === 'DELETE') {
@@ -486,7 +477,7 @@ test('durably pending cancellation releases the checkpoint and can be checked la
 test('discarding a saved session with durable cleanup removes it and updates its failed row', async () => {
   const upload = setup()
   let deletes = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('saved-pending', 's3', S3_PART)
     if (options.method === 'DELETE') {
@@ -514,7 +505,7 @@ test('a pending cancellation discovered while resuming never replays the session
   let seed = true
   let puts = 0
   let reads = 0
-  spyOn(globalThis, 'fetch').mockImplementation(url => {
+  mockDirectFetch(url => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('remote-cancel', 's3', S3_PART)
     if (path.includes('/status/')) {
@@ -539,13 +530,17 @@ test('a pending cancellation discovered while resuming never replays the session
 test('cancel all stops active and queued work without starting queued files', async () => {
   const upload = setup()
   let inits = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  let started = 0
+  mockDirectFetch((url, options) => {
     if (pathOf(url).endsWith('/init')) return init(`s${++inits}`)
     if (options.method === 'DELETE') return canceled()
+    assert.fail('A canceled part cannot be acknowledged')
+  }, options => {
+    started++
     return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
   })
   const work = upload.uploadFiles(uploadOptions(Array.from({ length: 7 }, (_, n) => testFile(['x'], String(n)))))
-  await until(() => inits === 3 && upload.progress.files.slice(0, 3).every(file => file.status === 'uploading'))
+  await until(() => started === 3 && inits === 3 && upload.progress.files.slice(0, 3).every(file => file.status === 'uploading'))
   await upload.cancelAllUploads()
   await work
   assert.equal(inits, 3)
@@ -557,7 +552,7 @@ test('cancel all waits for already-canceling work and server cleanup', async () 
   const started = deferred()
   const deletion = deferred()
   let deleteStarted = false
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     if (pathOf(url).endsWith('/init')) return init('logout')
     if (options.method === 'DELETE') { deleteStarted = true; return deletion.promise }
     started.resolve()
@@ -583,7 +578,7 @@ test('cancel all bounds an unresponsive init without starting another request', 
   const upload = setup()
   const gate = deferred()
   let calls = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     calls++
     return pathOf(url).endsWith('/init') ? gate.promise : canceled()
   })
@@ -602,13 +597,14 @@ test('multipart checkpoints bind content identity and destination, ignore tamper
   const file = largeFile()
   const paths = []
   let mode = 'first'
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     paths.push(path)
     if (path.endsWith('/init')) return mode === 'first' ? init('saved', 's3', S3_PART) : rejected()
     if (path.includes('/status/')) return mode === 'resume' ? uploading(String(2 * S3_PART), S3_PART) : uploading('0', S3_PART)
     if (mode === 'resume') {
-      assert.equal(options.headers.get('Content-Range'), `bytes ${2 * S3_PART}-${file.size - 1}/${file.size}`)
+      assert.equal(JSON.parse(options.body).offset, 2 * S3_PART)
+      assert.equal(JSON.parse(options.body).bytes, file.size - 2 * S3_PART)
       return complete()
     }
     return rejected()
@@ -642,9 +638,14 @@ test('multipart checkpoints bind content identity and destination, ignore tamper
   const altered = `${checkpoint.fingerprint[0] === 'a' ? 'b' : 'a'}${checkpoint.fingerprint.slice(1)}`
   storage.set(key, JSON.stringify([{ ...checkpoint, fingerprint: altered }]))
   await setup().uploadFiles(uploadOptions([file], destination))
-  storage.set(key, JSON.stringify([{ ...checkpoint, partSize: file.size }]))
+  storage.set(key, JSON.stringify([{ ...checkpoint, partSize: 0 }]))
   await setup().uploadFiles(uploadOptions([file], destination))
   assert.deepEqual(paths, Array(6).fill('/uploads/resumable/init'))
+  storage.set(key, JSON.stringify([{ ...checkpoint, partSize: file.size }]))
+  const tampered = setup()
+  await tampered.uploadFiles(uploadOptions([file], destination))
+  assert.equal(tampered.progress.status, 'error')
+  assert.deepEqual(paths.splice(6), ['/uploads/resumable/status/saved'])
   storage.set(key, raw)
 
   mode = 'resume'
@@ -654,7 +655,7 @@ test('multipart checkpoints bind content identity and destination, ignore tamper
   assert.ok(resumed.snapshots.some(snapshot => snapshot.percent === 99))
   assert.equal(resumed.commits, 1)
   assert.deepEqual(checkpointRecords(), [])
-  assert.deepEqual(paths.slice(6), ['/uploads/resumable/status/saved', '/uploads/resumable/chunk/saved'])
+  assert.deepEqual(paths.slice(6), ['/uploads/resumable/status/saved', '/uploads/resumable/ack/saved'])
 })
 
 test('multipart restore reuses a session only for the same upload identity and duplicate decision', async () => {
@@ -664,7 +665,7 @@ test('multipart restore reuses a session only for the same upload identity and d
   const paths = []
   const inits = []
   let resume = false
-  spyOn(globalThis, 'fetch').mockImplementation((url, request) => {
+  mockDirectFetch((url, request) => {
     const path = pathOf(url)
     paths.push(path)
     if (path.endsWith('/init')) {
@@ -693,14 +694,14 @@ test('multipart restore reuses a session only for the same upload identity and d
   assert.equal(resumed.progress.status, 'done')
   assert.equal(resumed.getSavedUploadCount(), 0)
   assert.deepEqual(inits, [identity, changed])
-  assert.deepEqual(paths, ['/uploads/resumable/status/identity-saved', '/uploads/resumable/chunk/identity-saved'])
+  assert.deepEqual(paths, ['/uploads/resumable/status/identity-saved', '/uploads/resumable/ack/identity-saved'])
 })
 
 test('invalid multipart status cannot cause another PUT', async () => {
   const file = largeFile()
   let statusReads = 0
   let puts = 0
-  spyOn(globalThis, 'fetch').mockImplementation(url => {
+  mockDirectFetch(url => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('unaligned', 's3', S3_PART)
     if (path.includes('/status/')) return uploading(String(++statusReads === 1 ? 0 : S3_PART + 1), S3_PART)
@@ -719,7 +720,7 @@ test('invalid multipart status cannot cause another PUT', async () => {
 test('a saved upload can be discarded without the original file, and retained on failure', async () => {
   const original = setup()
   let deletes = 0
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('discard', 's3', S3_PART)
     if (options.method === 'DELETE') return ++deletes === 1 ? rejected() : canceled()
@@ -744,7 +745,7 @@ test('Web Locks serialize a shared saved session and prevent cross-tab discard',
   let deletes = 0
   let serverCompleted = false
   const firstPart = deferred()
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init('shared', 's3', S3_PART)
     if (options.method === 'DELETE') { deletes++; return canceled() }
@@ -804,18 +805,18 @@ test('Web Locks serialize a shared saved session and prevent cross-tab discard',
   assert.deepEqual(checkpointRecords(), [])
 })
 
-test('multipart checkpoint creation never rereads the file and completes before the first PUT', async () => {
+test('checkpoint precedes the first part and hashing never reads the entire file', async () => {
   const upload = setup()
   const file = largeFile()
   const slice = file.slice.bind(file)
   const slices = spyOn(file, 'slice').mockImplementation((...args) => {
-    const blob = slice(...args)
-    blob.arrayBuffer = () => { throw new Error('Unexpected file read') }
-    return blob
+    assert.equal(checkpointRecords().length, 1)
+    assert.ok(args[1] - args[0] <= S3_PART)
+    return slice(...args)
   })
   const reads = spyOn(file, 'arrayBuffer').mockImplementation(() => { throw new Error('Unexpected file read') })
   let puts = 0
-  spyOn(globalThis, 'fetch').mockImplementation(url => {
+  mockDirectFetch(url => {
     if (pathOf(url).endsWith('/init')) return init('fast', 's3', S3_PART)
     assert.equal(checkpointRecords().length, 1)
     const offset = ++puts * S3_PART
@@ -829,42 +830,36 @@ test('multipart checkpoint creation never rereads the file and completes before 
   assert.deepEqual(checkpointRecords(), [])
 })
 
-test('in-flight byte progress is weighted by size and exposes speed and finalization', async () => {
+test('direct PUT progress is weighted by size and exposes speed while waiting for acknowledgement', async () => {
   const upload = setup()
-  const requests = []
+  const requests = new Map()
+  const gate = deferred()
   let now = 1000
   spyOn(Date, 'now').mockImplementation(() => now)
-  const old = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest')
-  class FakeXhr {
-    upload = {}
-    headers = new Headers()
-    open(method, url) { this.method = method; this.url = url }
-    setRequestHeader(name, value) { this.headers.set(name, value) }
-    getAllResponseHeaders() { return 'content-type: application/json\r\n' }
-    send(body) { this.body = body; requests.push(this) }
-    abort() { this.onabort?.() }
-    progress(loaded) { this.upload.onprogress({ loaded }) }
-    complete() { this.status = 200; this.statusText = 'OK'; this.response = JSON.stringify({ status: 'completed' }); this.onload() }
-  }
-  Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: FakeXhr })
-  onTestFinished(() => old ? Object.defineProperty(globalThis, 'XMLHttpRequest', old) : delete globalThis.XMLHttpRequest)
-  spyOn(globalThis, 'fetch').mockImplementation((_url, options) => init(JSON.parse(options.body).fileName))
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init(JSON.parse(options.body).fileName, 's3', 100)
+    const { offset, bytes } = JSON.parse(options.body)
+    return offset + bytes === 900 || path.endsWith('/small') ? complete() : uploading(offset + bytes, 100)
+  }, async (options, { sessionId, offset }) => {
+    if (offset === 0) {
+      const pending = deferred()
+      requests.set(sessionId, pending)
+      await pending.promise
+    } else await gate.promise
+    return new Response(null, { status: 200 })
+  })
   const work = upload.uploadFiles(uploadOptions([testFile([new Uint8Array(100)], 'small'), testFile([new Uint8Array(900)], 'large')]))
-  await until(() => requests.length === 2)
-  const small = requests.find(request => request.url.endsWith('/small'))
-  const large = requests.find(request => request.url.endsWith('/large'))
+  await until(() => requests.size === 2)
   now = 1100
-  small.progress(100)
-  large.progress(100)
+  requests.get('small').resolve()
+  requests.get('large').resolve()
+  await until(() => upload.commits === 1 && upload.progress.files[1].percent === 11)
   assert.equal(upload.progress.percent, 20)
-  assert.equal(upload.progress.files[0].status, 'finalizing')
-  assert.equal(upload.progress.files[0].percent, 99)
-  assert.equal(upload.progress.files[1].percent, 11)
-  assert.equal(upload.progress.files[1].bytesPerSecond, 1000)
-  small.complete()
-  await until(() => upload.commits === 1)
+  assert.ok(upload.snapshots.some(snapshot => snapshot.files[0].status === 'finalizing' && snapshot.files[0].percent === 99))
+  assert.ok(upload.snapshots.some(snapshot => snapshot.files[1].bytesPerSecond === 1000))
   assert.equal(upload.hasPendingUploads(), true)
-  large.complete()
+  gate.resolve()
   await work
   assert.equal(upload.progress.percent, 100)
   assert.equal(upload.progress.files[1].bytesPerSecond, undefined)
@@ -875,7 +870,7 @@ test('owner changes abort active work, drop the old queue, and cannot issue requ
   const upload = setup()
   const gate = deferred()
   const calls = []
-  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+  mockDirectFetch((url, options) => {
     calls.push([pathOf(url), options.headers.get('Authorization')])
     if (pathOf(url).endsWith('/init')) {
       return JSON.parse(options.body).fileName === 'old' ? gate.promise : init('new')
@@ -895,18 +890,18 @@ test('owner changes abort active work, drop the old queue, and cannot issue requ
   assert.equal(upload.commits, 1)
   assert.deepEqual(calls, [
     ['/uploads/resumable/init', 'Bearer initial'], ['/uploads/resumable/init', 'Bearer new-token'],
-    ['/uploads/resumable/chunk/new', 'Bearer new-token'],
+    ['/uploads/resumable/ack/new', 'Bearer new-token'],
   ])
 })
 
 test('invalid and non-advancing chunk responses fail rather than hanging', async () => {
   for (const offset of ['0', '4', '-1', 'NaN', undefined]) {
     const upload = setup()
-    const fetch = spyOn(globalThis, 'fetch').mockImplementation(url => pathOf(url).endsWith('/init') ? init('invalid', 'google_drive') : uploading(offset))
-    await upload.uploadFiles(uploadOptions([testFile(['test'], 'file')]))
+    const fetch = mockDirectFetch(url => pathOf(url).endsWith('/init') ? init('invalid') : uploading(offset))
+    await upload.uploadFiles(uploadOptions([testFile(['test'], 'file-' + String(offset))]))
     assert.equal(upload.progress.status, 'error')
     assert.equal(upload.commits, 0)
-    assert.equal(fetch.mock.calls.length, 2)
+    assert.equal(fetch.mock.calls.length, 4)
     fetch.mockRestore()
   }
 })
@@ -915,7 +910,7 @@ test('invalid and non-advancing chunk responses fail rather than hanging', async
 test('expired sessions are removed and only explicit retry starts a fresh upload', async () => {
   const upload = setup()
   let inits = 0
-  spyOn(globalThis, 'fetch').mockImplementation(url => {
+  mockDirectFetch(url => {
     const path = pathOf(url)
     if (path.endsWith('/init')) return init(`session-${++inits}`, 's3', S3_PART)
     if (path.includes('/status/')) return rejected(410)

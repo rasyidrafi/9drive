@@ -1,4 +1,4 @@
-// DESIGN: Pure crop geometry shared by built-in and external People workers.
+// DESIGN: Pure crop geometry for People workers.
 
 export const EDGE = 192
 export const HEADROOM = 0.35

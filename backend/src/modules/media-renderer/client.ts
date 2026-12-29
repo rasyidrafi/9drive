@@ -1,4 +1,6 @@
+import { acknowledgeUpload, canAcknowledgePut } from '../workers/verify-upload.js'
 import { animationDelaysMs } from '../media-frames/animation-timing.js'
+import { createHash } from 'node:crypto'
 import { extractCaptureDate } from '../media-frames/capture-date.js'
 import type { MediaDimensions } from '../media-frames/dimensions.js'
 import { fetchInput } from '../workers/fetch-input.js'
@@ -69,6 +71,43 @@ async function readExactRange(response: Response, length: number) {
   }
 }
 
+function uploadHeaders(value: unknown): Headers {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
+  const headers = new Headers()
+  for (const [name, header] of Object.entries(value)) {
+    if (typeof header !== 'string' || ['authorization', 'x-worker-lease', 'cookie', 'proxy-authorization'].includes(name.toLowerCase())) throw new Error()
+    headers.set(name, header)
+  }
+  return headers
+}
+
+async function signedUpload(response: Response): Promise<{ url: URL; headers: Headers }> {
+  try {
+    const value: unknown = JSON.parse((await boundedBody(response, MAX_JSON_BYTES)).toString('utf8'))
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error()
+    const record = value as Record<string, unknown>
+    if (typeof record.url !== 'string') throw new Error()
+    const url = new URL(record.url)
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error()
+    return { url, headers: uploadHeaders(record.headers) }
+  } catch {
+    throw new MediaWorkerError('RESULT_FAILED')
+  }
+}
+
+async function uploadResult(signed: Response, { output, signal }: ResultOptions): Promise<void> {
+  const { url, headers } = await signedUpload(signed)
+  let uploaded: Response
+  try {
+    uploaded = await fetch(url, { method: 'PUT', credentials: 'omit', headers, body: new Uint8Array(output), redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSFER_TIMEOUT_MS)]) })
+  } catch {
+    throw new MediaWorkerError('RESULT_FAILED')
+  }
+  await discard(uploaded)
+  if (!canAcknowledgePut(uploaded, headers)) throw new MediaWorkerError('RESULT_FAILED')
+}
+
 export class MediaWorkerClient {
   private readonly metadata = new WeakMap<MediaClaim, string>()
   private readonly base: string
@@ -134,6 +173,7 @@ export class MediaWorkerClient {
     if (length > MAX_RANGE_BYTES) throw new MediaWorkerError('INPUT_TOO_LARGE')
     const range = `bytes=${start}-${end}`
     const input = await fetchInput({ range, signal, timeoutMs: TRANSFER_TIMEOUT_MS }, {
+      rejectTicket: status => responseFailure(status, { code: 'INPUT_UNAVAILABLE', leased: true }),
       request: headers => this.request(`/jobs/${encodeURIComponent(job.id)}/input`, {
         method: 'GET', headers: { ...headers, 'X-Worker-Lease': job.lease, Range: range, 'Accept-Encoding': 'identity' },
         decompress: false, signal, timeoutMs: TRANSFER_TIMEOUT_MS,
@@ -141,7 +181,7 @@ export class MediaWorkerClient {
       receive: async response => {
         if (response.status !== HTTP.PARTIAL_CONTENT) {
           await discard(response)
-          throw responseFailure(response.status, { code: 'INPUT_UNAVAILABLE', leased: true })
+          throw new MediaWorkerError('INPUT_UNAVAILABLE')
         }
         if (!hasExactContentRange(response.headers, { start, end, total })) {
           await discard(response)
@@ -149,6 +189,9 @@ export class MediaWorkerClient {
         }
         return await readExactRange(response, length)
       },
+    }).catch(error => {
+      if (error instanceof MediaWorkerError) throw error
+      throw new MediaWorkerError('INPUT_UNAVAILABLE')
     })
     if (job.task === 'image.thumbnail' && length === total) {
       this.metadata.set(job, JSON.stringify({ capturedAt: await extractCaptureDate(input), delays: await animationDelaysMs(job.mimeType, input) }))
@@ -158,16 +201,26 @@ export class MediaWorkerClient {
 
   async result(job: MediaClaim, { output, signal, dimensions }: ResultOptions): Promise<void> {
     const capture = this.metadata.get(job)
-    const response = await this.request(`/jobs/${encodeURIComponent(job.id)}/result`, {
-      method: 'PUT', headers: {
-        'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp',
+    const path = `/jobs/${encodeURIComponent(job.id)}/result`
+    const bytes = output.length
+    const digest = createHash('sha256').update(output).digest('hex')
+    const post = (action: 'sign' | 'ack', verifiedEtag?: string) => this.request(path, {
+      method: 'POST', headers: {
+        'X-Worker-Lease': job.lease, 'Content-Type': 'application/json',
         ...(capture !== undefined && { 'X-9Drive-Capture': capture }),
         ...(dimensions && { 'X-9Drive-Dimensions': `${dimensions.width}x${dimensions.height}` }),
       },
-      body: new Uint8Array(output), signal, timeoutMs: TRANSFER_TIMEOUT_MS,
+      body: JSON.stringify({ action, bytes, digest, verifiedEtag }), signal,
     })
-    await discard(response)
-    if (!response.ok) throw responseFailure(response.status, { code: 'RESULT_FAILED', leased: true })
+    const signed = await post('sign')
+    if (!signed.ok) {
+      await discard(signed)
+      throw responseFailure(signed.status, { code: 'RESULT_FAILED', leased: true })
+    }
+    await uploadResult(signed, { output, signal })
+    const ack = await acknowledgeUpload({ bytes, digest, signal }, etag => post('ack', etag))
+    await discard(ack)
+    if (ack.status !== HTTP.NO_CONTENT) throw responseFailure(ack.status, { code: 'RESULT_FAILED', leased: true })
   }
 
   async fail(job: MediaClaim, { code, signal }: FailureOptions): Promise<void> {

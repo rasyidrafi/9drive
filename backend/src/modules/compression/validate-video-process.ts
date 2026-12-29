@@ -1,3 +1,4 @@
+import { capacityFailure } from '../workers/capacity.js'
 import { mediaConfig } from '../../config/media.js'
 import { pipeline } from 'node:stream/promises'
 import { spawn } from 'node:child_process'
@@ -53,6 +54,7 @@ export type ProcessResult = { stdout: string; stderr: string; hashes: string[] }
 type ProcessState = {
   overflow: boolean
   failed: boolean
+  capacity?: Error
   outLength: number
   errLength: number
   out: Buffer[]
@@ -80,7 +82,7 @@ type ProcessContext = {
   closed: Promise<number | null>
 }
 
-function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
+function spawnDecoder(options: ProcessOptions) {
   let child: ReturnType<typeof spawn>
   try {
     const { command, prefix } = decoderCommand(options.program, options.isolated)
@@ -88,7 +90,12 @@ function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
       stdio: options.assets.length === 2 ? [PIPE, PIPE, PIPE, PIPE] : [PIPE, PIPE, PIPE],
       env: { ...options.logSettings, PATH: mediaConfig.executablePath ?? PROCESS_PATH_FALLBACK, LANG: 'C', LC_ALL: 'C' },
     })
-  } catch { unsafe() }
+  } catch (error) { throw capacityFailure(error) ?? unsafe() }
+  return child
+}
+
+function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
+  const child = spawnDecoder(options)
   const { stdin, stdout, stderr } = child
   const [, , , extraPipe] = child.stdio
   const secondInput = extraPipe instanceof Writable ? extraPipe : undefined
@@ -100,7 +107,8 @@ function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
 }
 
 function wireFailureEvents(context: ProcessContext, prefix: boolean): void {
-  const fail = () => {
+  const fail = (error: unknown) => {
+    context.state.capacity ??= capacityFailure(error)
     context.state.failed = true
     context.kill()
   }
@@ -121,7 +129,8 @@ function wireOutputEvents(context: ProcessContext): void {
     } else if (state.consume !== undefined) {
       try {
         state.consume(chunk)
-      } catch {
+      } catch (error) {
+        state.capacity ??= capacityFailure(error)
         state.failed = true
         context.kill()
       }
@@ -179,11 +188,15 @@ function destinationFor(context: ProcessContext, index: number): Writable {
 }
 
 function processFailure(state: ProcessState): never {
+  if (state.capacity) throw state.capacity
   const message = Buffer.concat(state.err).toString('utf8')
   if (/No space left on device|Disk quota exceeded/i.test(message)) {
     throw Object.assign(new Error('Insufficient disk space'), { code: 'INSUFFICIENT_DISK_SPACE' })
   }
-  if (state.overflow || /Cannot allocate memory|exceeds max_pixels/i.test(message)) {
+  if (/Cannot allocate memory|Resource temporarily unavailable|pthread_create.*failed/i.test(message)) {
+    throw Object.assign(new Error('Worker is at capacity'), { code: 'WORKER_CAPACITY' })
+  }
+  if (state.overflow || /exceeds max_pixels/i.test(message)) {
     throw Object.assign(new Error('Media resource limit exceeded'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
   }
   if (/error (?:while )?decoding|invalid data found when processing input|invalid NAL unit|corrupt decoded frame|packet corrupt/i.test(message)) {
@@ -193,6 +206,9 @@ function processFailure(state: ProcessState): never {
 }
 
 function validateProcessResult(state: ProcessState, results: PromiseSettledResult<string | number | null>[]): void {
+  for (const result of results) {
+    if (result.status === 'rejected') state.capacity ??= capacityFailure(result.reason)
+  }
   if (state.failed || state.overflow || results.some(result => result.status === 'rejected')) processFailure(state)
   const exit = results[results.length - 1]
   if (exit.status !== 'fulfilled' || exit.value !== EXIT_SUCCESS) processFailure(state)
@@ -234,7 +250,7 @@ export async function encodePrefix(asset: Asset, options: Omit<ProcessOptions, '
     })
     const results = await Promise.allSettled([feed, context.closed])
     check(options.signal)
-    if (results[0].status === 'rejected') unsafe()
+    if (results[0].status === 'rejected') throw capacityFailure(results[0].reason) ?? context.state.capacity ?? unsafe()
     validateProcessResult(context.state, [results[1]])
     return Buffer.concat(context.state.out)
   } finally {

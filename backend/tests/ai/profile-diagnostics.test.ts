@@ -1,11 +1,11 @@
-import { onTestFinished, test } from 'bun:test'
+import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { Prisma } from '@prisma/client'
 import { faceGrant, faceProfileId } from './face-fixture.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://fixture:fixture@127.0.0.1:1/unused', FRONTEND_URL: 'http://localhost',
-  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), WORKER_MODE: 'hybrid',
+  JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), WORKER_MODE: 'external-only',
 })
 
 const key = { userId: 'owner-fixture', profileId: faceProfileId }
@@ -16,7 +16,7 @@ const profile = {
 } as const
 
 function databaseFixture() {
-  const info = { routing: 'builtin-only', consent: true, observationReads: 0 }
+  const info = { routing: 'external-only', consent: true, observationReads: 0 }
   const worker = {
     status: 'active', grants: [faceGrant], managedKey: null, maxConcurrency: 1,
     lastSeenAt: new Date(), sessionExpiresAt: new Date(Date.now() + 15_000),
@@ -35,7 +35,7 @@ function databaseFixture() {
     } },
     workerPolicy: { findUnique: async ({ where }: { where: { userId: string } }) => {
       assert.equal(where.userId, key.userId)
-      return { routing: JSON.stringify({ 'face.analysis': { mode: info.routing } }) }
+      return { routing: JSON.stringify({ 'face.analysis': { mode: info.routing, ...(info.routing === 'specific' ? { workerId: 'another-worker' } : {}) } }) }
     } },
     aiJob: { groupBy: async ({ where }: { where: { userId: string; profileId: string } }) => {
       assert.equal(where.userId, key.userId)
@@ -78,7 +78,7 @@ test('profile diagnostics separate worker, job, live result, index and People st
   const { profileDiagnostics } = await import('../../src/modules/ai/profile-management-diagnostics.js')
   const { db } = databaseFixture()
   assert.deepEqual(await profileDiagnostics(db, { key, status: profile, peopleConfigured: true }), {
-    registered: 4, online: 2, routable: 1, blockedReason: null,
+    registered: 3, online: 2, routable: 1, blockedReason: null,
     queued: 3, leased: 2, failed: 1, activeFiles: 2, activeResults: 3,
     pendingIndex: 3, failedIndex: 1, cleanup: 2, faces: 4, identities: 2, peopleEnabled: true,
   })
@@ -87,8 +87,7 @@ test('profile diagnostics separate worker, job, live result, index and People st
 test('routing rules, archive and revoked consent affect only the applicable diagnostics', async () => {
   const { profileDiagnostics } = await import('../../src/modules/ai/profile-management-diagnostics.js')
   const { db, info } = databaseFixture()
-  process.env.WORKER_MODE = 'external-only'
-  onTestFinished(() => { process.env.WORKER_MODE = 'hybrid' })
+  info.routing = 'specific'
   info.consent = false
   const parameters = { key, status: profile, peopleConfigured: true }
   const blocked = await profileDiagnostics(db, parameters)

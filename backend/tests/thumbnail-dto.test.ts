@@ -47,7 +47,7 @@ test('file, gallery and album DTOs agree, remain owner-scoped and track replacem
   Reflect.set(prisma.auditLog, 'create', async () => ({}))
   Reflect.set(prisma.file, 'findMany', async ({ where }: any) => {
     assert.equal(where.userId, 'owner')
-    return [file, foreign].filter(row => row.userId === where.userId && row.status === where.status)
+    return [file, foreign].filter(row => row.userId === where.userId && (row.status === where.status || where.status.in?.includes(row.status)))
   })
   Reflect.set(prisma.file, 'findFirstOrThrow', async ({ where }: any) => {
     const row = [file, foreign].find(row => row.id === where.id && row.userId === where.userId)

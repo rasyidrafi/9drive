@@ -1,12 +1,13 @@
-import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
 import type { File } from '@prisma/client'
 import type { Response } from 'express'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailCurrent, getOverridePoster } from '../media/delivery.js'
 import { activeThumbnailOverride, thumbnailVersion } from '../media/version.js'
+import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { artifactNeedsRepair, signArtifactGet } from '../s3/direct-artifact.js'
 import { isArtifactSegment, MAX_ARTIFACT_PATH_DEPTH } from './artifact-name.js'
-import { refreshPlaybackPin, retainRendition } from './cleanup.js'
+import { discardStaleRendition, refreshPlaybackPin } from './cleanup.js'
 import {
   artifactDirectory,
   manualFrameKind,
@@ -15,6 +16,7 @@ import {
   requestRendition,
   touchArtifact,
 } from './queue.js'
+import { hlsResource, readReceipt } from './remote-artifacts.js'
 
 const types = new Map([
   ['m3u8', 'application/vnd.apple.mpegurl'],
@@ -23,6 +25,7 @@ const types = new Map([
   ['webp', 'image/webp'],
   ['vtt', 'text/vtt; charset=utf-8'],
 ])
+const HTTP_FOUND = 302
 
 // WHY: A valid preview capability does not authorize arbitrary filesystem paths.
 export function artifactPath(parts: unknown) {
@@ -46,50 +49,37 @@ function mediaUnavailable() {
   return new HttpError(HTTP.NOT_FOUND, 'MEDIA_NOT_FOUND', 'Media unavailable.')
 }
 
-function finishArtifact(res: Response, root: string) {
-  return (error?: Error | null) => {
-    if (error == null) {
-      void touchArtifact(root)
-      return
-    }
-    if (res.destroyed) return
-    if (res.headersSent) {
-      res.destroy()
-      return
-    }
-    const status =
-      'statusCode' in error && error.statusCode === HTTP.RANGE_NOT_SATISFIABLE
-        ? HTTP.RANGE_NOT_SATISFIABLE
-        : HTTP.NOT_FOUND
-    res.status(status).end()
-  }
+function isRenditionChild(rendition: Awaited<ReturnType<typeof requestRendition>>, name: string): boolean {
+  return (Boolean(rendition.hls) && hlsResource(name)) || (Boolean(rendition.storyboard) && name === 'storyboard.webp')
 }
 
 async function sendArtifact(file: File, { parts, res }: { parts: unknown; res: Response }) {
   const asset = artifactPath(parts)
-  if (!asset || renditionRoot() === undefined) throw mediaUnavailable()
+  if (!asset || asset.name.includes('/') || renditionRoot() === undefined) throw mediaUnavailable()
+  const rendition = await requestRendition(file)
+  const child = isRenditionChild(rendition, asset.name)
+  if (!child && ![rendition.image, rendition.poster, rendition.remux, rendition.hls, rendition.storyboard].includes(asset.name))
+    throw mediaUnavailable()
   const root = artifactDirectory(file)
-  // WHY: Only a large single remux transfer can outlive the eviction grace period.
-  const lease = asset.name === 'preview.mp4' ? await retainRendition(file) : undefined
-  if (res.destroyed) {
-    await lease?.release()
-    return
-  }
-  if (lease)
-    res.once('close', () => {
-      void lease.release()
-    })
+  const receipt = await readReceipt(root, { name: asset.name, maxBytes: Number.MAX_SAFE_INTEGER }).catch(
+    () => undefined,
+  )
+  if (!receipt) throw mediaUnavailable()
+  const url = await signArtifactGet(file, receipt).catch(async (error: unknown) => {
+    if (!artifactNeedsRepair(error)) throw error
+    await discardStaleRendition(file, { name: asset.name, key: receipt.key })
+    await requestRendition(file)
+    throw mediaUnavailable()
+  })
+  if (res.destroyed) return
+  void touchArtifact(root).catch(() => undefined)
   res.set({
-    'Content-Type': asset.type,
     'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'private, no-store',
     'X-Rendition-Version': renditionVersion(file),
   })
-  res.sendFile(
-    asset.name,
-    { root, dotfiles: 'deny', cacheControl: false },
-    finishArtifact(res, root),
-  )
+  return res.status(HTTP_FOUND).set('Location', url).end()
 }
 
 async function currentManualPoster(file: File) {
@@ -100,7 +90,7 @@ async function currentManualPoster(file: File) {
     : `manual-poster-${thumbnailVersion(file)}.webp`
 }
 
-async function sendManifest(file: File, { res, thumbnail }: { res: Response; thumbnail?: string }) {
+async function sendManifest(file: File, res: Response) {
   const { state, image, poster, remux, hls, storyboard } = await requestRendition(file)
   if ((hls ?? '') !== '' || (remux ?? '') !== '')
     await refreshPlaybackPin(file).catch(() => undefined)
@@ -110,7 +100,7 @@ async function sendManifest(file: File, { res, thumbnail }: { res: Response; thu
     JSON.stringify({
       state,
       image,
-      poster: manual ?? poster ?? ((image ?? '') === '' ? thumbnail : undefined),
+      poster: manual ?? poster,
       remux,
       hls,
       storyboard,
@@ -121,23 +111,14 @@ async function sendManifest(file: File, { res, thumbnail }: { res: Response; thu
 
 export async function deliverMedia(
   file: File,
-  { parts, res, thumbnail }: { parts: readonly string[]; res: Response; thumbnail?: string },
+  { parts, res }: { parts: readonly string[]; res: Response; thumbnail?: string },
 ) {
   res.set('Cache-Control', 'private, no-store')
-  await assertLegacyPreviewAllowed(file)
+  await assertOriginalPreviewAllowed(file)
   const name = parts.length === 1 ? parts[0] : undefined
-  if (name === 'media.json') return await sendManifest(file, { res, thumbnail })
+  if (name === 'media.json') return await sendManifest(file, res)
   const manualPoster = name === undefined ? null : /^manual-poster-([a-f0-9]{64})\.webp$/.exec(name)
-  if (manualPoster !== null) {
-    const data = await getOverridePoster(file, manualPoster[1])
-    if (res.destroyed) return
-    return res
-      .status(HTTP.OK)
-      .type('image/webp')
-      .set('X-Content-Type-Options', 'nosniff')
-      .set('Content-Length', String(data.length))
-      .end(data)
-  }
+  if (manualPoster?.[1] !== undefined && manualPoster[1] !== '') return res.set('Referrer-Policy', 'no-referrer').status(HTTP_FOUND).set('Location', await getOverridePoster(file, manualPoster[1])).end()
   // WHY: An old automatic-poster URL must not bypass a newly installed override.
   if (name === 'poster.webp' && (await currentManualPoster(file)) !== undefined)
     throw mediaUnavailable()
@@ -145,7 +126,7 @@ export async function deliverMedia(
 }
 
 export async function deliverMedium(file: File, res: Response) {
-  await assertLegacyPreviewAllowed(file)
+  await assertOriginalPreviewAllowed(file)
   const result = await requestRendition(file)
   if (result.image !== undefined && result.image !== '')
     return await sendArtifact(file, { parts: [result.image], res })

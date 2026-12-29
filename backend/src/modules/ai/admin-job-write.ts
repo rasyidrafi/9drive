@@ -34,7 +34,7 @@ export function lockMediaFiles(
   return tx.$queryRaw<MediaFile[]>(Prisma.sql`
     SELECT id, user_id AS userId, provider, connected_account_id AS connectedAccountId,
       provider_file_id AS providerFileId, checksum, size_bytes AS sizeBytes, mime_type AS mimeType, compressedVersion
-    FROM files WHERE user_id = ${userId} AND status = 'active' AND deleted_at IS NULL
+    FROM files WHERE user_id = ${userId} AND status = 'active' AND deleted_at IS NULL AND provider = 's3' AND pending_sha256 IS NULL
       AND (mime_type LIKE 'image/%' OR mime_type LIKE 'video/%') ${filter}
     ORDER BY id ASC LIMIT ${limit} FOR SHARE
   `)

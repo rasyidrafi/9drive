@@ -1,4 +1,5 @@
 import { HeadObjectCommand, type HeadObjectCommandOutput, type S3Client } from '@aws-sdk/client-s3'
+import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import type { ObjectInfo, StorageContext } from './provider.js'
@@ -109,7 +110,7 @@ function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo 
   const { ContentLength: size, ContentType: mimeType, ETag: etag } = response
   if (size === undefined || !Number.isSafeInteger(size) || size < 0)
     throw new Error('S3 returned an invalid object size.')
-  if (etag === undefined || etag === '') throw new Error('S3 returned an object without an ETag.')
+  if (etag === undefined || etag === '') throw new DirectStorageUnsupported()
   return {
     id: key,
     ...objectRevision(response),

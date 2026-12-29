@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { spyOnFetch } from './fetch-spy.js'
 import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -71,7 +73,28 @@ function mockClient(overrides: Partial<MockClient> = {}): MockClient {
   }
 }
 
-test('built-in worker heartbeats, claims, renews, range-reads and uploads a real thumbnail', async () => {
+function directTicket(res: ServerResponse) {
+  res.writeHead(200, { 'Content-Type': 'application/json', 'X-9Drive-Input': 's3' })
+    .end(JSON.stringify({ url: 'https://storage.invalid/source?X-Amz-Signature=test', etag: '"source"' }))
+}
+
+function stubStorage(handle: (headers: Headers, init: RequestInit) => Response) {
+  const request = globalThis.fetch
+  const mock = spyOnFetch(async (target, init = {}) => {
+    const url = new URL(String(target))
+    if (url.hostname === '127.0.0.1') return await request(target, init)
+    assert.equal(url.origin, 'https://storage.invalid')
+    const headers = new Headers(init.headers)
+    assert.equal(headers.has('authorization'), false)
+    assert.equal(headers.has('x-worker-lease'), false)
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    return handle(headers, init)
+  })
+  onTestFinished(() => mock.mockRestore())
+}
+
+test('external worker renews its lease and transfers thumbnail bytes only with S3', async () => {
   const image = await sharp({ create: { width: 800, height: 400, channels: 3, background: 'orange' } }).png().toBuffer()
   const claimed = job({ sizeBytes: String(image.length) })
   let heartbeats = 0
@@ -80,6 +103,21 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
   let ranges = 0
   let finish!: (output: Buffer) => void
   const completed = new Promise<Buffer>(resolve => { finish = resolve })
+  let stored: Buffer | undefined
+  stubStorage((headers, init) => {
+    if (init.method === 'PUT') {
+      assert.equal(headers.get('content-type'), 'image/webp')
+      assert.ok(init.body instanceof Uint8Array)
+      stored = Buffer.from(init.body)
+      return new Response(null, { status: 200 })
+    }
+    assert.equal(headers.get('if-match'), '"source"')
+    assert.equal(headers.get('range'), `bytes=0-${image.length - 1}`)
+    ranges++
+    return new Response(new Uint8Array(image), { status: 206, headers: {
+      etag: '"source"', 'Content-Range': `bytes 0-${image.length - 1}/${image.length}`, 'Content-Length': String(image.length),
+    } })
+  })
   const fixture = await server(async (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${credential}`)
     const path = req.url?.replace('/worker/v2/media', '')
@@ -99,19 +137,26 @@ test('built-in worker heartbeats, claims, renews, range-reads and uploads a real
       if (path === '/jobs/job-1/input') {
         assert.equal(req.headers.range, `bytes=0-${image.length - 1}`)
         assert.equal(req.headers['accept-encoding'], 'identity')
-        ranges++
-        res.writeHead(206, { 'Content-Range': `bytes 0-${image.length - 1}/${image.length}`, 'Content-Length': image.length }).end(image)
+        directTicket(res)
       } else if (path === '/jobs/job-1/renew') {
         assert.deepEqual(JSON.parse((await body(req)).toString()), {})
         renewals++
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ expiresAt: new Date(Date.now() + 2_000).toISOString() }))
       } else if (path === '/jobs/job-1/result') {
-        assert.equal(req.method, 'PUT')
-        assert.equal(req.headers['content-type'], 'image/webp')
+        assert.equal(req.method, 'POST')
+        assert.equal(req.headers['content-type'], 'application/json')
         assert.equal(req.headers['x-9drive-dimensions'], '800x400')
-        const output = await body(req)
+        const result = JSON.parse((await body(req)).toString())
+        if (result.action === 'sign') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            url: 'https://storage.invalid/thumb?X-Amz-Signature=test', headers: { 'content-type': 'image/webp' },
+          }))
+          return
+        }
+        assert.ok(stored)
+        assert.deepEqual(result, { action: 'ack', bytes: stored.length, digest: createHash('sha256').update(stored).digest('hex') })
         res.writeHead(204).end()
-        finish(output)
+        finish(stored)
       } else throw new Error('unexpected route')
     }
   })
@@ -142,12 +187,17 @@ test('input requires the exact requested range and stops on malformed or oversiz
   const fixture = await server((req, res) => {
     assert.equal(req.headers.range, 'bytes=0-3')
     assert.equal(req.headers['x-worker-lease'], lease)
-    if (mode === 'ignored') { res.writeHead(200).end(Buffer.alloc(64 * 1024)); return }
     if (mode === 'revoked') { res.writeHead(403).end(); return }
-    const headers: Record<string, string> = { 'Content-Range': mode === 'wrong-range' ? 'bytes 1-3/4' : 'bytes 0-3/4' }
-    if (mode === 'wrong-length') headers['Content-Length'] = '3'
-    if (mode === 'encoded') headers['Content-Encoding'] = 'gzip'
-    res.writeHead(206, headers).end(mode === 'short' || mode === 'wrong-length' ? 'abc' : mode === 'overlong' ? 'abcdef' : 'abcd')
+    directTicket(res)
+  })
+  stubStorage(headers => {
+    assert.equal(headers.get('range'), 'bytes=0-3')
+    if (mode === 'ignored') return new Response(new Uint8Array(64 * 1024))
+    const result: Record<string, string> = { etag: '"source"', 'Content-Range': mode === 'wrong-range' ? 'bytes 1-3/4' : 'bytes 0-3/4' }
+    if (mode === 'wrong-length') result['Content-Length'] = '3'
+    if (mode === 'encoded') result['Content-Encoding'] = 'gzip'
+    const data = mode === 'short' || mode === 'wrong-length' ? 'abc' : mode === 'overlong' ? 'abcdef' : 'abcd'
+    return new Response(data, { status: 206, headers: result })
   })
   onTestFinished(() => close(fixture.instance))
   const client = new MediaWorkerClient(fixture.url, credential)

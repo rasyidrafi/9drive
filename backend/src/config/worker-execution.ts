@@ -1,9 +1,9 @@
-export type WorkerMode = 'hybrid' | 'builtin-only' | 'external-only'
+export type WorkerMode = 'external-only'
 
 export function workerMode(): WorkerMode {
-  const mode = process.env.WORKER_MODE ?? 'hybrid'
-  if (mode === 'hybrid' || mode === 'builtin-only' || mode === 'external-only') return mode
-  throw new Error('Invalid WORKER_MODE; expected hybrid, builtin-only, or external-only.')
+  const mode = process.env.WORKER_MODE ?? 'external-only'
+  if (mode === 'external-only') return mode
+  throw new Error('Invalid WORKER_MODE; expected external-only.')
 }
 
 // WHY: Validate on import so an invalid deployment fails at startup, not on its first claim.
@@ -21,14 +21,14 @@ function slotCount(value: string | undefined, { fallback, name }: { fallback: nu
   return Number(value)
 }
 
-export function builtinSlotConfig(env: NodeJS.ProcessEnv) {
-  const image = slotCount(env.MEDIA_BUILTIN_IMAGE_SLOTS, { fallback: DEFAULT_IMAGE_SLOTS, name: 'MEDIA_BUILTIN_IMAGE_SLOTS' })
-  const video = slotCount(env.MEDIA_BUILTIN_VIDEO_SLOTS, { fallback: DEFAULT_VIDEO_SLOTS, name: 'MEDIA_BUILTIN_VIDEO_SLOTS' })
+export function mediaSlotConfig(env: NodeJS.ProcessEnv) {
+  const image = slotCount(env.MEDIA_WORKER_IMAGE_SLOTS, { fallback: DEFAULT_IMAGE_SLOTS, name: 'MEDIA_WORKER_IMAGE_SLOTS' })
+  const video = slotCount(env.MEDIA_WORKER_VIDEO_SLOTS, { fallback: DEFAULT_VIDEO_SLOTS, name: 'MEDIA_WORKER_VIDEO_SLOTS' })
   if (image + video < 1 || image + video > MAX_MEDIA_SLOTS) {
-    throw new Error(`Built-in media slots must total between 1 and ${MAX_MEDIA_SLOTS}`)
+    throw new Error(`Thumbnail worker slots must total between 1 and ${MAX_MEDIA_SLOTS}`)
   }
   return { 'image.thumbnail': image, 'video.thumbnail': video }
 }
 
-export const builtinSlots = builtinSlotConfig(process.env)
-export const builtinCapacity = builtinSlots['image.thumbnail'] + builtinSlots['video.thumbnail']
+export const mediaSlots = mediaSlotConfig(process.env)
+export const mediaCapacity = mediaSlots['image.thumbnail'] + mediaSlots['video.thumbnail']

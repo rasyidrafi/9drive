@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import math
 import os
@@ -10,10 +11,11 @@ import re
 import ssl
 import threading
 import time
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 TASKS = (
     "image.rendition",
@@ -41,8 +43,12 @@ MAX_RANGE_BYTES = 1024**2
 MAX_RANGE_TOTAL_BYTES = 8 * 1024**2
 MAX_RANGE_REQUESTS = 12
 MAX_JSON_BYTES = 1024 * 1024
+MAX_ENVELOPE_BYTES = 65_536
+MAX_GROUPING_BYTES = 67_108_864
 MAX_ERROR_BYTES = 16 * 1024
 MAX_TOKEN_BYTES = 2048
+MAX_OUTPUT_BYTES = 1024**3
+MAX_VIDEO_OUTPUT_BYTES = 16 * 1024**3
 
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 INPUT_BYTES = re.compile(r"[1-9][0-9]{0,29}")
@@ -332,12 +338,14 @@ class InputResponse:
         connection: http.client.HTTPConnection,
         response: http.client.HTTPResponse,
         expected_bytes: int,
+        check_lease: Any = None,
     ):
         self._connection = connection
         self._response = response
         self._expected = expected_bytes
         self._received = 0
         self._closed = False
+        self._check_lease = check_lease
         self.content_type = response.getheader("Content-Type")
         self.content_length = expected_bytes
 
@@ -366,10 +374,14 @@ class InputResponse:
         if self._closed:
             raise ValidationError("The input response is closed.")
         while True:
+            if self._check_lease is not None:
+                self._check_lease()
             try:
                 chunk = self._response.read(chunk_size)
             except (http.client.HTTPException, OSError, ValueError):
                 raise TransportError("Could not read the worker input stream.") from None
+            if self._check_lease is not None:
+                self._check_lease()
             if not chunk:
                 break
             self._received += len(chunk)
@@ -395,7 +407,8 @@ class InputResponse:
         total = 0
         try:
             for chunk in self.iter_bytes(chunk_size):
-                target.write(chunk)
+                if target.write(chunk) != len(chunk):
+                    raise OSError("short write")
                 total += len(chunk)
         except OSError:
             if opened_path is not None and target is not None:
@@ -461,6 +474,47 @@ class RangeInput:
         return self._client._read_range(self._lease, start, end, self.size, timeout)
 
 
+def _conditional_create_conflict(status: int, headers: dict[str, str]) -> bool:
+    return status == 412 and any(k.lower() == "if-none-match" and v == "*" for k, v in headers.items())
+
+
+def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], check, timeout: float) -> str:
+    etag = ticket.get("etag")
+    if (ticket.keys() != {"etag", "url"} or not isinstance(etag, str) or len(etag) > 1024
+            or re.fullmatch(r'"[^"\x00-\x1f\x7f]+"', etag) is None):
+        raise ProtocolError()
+    connection, target = Client._storage(client, ticket["url"], timeout)
+    try:
+        signed = parse_qs(urlsplit(target).query, max_num_fields=100).get("X-Amz-SignedHeaders", [])
+        if len(signed) != 1 or "if-match" not in signed[0].split(";"):
+            raise ProtocolError()
+        check()
+        connection.request("GET", target, headers={"If-Match": etag, "Accept-Encoding": "identity", "Connection": "close"})
+        response = connection.getresponse()
+        expected = declaration["bytes"]
+        if (response.status != 200 or response.getheader("ETag") != etag
+                or response.getheader("Content-Length") != str(expected)):
+            raise ProtocolError()
+        _read_input_length(response, expected)
+        remaining = expected
+        digest = hashlib.sha256()
+        while remaining:
+            check()
+            chunk = response.read(min(CHUNK_SIZE, remaining))
+            if not chunk:
+                raise ProtocolError()
+            remaining -= len(chunk)
+            digest.update(chunk)
+        check()
+        if response.read(1) or digest.hexdigest() != declaration["digest"]:
+            raise ProtocolError()
+        return etag
+    except (http.client.HTTPException, OSError, ValueError):
+        raise TransportError("Could not verify direct storage output.") from None
+    finally:
+        connection.close()
+
+
 def _read_input_length(response: http.client.HTTPResponse, expected: int) -> int:
     encoding = response.getheader("Content-Encoding")
     if encoding is not None and encoding.strip().lower() not in ("", "identity"):
@@ -512,11 +566,14 @@ def _output_chunks(
                 raise ValidationError("Invalid output content length.")
 
             def file_chunks() -> Iterator[bytes]:
-                while True:
-                    chunk = file.read(chunk_size)
-                    if not chunk:
-                        break
-                    yield chunk
+                try:
+                    while True:
+                        chunk = file.read(chunk_size)
+                        if not chunk:
+                            break
+                        yield chunk
+                except OSError:
+                    raise WorkerError("Could not read the output file.") from None
 
             yield length, file_chunks()
         finally:
@@ -553,7 +610,9 @@ def _output_chunks(
                     break
                 if not isinstance(chunk, (bytes, bytearray, memoryview)):
                     raise ValidationError("Output source must yield bytes.")
-                yield bytes(chunk)
+                view = memoryview(chunk)
+                for start in range(0, len(view), chunk_size):
+                    yield bytes(view[start:start + chunk_size])
 
         yield length, stream_chunks()
         return
@@ -568,11 +627,20 @@ def _output_chunks(
         for chunk in iterator:
             if not isinstance(chunk, (bytes, bytearray, memoryview)):
                 raise ValidationError("Output source must yield bytes.")
-            data = bytes(chunk)
-            if data:
-                yield data
+            view = memoryview(chunk)
+            for start in range(0, len(view), chunk_size):
+                yield bytes(view[start:start + chunk_size])
 
     yield content_length, iterable_chunks()
+
+
+@contextmanager
+def _private_spool() -> Iterator[Any]:
+    try:
+        with tempfile.TemporaryFile(mode="w+b") as spool:
+            yield spool
+    except OSError:
+        raise WorkerError("Could not store the output temporarily.") from None
 
 
 class Client:
@@ -635,11 +703,17 @@ class Client:
         payload: object | None = None,
         lease: Lease | None = None,
         timeout: float = API_TIMEOUT,
+        extra_headers: dict[str, str] | None = None,
+        expect_no_content: bool = False,
+        allow_readback: bool = False,
+        require_input_ticket: bool = False,
+        claim_response: bool = False,
     ) -> dict[str, Any]:
-        if lease is not None:
-            self._require_live(lease)
+        check = self._pin(lease) if lease is not None else None
         body = None
         headers = self._json_headers(lease, "application/json" if payload is not None else None)
+        if extra_headers:
+            headers.update(extra_headers)
         if payload is not None:
             body = _encode_json(payload)
         connection = self._connect(timeout)
@@ -651,7 +725,13 @@ class Client:
                 response = connection.getresponse()
                 status = response.status
                 if status == 200:
-                    data = _read_bounded(response, MAX_JSON_BYTES)
+                    if require_input_ticket and response.getheader("X-9Drive-Input") != "s3":
+                        raise ProtocolError()
+                    data = _read_bounded(response, MAX_GROUPING_BYTES + MAX_ENVELOPE_BYTES if claim_response else MAX_ENVELOPE_BYTES)
+                elif status == 202 and allow_readback:
+                    data = _read_bounded(response, MAX_ERROR_BYTES)
+                elif status == 204 and expect_no_content:
+                    data = _read_bounded(response, 0)
                 else:
                     try:
                         data = _read_bounded(response, MAX_ERROR_BYTES)
@@ -664,9 +744,30 @@ class Client:
                 raise TransportError("Could not reach the worker API.") from None
         finally:
             connection.close()
-        if status != 200:
-            raise ApiError(status, _extract_code(data))
-        return _parse_json_object(data)
+        if status == 204 and expect_no_content:
+            if check is not None:
+                check()
+            return {}
+        if status == 202 and allow_readback:
+            if check is not None:
+                check()
+            ticket = _parse_json_object(data)
+            if not ticket:
+                raise ProtocolError()
+            return ticket
+        if status != 200 or expect_no_content:
+            error = ApiError(status, _extract_code(data))
+            if lease is not None and error.lease_lost:
+                lease.expires_at = 0
+            raise error
+        if check is not None:
+            check()
+        value = _parse_json_object(data)
+        if claim_response and len(data) > MAX_ENVELOPE_BYTES:
+            job = value.get("job")
+            if type(job) is not dict or job.get("task") != "people.grouping":
+                raise ProtocolError()
+        return value
 
     def heartbeat(
         self,
@@ -685,7 +786,8 @@ class Client:
             if not isinstance(max_input_bytes, str) or re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", max_input_bytes) is None:
                 raise ValidationError("max_input_bytes must be a non-negative decimal string of at most 19 digits.")
             payload["maxInputBytes"] = max_input_bytes
-        response = self._request_json("POST", "/claim", payload=payload)
+        started = time.monotonic()
+        response = self._request_json("POST", "/claim", payload=payload, claim_response=True)
         if "job" not in response:
             raise ProtocolError()
         raw = response["job"]
@@ -721,80 +823,88 @@ class Client:
             range_source_size(job)
         except ValidationError:
             raise ProtocolError() from None
-        return Lease(job, lease_token, time.monotonic() + LEASE_SECONDS)
+        return Lease(job, lease_token, started + LEASE_SECONDS)
 
     def range_input(self, lease: Lease) -> RangeInput:
         return RangeInput(self, lease)
 
-    def _read_range(self, lease: Lease, start: int, end: int, total: int, timeout: float) -> bytes:
-        checked = self._require_live(lease)
-        connection = self._connect(timeout)
-        headers = {
-            "Accept": "*/*", "Accept-Encoding": "identity",
-            "Authorization": "Bearer " + self.config.token, "Connection": "close",
-            "X-Worker-Lease": checked.token, "Range": f"bytes={start}-{end}",
-        }
-        try:
-            connection.request("GET", self._base_path + f"/jobs/{quote(checked.job.id, safe='')}/input", headers=headers)
-            response = connection.getresponse()
-            if response.status != 206:
-                if response.status == 200:
-                    raise ProtocolError()
-                status = response.status
-                try:
-                    data = _read_bounded(response, MAX_ERROR_BYTES)
-                except (ProtocolError, http.client.HTTPException, OSError, ValueError):
-                    data = b""
-                raise ApiError(status, _extract_code(data))
-            if response.getheader("Content-Range") != f"bytes {start}-{end}/{total}":
-                raise ProtocolError()
-            _read_input_length(response, end - start + 1)
-            data = _read_bounded(response, end - start + 1)
-            if len(data) != end - start + 1:
-                raise ProtocolError()
-            return data
-        except (http.client.HTTPException, OSError, ValueError):
-            raise TransportError("Could not read the worker input range.") from None
-        finally:
-            connection.close()
+    def _pin(self, lease: Lease) -> Any:
+        self._require_live(lease)
+        job, token = lease.job, lease.token
+        def check() -> None:
+            if lease.job is not job or lease.token != token:
+                raise LeaseLost()
+            self._require_live(lease)
+        return check
 
-    def open_input(self, lease: Lease, timeout: float = TRANSFER_TIMEOUT) -> InputResponse:
-        checked = self._require_live(lease)
-        if range_source_size(checked.job) is not None:
-            raise ValidationError("Range jobs require range input.")
-        connection = self._connect(timeout)
-        path = self._base_path + f"/jobs/{quote(checked.job.id, safe='')}/input"
-        headers = {
-            "Accept": "*/*",
-            "Accept-Encoding": "identity",
-            "Authorization": "Bearer " + self.config.token,
-            "Connection": "close",
-            "X-Worker-Lease": checked.token,
-        }
+    def _storage(self, url: object, timeout: float) -> tuple[http.client.HTTPSConnection, str]:
+        try:
+            if not isinstance(url, str) or len(url) > 8192 or any(ord(c) < 33 or ord(c) > 126 for c in url) or "\\" in url:
+                raise ValueError()
+            parts = urlsplit(url)
+            if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None or parts.fragment or parts.port == 0:
+                raise ValueError()
+            if parts.hostname.lower() == (urlsplit(self.config.url).hostname or "").lower():
+                raise ValueError()
+            if not parse_qs(parts.query, max_num_fields=100).get("X-Amz-Signature"):
+                raise ValueError()
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+            return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=ssl.create_default_context()), path
+        except (ValueError, TypeError, UnicodeError):
+            raise ProtocolError() from None
+
+    def _input_ticket(self, lease: Lease, range_header: str | None = None) -> tuple[object, str | None]:
+        headers = {"Range": range_header} if range_header else None
+        ticket = self._request_json("GET", f"/jobs/{quote(lease.job.id, safe='')}/input", lease=lease,
+                                    extra_headers=headers, require_input_ticket=True)
+        etag = ticket.get("etag")
+        if etag is not None and (not isinstance(etag, str) or not etag or len(etag) > 2048 or any(ord(c) < 32 or ord(c) == 127 for c in etag)):
+            raise ProtocolError()
+        return ticket.get("url"), etag
+
+    def _open_storage_input(self, lease: Lease, timeout: float, start: int | None = None,
+                            end: int | None = None, total: int | None = None) -> InputResponse:
+        check = self._pin(lease)
+        range_header = f"bytes={start}-{end}" if start is not None else None
+        url, etag = self._input_ticket(lease, range_header)
+        check()
+        connection, path = self._storage(url, timeout)
+        headers = {"Accept-Encoding": "identity", "Connection": "close"}
+        if etag is not None:
+            headers["If-Match"] = etag
+        if range_header:
+            headers["Range"] = range_header
+        expected = end - start + 1 if start is not None and end is not None else lease.job.input_bytes
         try:
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
-            if response.status != 200:
-                status = response.status
-                data = b""
-                try:
-                    data = _read_bounded(response, MAX_ERROR_BYTES)
-                except (ProtocolError, http.client.HTTPException, OSError, ValueError):
-                    data = b""
-                response.close()
-                raise ApiError(status, _extract_code(data))
-            try:
-                _read_input_length(response, checked.job.input_bytes)
-            except ProtocolError:
-                response.close()
-                raise
-            return InputResponse(connection, response, checked.job.input_bytes)
-        except (ApiError, ProtocolError):
-            connection.close()
-            raise
+            check()
+            if etag is not None and response.getheader("ETag") != etag:
+                raise ProtocolError()
+            if response.status not in ((200, 206) if range_header else (200,)):
+                raise ProtocolError()
+            if range_header and response.getheader("Content-Range") != f"bytes {start}-{end}/{total}":
+                raise ProtocolError()
+            _read_input_length(response, expected)
+            return InputResponse(connection, response, expected, check)
         except (http.client.HTTPException, OSError, ValueError):
             connection.close()
-            raise TransportError("Could not reach the worker API.") from None
+            raise TransportError("Could not read direct storage input.") from None
+        except BaseException:
+            connection.close()
+            raise
+
+    def _read_range(self, lease: Lease, start: int, end: int, total: int, timeout: float) -> bytes:
+        with self._open_storage_input(lease, timeout, start, end, total) as response:
+            return b"".join(response.iter_bytes())
+
+    def open_input(self, lease: Lease, timeout: float = TRANSFER_TIMEOUT) -> InputResponse:
+        self._require_live(lease)
+        if lease.job.task == "people.grouping" or range_source_size(lease.job) is not None:
+            raise ValidationError("This job does not have whole-file input.")
+        return self._open_storage_input(lease, timeout)
 
     def stream_input(
         self,
@@ -825,58 +935,82 @@ class Client:
         timeout: float = TRANSFER_TIMEOUT,
         chunk_size: int = CHUNK_SIZE,
     ) -> None:
-        checked = self._require_live(lease)
+        check = self._pin(lease)
+        if not _is_int(chunk_size) or chunk_size <= 0:
+            raise ValidationError("chunk_size must be a positive integer.")
+        if lease.job.task == "people.grouping":
+            raise ValidationError("Grouping jobs do not upload files.")
         if not isinstance(name, str) or SAFE_NAME.fullmatch(name) is None:
             raise ValidationError("Output name must be a single flat file name.")
         if not isinstance(content_type, str) or HEADER_VALUE.fullmatch(content_type) is None:
             raise ValidationError("Invalid output content type.")
-        with _output_chunks(source, content_length, chunk_size) as (length, chunks):
-            connection = self._connect(timeout)
-            status = 0
-            data = b""
-            path = self._base_path + f"/jobs/{quote(checked.job.id, safe='')}/output/{quote(name, safe='')}"
-            headers = {
-                "Accept": "application/json",
-                "Accept-Encoding": "identity",
-                "Authorization": "Bearer " + self.config.token,
-                "Connection": "close",
-                "Content-Length": str(length),
-                "Content-Type": content_type,
-                "X-Worker-Lease": checked.token,
-            }
-            try:
+        # Spool once so even non-seekable sources are digest-bound and cannot change between signing and PUT.
+        with _output_chunks(source, content_length, min(chunk_size, CHUNK_SIZE)) as (length, chunks):
+            limit = MAX_VIDEO_OUTPUT_BYTES if lease.job.task == "video.rendition" else MAX_OUTPUT_BYTES
+            if length > limit:
+                raise ValidationError("Output exceeds the local size limit.")
+            digest = hashlib.sha256()
+            with _private_spool() as spool:
+                written = 0
+                for chunk in chunks:
+                    check()
+                    written += len(chunk)
+                    if written > length:
+                        raise ValidationError("Output source exceeded Content-Length.")
+                    digest.update(chunk)
+                    spool.write(chunk)
+                if written != length:
+                    raise ValidationError("Output source shorter than Content-Length.")
+                declaration = {"bytes": length, "digest": digest.hexdigest()}
+                path = f"/jobs/{quote(lease.job.id, safe='')}/output/{quote(name, safe='')}"
+                ticket = self._request_json("POST", path, payload={"action": "sign", **declaration}, lease=lease)
+                check()
+                headers = ticket.get("headers")
+                if type(headers) is not dict:
+                    raise ProtocolError()
+                clean = {}
+                for key, value in headers.items():
+                    if (not isinstance(key, str) or re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", key) is None
+                        or key.lower() in ("authorization", "cookie", "proxy-authorization", "x-worker-lease", "host", "transfer-encoding")
+                        or not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                        raise ProtocolError()
+                    if key.lower() == "content-length" and value != str(length):
+                        raise ProtocolError()
+                    if any(existing.lower() == key.lower() for existing in clean):
+                        raise ProtocolError()
+                    clean[key] = value
+                connection, target = self._storage(ticket.get("url"), timeout)
                 try:
-                    connection.putrequest("PUT", path, skip_accept_encoding=True)
-                    for header, value in headers.items():
-                        connection.putheader(header, value)
+                    spool.seek(0)
+                    connection.putrequest("PUT", target, skip_accept_encoding=True)
+                    if not any(k.lower() == "content-length" for k in clean):
+                        connection.putheader("Content-Length", str(length))
+                    for key, value in clean.items():
+                        connection.putheader(key, value)
                     connection.endheaders()
-                    sent = 0
-                    for chunk in chunks:
-                        if sent + len(chunk) > length:
-                            raise ValidationError("Output source exceeded Content-Length.")
+                    while True:
+                        check()
+                        chunk = spool.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
                         connection.send(chunk)
-                        sent += len(chunk)
-                    if sent != length:
-                        raise ValidationError("Output source shorter than Content-Length.")
                     response = connection.getresponse()
-                    status = response.status
-                    if status == 200:
-                        data = _read_bounded(response, MAX_JSON_BYTES)
-                    else:
-                        try:
-                            data = _read_bounded(response, MAX_ERROR_BYTES)
-                        except (ProtocolError, http.client.HTTPException, OSError, ValueError):
-                            data = b""
+                    check()
+                    if not 200 <= response.status < 300 and not _conditional_create_conflict(response.status, clean):
+                        raise ProtocolError()
                     response.close()
-                except (ValidationError, ProtocolError):
-                    raise
                 except (http.client.HTTPException, OSError, ValueError):
-                    raise TransportError("Could not reach the worker API.") from None
-            finally:
-                connection.close()
-            if status != 200:
-                raise ApiError(status, _extract_code(data))
-            _expect_empty(_parse_json_object(data))
+                    raise TransportError("Could not upload to direct storage.") from None
+                finally:
+                    connection.close()
+                check()
+                ack = {"action": "ack", **declaration}
+                challenge = self._request_json("POST", path, payload=ack, lease=lease,
+                                               expect_no_content=True, allow_readback=True)
+                if challenge:
+                    ack["verifiedEtag"] = _verify_upload(self, challenge, declaration, check, timeout)
+                    self._request_json("POST", path, payload=ack, lease=lease, expect_no_content=True)
+                check()
 
     put_output = upload_output
 
@@ -896,6 +1030,7 @@ class Client:
             if not _is_int(eta_seconds) or not 1 <= eta_seconds <= 604800:
                 raise ValidationError("eta_seconds must be an integer from 1 to 604800.")
             payload["etaSeconds"] = eta_seconds
+        started = time.monotonic()
         response = self._request_json(
             "POST",
             f"/jobs/{quote(checked.job.id, safe='')}/renew",
@@ -903,7 +1038,7 @@ class Client:
             lease=checked,
         )
         _expect_empty(response)
-        checked.expires_at = time.monotonic() + LEASE_SECONDS
+        checked.expires_at = started + LEASE_SECONDS
         return checked.expires_at
 
     def complete(self, lease: Lease, result: object) -> None:

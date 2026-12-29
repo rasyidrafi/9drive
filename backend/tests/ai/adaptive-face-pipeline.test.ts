@@ -1,4 +1,8 @@
-import { afterAll, beforeAll, describe, onTestFinished, spyOn, test } from 'bun:test'
+import { directArtifactFixture, readDirectArtifact } from '../direct-artifact-fixture.js'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
@@ -8,7 +12,7 @@ const testDatabase = process.env.AI_ADAPTIVE_TEST_DATABASE_URL
 if (testDatabase) {
   assertAdaptiveDisposableDatabase(testDatabase)
   Object.assign(process.env, {
-    AI_ENABLED: 'true',
+    AI_ENABLED: 'true', RENDITION_ROOT: await mkdtemp(join(tmpdir(), 'adaptive-control-')),
     FRONTEND_URL: 'http://localhost',
     JWT_ACCESS_SECRET: randomUUID(),
     TOKEN_ENCRYPTION_KEY: randomUUID(),
@@ -32,6 +36,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const [{ prisma }] = await modules
   await prisma.$disconnect()
+  if (testDatabase) await rm(process.env.RENDITION_ROOT!, { recursive: true, force: true })
 })
 
 describe.skipIf(!testDatabase)('adaptive face completion to People canonical crop (disposable MySQL only)', () => {
@@ -45,7 +50,6 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     })
     assert.ok(profile)
 
-    const { encryptText } = await import('../../src/utils/crypto.js')
     const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
     const { getPublishedCanonicalPreview, purgeProfileCanonicalPreviews, sweepCanonicalPreviews } = await import('../../src/modules/ai/canonical-preview.js')
     const { defaultPolicy } = await import('../../src/modules/ai/automation-policy.js')
@@ -54,7 +58,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     const { lockWorkScope } = await import('../../src/modules/ai/people/scope-work.js')
     const { prepare } = await import('../../src/modules/ai/people-source-work.js')
     const { withPeoplePolicy } = await import('../../src/modules/ai/people/policy.js')
-    const { installPeopleEngineDispatch } = await import('./people-engine-dispatch-fixture.js')
+    const { startPeopleProcessor } = await import('./people-engine-dispatch-fixture.js')
 
     const { store, points } = adaptiveTestVectorStore()
     const space = profileSpace(profile)
@@ -71,38 +75,13 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
       await prisma.user.delete({ where: { id: user.id } })
     })
 
-    const account = await prisma.connectedAccount.create({ data: {
-      userId: user.id,
-      provider: 's3',
-      providerAccountId: randomUUID(),
-      email: user.email,
-      scopes: [],
-      status: 'connected',
-    } })
-    const encrypted = encryptText('synthetic-only-test-credential')
-    await prisma.s3StorageConfig.create({ data: {
-      userId: user.id,
-      connectedAccountId: account.id,
-      name: 'Disposable adaptive test bucket',
-      bucket: 'adaptive-test-only',
-      region: 'us-east-1',
-      accessKeyIdEncrypted: encrypted,
-      secretAccessKeyEncrypted: encrypted,
-    } })
+    const storage = await directArtifactFixture()
+    onTestFinished(() => storage.close())
+    const seed = await storage.seed(user.id)
     const source = await sharp(Buffer.concat(Array.from({ length: 12 }, (_, index) =>
       Buffer.alloc(64 * 64 * 3, 10 + 20 * index))), { raw: { width: 64, height: 64 * 12, pageHeight: 64, channels: 3 } })
       .webp({ lossless: true, delay: Array(12).fill(100) }).toBuffer()
-    const file = await prisma.file.create({ data: {
-      userId: user.id,
-      connectedAccountId: account.id,
-      provider: 's3',
-      providerFileId: randomUUID(),
-      name: 'synthetic-adaptive.webp',
-      mimeType: 'image/webp',
-      sizeBytes: source.length,
-      uploadedAt: new Date('2024-01-02T00:00:00Z'),
-      status: 'active',
-    } })
+    const file = await seed('synthetic-adaptive.webp', source, 'image/webp')
     await prisma.aiOwnerProfile.createMany({ data: [
       { userId: user.id, profileId: profile.id, scopeEpoch: 1 },
     ] })
@@ -135,24 +114,16 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     } })
 
     const api = await serveAdaptiveWorkerApi()
-    onTestFinished(() => api.close())
+    const processor = await startPeopleProcessor(api.origin, user.id)
+    onTestFinished(async () => { try { await processor.close() } finally { await api.close() } })
     const claim = await api.post('/claim', { session, body: {} })
     assert.equal(claim.status, 200)
     let lease = (claim.json as { job: { id: string; leaseToken: string } | null }).job
     assert.ok(lease)
     assert.equal(lease.id, queued.id)
 
-    // S3 calls are replaced at the SDK boundary; the test never reaches a provider.
-    const { S3Client, HeadObjectCommand, GetObjectCommand } = await import('@aws-sdk/client-s3')
-    const s3 = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
-      if (command instanceof GetObjectCommand) return { $metadata: { httpStatusCode: 200 }, Body: Uint8Array.from(source) } as never
-      assert.ok(command instanceof HeadObjectCommand)
-      return { $metadata: { httpStatusCode: 200 }, ETag: '"adaptive-synthetic-etag"', ContentLength: Number(file.sizeBytes) } as never
-    })
-    onTestFinished(() => s3.mockRestore())
-    const engineTasks: string[] = []
-    const dispatch = await installPeopleEngineDispatch(task => engineTasks.push(task))
-    onTestFinished(() => dispatch.mockRestore())
+    const engineTasks = processor.executed
+    const originalReads = () => storage.operations.filter(op => op.key === file.providerFileId && op.method === 'GET').length
     const leaseToken = lease.leaseToken
     const [frames, overlapping] = await Promise.all([api.input(queued.id, session, leaseToken), api.input(queued.id, session, leaseToken)])
     assert.deepEqual(overlapping, frames)
@@ -161,7 +132,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     const tomorrow = new Date(Date.now() + 2 * 86_400_000)
     const orphan = await prisma.aiCanonicalPreview.create({ data: {
       userId: user.id, fileId: file.id, sourceVersion: 'a'.repeat(64), digest: 'b'.repeat(64),
-      bytes: frames[0]!, sizeBytes: frames[0]!.length, expiresAt: new Date(0),
+      objectKey: '.9drive-private/unused/' + randomUUID(), sizeBytes: frames[0]!.length, expiresAt: new Date(0),
     } })
     const retry = await api.post(`/jobs/${queued.id}/fail`, { session, lease: lease.leaseToken, body: { code: 'TEMPORARY', retryable: true } })
     assert.equal(retry.status, 200)
@@ -176,10 +147,10 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     lease = (reclaimed.json as { job: { id: string; leaseToken: string } | null }).job
     assert.ok(lease && lease.id === queued.id)
     assert.notEqual(lease.leaseToken, leaseToken)
-    s3.mockClear()
+    assert.equal(originalReads(), 1)
     assert.deepEqual(await api.input(queued.id, session, lease.leaseToken), frames)
     assert.deepEqual(engineTasks, ['ai.preview'], 'staged frames survive cleanup between attempts')
-    assert.equal(s3.mock.calls.length, 0, 'retry never accesses the provider or its validators')
+    assert.equal(originalReads(), 1, 'retry downloads only signed previews')
     const failed = await api.post(`/jobs/${queued.id}/fail`, { session, lease: lease.leaseToken, body: { code: 'INFERENCE_FAILED', retryable: false } })
     assert.equal(failed.status, 200)
     assert.deepEqual(failed.json, { status: 'failed' })
@@ -193,7 +164,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     assert.ok(lease && lease.id === queued.id)
     assert.deepEqual(await api.input(queued.id, session, lease.leaseToken), frames)
     assert.deepEqual(engineTasks, ['ai.preview'], 'explicit Retry reuses the same canvas after terminal failure')
-    assert.equal(s3.mock.calls.length, 0)
+    assert.equal(originalReads(), 1)
     engineTasks.length = 0
 
     const observationBox = [0.1, 0.1, 0.9, 0.9]
@@ -261,7 +232,9 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     const preview = await getPublishedCanonicalPreview(prisma, {
       userId: user.id, fileId: file.id, digest: manifest[11]!.digest,
     })
-    assert.deepEqual(preview, frames[11])
+    assert.ok(preview)
+    assert.equal(preview.digest, manifest[11]!.digest)
+    assert.deepEqual(storage.objects.get(preview.key)?.body, frames[11])
     const retiredId = 'f'.repeat(64)
     const retiredRevision = 'synthetic-retired'
     await prisma.$transaction(async tx => {
@@ -269,7 +242,7 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
         modelRevision: retiredRevision, spec: {}, specDigest: retiredId, retiredAt: new Date() } })
       await tx.aiOwnerProfile.create({ data: { userId: user.id, profileId: retiredId, disposition: 'erasing' } })
       const oldOnly = await tx.aiCanonicalPreview.create({ data: { userId: user.id, fileId: file.id,
-        sourceVersion: retiredId, digest: 'c'.repeat(64), bytes: frames[0]!, sizeBytes: frames[0]!.length, expiresAt: tomorrow } })
+        sourceVersion: retiredId, digest: 'c'.repeat(64), objectKey: '.9drive-private/unused/' + randomUUID(), sizeBytes: frames[0]!.length, expiresAt: tomorrow } })
       const oldJob = await tx.aiJob.create({ data: { userId: user.id, fileId: file.id, profileId: retiredId, task: profile.task,
         modelId: profile.modelId, modelRevision: retiredRevision, status: 'cancelled' } })
       assert.equal(await purgeProfileCanonicalPreviews(tx, { userId: user.id, profileId: retiredId }), 1)
@@ -281,15 +254,20 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     })
     await sweepCanonicalPreviews(prisma, { now: tomorrow })
     assert.equal(await prisma.aiCanonicalPreview.count({ where: { fileId: file.id } }), frames.length)
-    s3.mockClear()
+    assert.equal(originalReads(), 1)
     const thumbnails = await import('../../src/modules/ai/people-thumbnail-cache.js')
     const crop = await thumbnails.peopleThumbnailCache.getForFace({ userId: user.id, faceId: face.id, frameIndex: 11 })
-    const cropMetadata = await sharp(crop).metadata()
+    assert.ok(crop)
+    const cropBytes = await readDirectArtifact(crop)
+    const cropMetadata = await sharp(cropBytes).metadata()
     assert.equal(cropMetadata.format, 'webp')
     assert.ok((cropMetadata.width ?? Infinity) <= 256 && (cropMetadata.height ?? Infinity) <= 256)
     assert.deepEqual(engineTasks, ['people.thumbnail'])
-    assert.equal(s3.mock.calls.length, 0, 'crop consumes retained bytes without fetching or decoding the source again')
-    assert.deepEqual(await thumbnails.peopleThumbnailCache.getReadyForFace({ userId: user.id, faceId: face.id }), crop)
+    assert.equal(originalReads(), 1, 'crop reads only the verified bounded preview')
+    const cached = await thumbnails.peopleThumbnailCache.getReadyForFace({ userId: user.id, faceId: face.id })
+    assert.ok(cached)
+    assert.deepEqual(await readDirectArtifact(cached), cropBytes)
+    assert.deepEqual(engineTasks, ['people.thumbnail'])
 
     const foreignUserId = randomUUID()
     await prisma.user.create({ data: {

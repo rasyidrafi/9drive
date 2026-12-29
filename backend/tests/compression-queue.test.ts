@@ -11,7 +11,6 @@ const { prisma } = require('../src/config/prisma.js') as typeof import('../src/c
 const { sourceVersion } = require('../src/modules/media/version.js') as typeof import('../src/modules/media/version.js')
 const { installDependencies } = require('../src/modules/compression/dependencies.js') as typeof import('../src/modules/compression/dependencies.js')
 const { compressionTaskFor, enqueueAutomaticInTransaction, queueManual } = require('../src/modules/compression/queue.js') as typeof import('../src/modules/compression/queue.js')
-const { commitGoogleSession } = require('../src/modules/uploads/google-session.js') as typeof import('../src/modules/uploads/google-session.js')
 
 type FileRow = {
   id: string; userId: string; connectedAccountId: string; folderId: string | null
@@ -280,15 +279,9 @@ test('compression tasks accept supported image and video MIME types only', () =>
     assert.equal(compressionTaskFor(mime), null)
 })
 
-test('google_drive jobs stay gated until conditional writes are verifiable', async () => {
+test('non-S3 files never enter the compression queue', async () => {
   const fixture = install()
   const calls = installDelay(fixture)
-  const previous = process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-  onTestFinished(() => {
-    if (previous === undefined) delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-    else process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = previous
-  })
-  delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
   fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
 
   const drive = fixture.putFile(row('drive', { provider: 'google_drive', sizeBytes: 50n * MiB }))
@@ -297,12 +290,6 @@ test('google_drive jobs stay gated until conditional writes are verifiable', asy
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['drive'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 1 })
   assert.equal(fixture.jobs.size, 0)
   assert.equal(calls.length, 0)
-
-  process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = 'true'
-  assert.equal(await auto(drive), 1)
-  const manual = fixture.putFile(row('drive-manual', { provider: 'google_drive' }))
-  assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['drive-manual'], folderIds: [], expectedMode: 'review' }), { queued: 1, skipped: 0 })
-  assert.equal(calls.length, 2)
 })
 
 test('manual queue walks owned recursive folders without a size threshold and snapshots expectedMode', async () => {
@@ -396,11 +383,11 @@ test('manual queue protects disabled users, stale policy modes, compressed versi
   assert.equal(calls.length, 1, 'a duplicate insert does not delay AI twice')
 
   // A new content version gets its own job; the older job row is preserved.
-  photo.checksum = 'replaced-md5'
+  fixture.putFile({ ...photo, checksum: 'replaced-md5' })
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 1, skipped: 0 })
   assert.equal(fixture.jobs.size, 2)
   assert.ok(fixture.jobs.has(`photo:${sourceVersion(row('photo', { sizeBytes: 100n }))}`))
-  assert.ok(fixture.jobs.has(`photo:${sourceVersion(photo)}`))
+  assert.ok(fixture.jobs.has(`photo:${sourceVersion({ ...photo, checksum: 'replaced-md5' })}`))
 
   fixture.policies.delete('owner')
   const defaultMode = fixture.putFile(row('default-mode', { mimeType: 'image/png', sizeBytes: 1n }))
@@ -473,82 +460,6 @@ test('automatic queue is strict at thresholds, obeys policy snapshots, and skips
   fixture.policies.delete('owner')
   const noPolicy = fixture.putFile(row('no-policy', { sizeBytes: 50n * MiB }))
   assert.equal(await auto(noPolicy), 0)
-})
-
-test('upload publication queues automatic compression atomically but replays do not enqueue old files', async () => {
-  const fixture = install()
-  const calls = installDelay(fixture)
-  const previousDriveFlag = process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-  process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = 'true'
-  onTestFinished(() => {
-    if (previousDriveFlag === undefined) delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-    else process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = previousDriveFlag
-  })
-  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
-  const session = {
-    id: 'session-1', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
-  }
-  fixture.sessions.set(session.id, { ...session })
-
-  const first = await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({
-    id: 'remote-photo', name: 'photo.jpg', mimeType: 'image/jpeg', md5Checksum: 'remote-md5',
-  }) })
-  assert.equal(first.first, true)
-  assert.equal(fixture.files.size, 1)
-  const published = [...fixture.files.values()][0]
-  assert.equal(fixture.jobs.size, 1)
-  const job = [...fixture.jobs.values()][0]
-  assert.equal(job.fileId, published.id)
-  assert.equal(job.task, 'image.compress')
-  assert.equal(job.sourceVersion, sourceVersion(published))
-  assert.equal(job.mode, 'review')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].fileId, published.id)
-
-  // A replay is not a new publication: even if its old job was removed, it
-  // must not be queued again under current policy.
-  fixture.jobs.clear()
-  const replay = await commitGoogleSession(session as any, { accountId: 'account', response: Response.json({
-    id: 'remote-photo', name: 'photo.jpg', mimeType: 'image/jpeg', md5Checksum: 'remote-md5',
-  }) })
-  assert.equal(replay.first, false)
-  assert.equal(fixture.jobs.size, 0)
-  assert.equal(calls.length, 1)
-
-  // A provider-sync race that this upload completion actually publishes is a
-  // first publication, so it may queue once.
-  fixture.putFile(row('synced', {
-    provider: 'google_drive', providerFileId: 'remote-synced', name: 'synced.jpg', mimeType: 'image/jpeg',
-    sizeBytes: 6n * MiB, checksum: 'sync-md5',
-  }))
-  const raceSession = {
-    id: 'session-2', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'synced.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
-  }
-  fixture.sessions.set(raceSession.id, { ...raceSession })
-  const raced = await commitGoogleSession(raceSession as any, { accountId: 'account', response: Response.json({
-    id: 'remote-synced', name: 'synced.jpg', mimeType: 'image/jpeg', md5Checksum: 'sync-md5',
-  }) })
-  assert.equal(raced.first, true)
-  assert.equal(fixture.jobs.size, 1)
-  assert.equal([...fixture.jobs.values()][0].fileId, 'synced')
-
-  // A failure in the dependency hook rolls the whole publication transaction
-  // back, including the file row, upload session transition and job insert.
-  installDelay(fixture, 'atomic-provider')
-  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'review', imageMiB: 5, videoMiB: 100 })
-  const failedSession = {
-    id: 'session-3', userId: 'owner', targetConnectedAccountId: 'account', folderId: null,
-    fileName: 'large.jpg', mimeType: 'image/jpeg', sizeBytes: 6n * MiB, status: 'google_busy', s3UpdatedAt: new Date(),
-  }
-  fixture.sessions.set(failedSession.id, { ...failedSession })
-  await assert.rejects(commitGoogleSession(failedSession as any, { accountId: 'account', response: Response.json({
-    id: 'atomic-provider', name: 'large.jpg', mimeType: 'image/jpeg', md5Checksum: 'atomic-md5',
-  }) }), /injected delay failure/)
-  assert.equal([...fixture.files.values()].filter(file => file.providerFileId === 'atomic-provider').length, 0)
-  assert.equal(fixture.sessions.get(failedSession.id)!.status, 'google_busy')
-  assert.equal([...fixture.jobs.values()].filter(job => job.fileId === 'atomic-provider').length, 0)
 })
 
 test('automatic jobs snapshot ordered profiles and manual jobs pin only the requested worker', async () => {

@@ -1,309 +1,59 @@
-import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { google } from '../src/modules/google/google-sdk.js'
-import { spyOnFetch } from './fetch-spy.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
-const service = await import('../src/modules/google/google.service.js')
-const drive = require('../src/modules/compression/google.js')
-const file = { providerFileId: 'original', connectedAccount: { id: 'account' } }
-const sessionUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture'
-const session = { id: 'planned', upload: sessionUrl, offset: '0', parts: [] }
-const token = '"metadata-version"'
-const mib = 1024 * 1024
+const { prisma } = await import('../src/config/prisma.js')
+const { provider } = await import('../src/modules/compression/provider.js')
+const { directTransfer } = await import('../src/modules/compression/direct.js')
+const { openUpload } = await import('../src/modules/compression/transfer.js')
+const { reconcile } = await import('../src/modules/compression/object-journal.js')
+const { sourceVersion } = await import('../src/modules/media/version.js')
 
-function metadata(overrides: Record<string, unknown> = {}) {
-  return { id: 'planned', title: '.9drive-compression-planned', fileSize: '7', mimeType: 'image/webp',
-    md5Checksum: 'a'.repeat(32), etag: token, labels: { trashed: false }, parents: [{ id: 'myroot', isRoot: true }], ...overrides }
-}
-function fake(handler: (url: URL, init: RequestInit, headers: Headers) => Promise<Response> | Response) {
-  const client = new google.auth.OAuth2()
-  client.setCredentials({ access_token: 'fixture-token' })
-  spyOn(service, 'getAuthedGoogleClient').mockResolvedValue(client)
-  spyOn(service, 'ensureGoogleAppFolder').mockImplementation(async () => 'appFolder')
-  spyOnFetch(async (input, init = {}) => {
-    const url = new URL(String(input))
-    assert.equal(url.protocol, 'https:')
-    assert.ok(['www.googleapis.com', 'content.googleapis.com'].includes(url.hostname))
-    assert.equal(init.redirect, 'error')
-    const headers = new Headers(init.headers)
-    assert.equal(headers.get('authorization'), 'Bearer fixture-token')
-    return handler(url, init, headers)
-  })
-}
-function incomplete(range?: string) {
-  return new Response(null, { status: 308, headers: range ? { Range: range } : {} })
+function googleJob() {
+  const file = {
+    id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 'google_drive',
+    providerFileId: 'original', status: 'active', deletedAt: null, sizeBytes: 1000n,
+    mimeType: 'image/png', checksum: null, compressedVersion: null,
+    connectedAccount: { id: 'account', userId: 'owner', provider: 'google_drive', status: 'connected' },
+  }
+  return { id: 'job', userId: 'owner', file, status: 'leased', sourceVersion: sourceVersion(file),
+    originalBytes: 1000n, sourceEtag: 'version', objectId: null, task: 'image.compress',
+    workerId: 'worker', leaseHash: 'lease', leaseExpiresAt: new Date(Date.now() + 60_000) }
 }
 
-test('inspection cancels missing and failed responses without surfacing cancellation errors', async () => {
-  let status = 404
-  const cancelled: number[] = []
-  fake(() => new Response(new ReadableStream({
-    cancel() {
-      cancelled.push(status)
-      throw new Error('private provider diagnostic')
-    },
-  }), { status }))
-  assert.equal(await drive.inspect(file, 'planned'), null)
-  status = 403
-  await assert.rejects(drive.inspect(file, 'planned'), { message: 'Google compression: request failed (403)' })
-  assert.deepEqual(cancelled, [404, 403])
+test('Google compression is rejected before creating or resuming a transfer', async () => {
+  const job = googleJob()
+  const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected provider call'))
+  const declaration = { size: 100n, mime: 'image/webp', sha256: 'a'.repeat(64) }
+  const expected = { code: 'COMPRESSION_DIRECT_UNAVAILABLE' }
+  assert.throws(() => provider(job.file as unknown as Parameters<typeof provider>[0]), expected)
+  await assert.rejects(openUpload(job as Parameters<typeof openUpload>[0], declaration), expected)
+  await assert.rejects(openUpload({ ...job, objectId: 'legacy', outputBytes: declaration.size,
+    outputMime: declaration.mime, sha256: declaration.sha256 } as Parameters<typeof openUpload>[0], declaration), expected)
+  await assert.rejects(directTransfer(job as Parameters<typeof directTransfer>[0], { action: 'input' }), expected)
+  assert.equal(fetch.mock.calls.length, 0)
 })
 
-test('resumable reconciliation cancels discarded replies before the next request', async () => {
-  const calls: string[] = []
-  const cancelled: string[] = []
-  function reply(label: string, status: number) {
-    calls.push(label)
-    return new Response(new ReadableStream({ cancel() { cancelled.push(label) } }), { status })
-  }
-  fake((url, _init, headers) => {
-    assert.deepEqual(cancelled, calls)
-    if (url.pathname === '/drive/v2/files/planned') return Response.json(metadata())
-    switch (calls.length) {
-      case 0:
-        assert.equal(headers.get('content-range'), 'bytes */7')
-        return reply('initial progress', 308)
-      case 1:
-        assert.equal(headers.get('content-range'), 'bytes 0-6/7')
-        return reply('failed payload', 503)
-      default:
-        assert.equal(headers.get('content-range'), 'bytes */7')
-        return reply('expired session', 410)
-    }
-  })
-  assert.deepEqual(await drive.append(file, { state: session, chunk: Buffer.alloc(7), total: 7n, mime: 'image/webp' }), { ...session, offset: '7' })
-  assert.deepEqual(cancelled, ['initial progress', 'failed payload', 'expired session'])
+test('unsupported provider rejection does not bypass owner or account checks', () => {
+  const { file } = googleJob()
+  assert.throws(() => provider({ ...file, connectedAccount: { ...file.connectedAccount, userId: 'other' } } as unknown as Parameters<typeof provider>[0]),
+    { code: 'COMPRESSION_STALE' })
+  assert.throws(() => provider({ ...file, connectedAccount: { ...file.connectedAccount, status: 'disconnected' } } as unknown as Parameters<typeof provider>[0]),
+    { code: 'COMPRESSION_STALE' })
 })
 
-test('reserve a provider ID and create a root-only resumable upload', async () => {
-  const formats = ['image/webp', 'image/avif', 'video/webm']
-  let created = 0
-  fake((url, init, headers) => {
-    if (url.pathname.endsWith('/generateIds')) {
-      assert.equal(url.searchParams.get('space'), 'drive')
-      return Response.json({ ids: ['planned'] })
-    }
-    assert.equal(url.pathname, '/upload/drive/v3/files')
-    assert.equal(init.method, 'POST')
-    assert.equal(headers.get('x-upload-content-type'), formats[created])
-    assert.equal(headers.get('x-upload-content-length'), '7')
-    assert.deepEqual(JSON.parse(String(init.body)), { id: 'planned', name: '.9drive-compression-planned', mimeType: formats[created], parents: ['root'] })
-    created++
-    return new Response(null, { status: 200, headers: { Location: sessionUrl } })
-  })
-  assert.equal(await drive.planId(file, 'image/webp'), 'planned')
-  for (const mime of formats) assert.deepEqual(await drive.begin(file, { id: 'planned', size: 7n, mime }), session)
-  await assert.rejects(drive.begin(file, { id: 'original', size: 7n, mime: 'image/webp' }), /invalid upload/)
-  await assert.rejects(drive.begin(file, { id: 'planned', size: 7n, mime: 'image/svg+xml' }), /MIME/)
-  assert.equal(created, formats.length)
-})
-
-test('reject malicious or redirected session URLs without leaking credentials', async () => {
-  let requests = 0
-  let location = 'https://attacker.test/upload/drive/v3/files?uploadType=resumable&upload_id=secret'
-  fake(() => { requests++; return new Response(null, { status: 200, headers: { Location: location } }) })
-  await assert.rejects(drive.begin(file, { id: 'planned', size: 7n, mime: 'image/webp' }), /invalid upload session/)
-  for (const upload of [
-    location,
-    'http://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=secret',
-    'https://www.googleapis.com.attacker.test/upload/drive/v3/files?uploadType=resumable&upload_id=secret',
-    'https://x@www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=secret',
-    'https://www.googleapis.com:444/upload/drive/v3/files?uploadType=resumable&upload_id=secret',
-    'https://www.googleapis.com/upload/drive/v3/files/other?uploadType=resumable&upload_id=secret',
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=secret&upload_id=extra',
-  ]) await assert.rejects(drive.append(file, { state: { ...session, upload }, chunk: Buffer.alloc(7), total: 7n, mime: 'image/webp' }), /invalid upload session/)
-  assert.equal(requests, 1)
-  location = 'https://content.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=fixture'
-  assert.equal((await drive.begin(file, { id: 'planned', size: 7n, mime: 'image/webp' })).upload, location)
-})
-
-test('replays acknowledged chunks and recovers a lost final response by reserved ID', async () => {
-  const size = 16 * mib + 7
-  let received = 0
-  let puts = 0
-  fake((url, init, headers) => {
-    if (url.pathname === '/drive/v2/files/planned') return Response.json(metadata({ fileSize: String(size) }))
-    const range = headers.get('content-range')!
-    if (range.startsWith('bytes */')) return received === size ? Response.json({ id: 'planned' }) : incomplete(received ? `bytes=0-${received - 1}` : undefined)
-    puts++
-    assert.equal(range, `bytes ${received}-${received + Number(headers.get('content-length')) - 1}/${size}`)
-    const bytes = init.body as Buffer
-    assert.equal(bytes.length, Number(headers.get('content-length')))
-    received += bytes.length
-    if (received === size) throw new Error(`connection failed ${sessionUrl}`)
-    return incomplete(`bytes=0-${received - 1}`)
-  })
-  const block = Buffer.alloc(16 * mib, 1)
-  const first = await drive.append(file, { state: session, chunk: block, total: BigInt(size), mime: 'image/webp' })
-  assert.equal(first.offset, String(16 * mib))
-  assert.equal((await drive.append(file, { state: session, chunk: block, total: BigInt(size), mime: 'image/webp' })).offset, first.offset)
-  assert.equal(puts, 1, 'replay queried Drive without uploading the same part')
-  const last = await drive.append(file, { state: first, chunk: Buffer.alloc(7, 2), total: BigInt(size), mime: 'image/webp' })
-  assert.equal(last.offset, String(size))
-  assert.equal(puts, 2)
-})
-
-test('partially accepted retries remain aligned and never acknowledge unsent data', async () => {
-  const size = 32 * mib
-  let sent = 0
-  fake((_url, _init, headers) => {
-    if (headers.get('content-range')?.startsWith('bytes */')) return incomplete('bytes=0-0')
-    sent = Number(headers.get('content-length'))
-    assert.equal(sent % (256 * 1024), 0)
-    assert.equal(headers.get('content-range'), `bytes 1-${sent}/${size}`)
-    return incomplete(`bytes=0-${sent}`)
-  })
-  const next = await drive.append(file, { state: session, chunk: Buffer.alloc(16 * mib), total: BigInt(size), mime: 'video/mp4' })
-  assert.equal(next.offset, String(sent + 1))
-  assert.ok(BigInt(next.offset) < 16n * BigInt(mib))
-})
-
-test('partial status can be acknowledged without sending an invalid short nonfinal chunk', async () => {
-  let uploads = 0
-  const accepted = 16 * mib - 3
-  fake((_url, _init, headers) => {
-    if (headers.get('content-range')?.startsWith('bytes */')) return incomplete(`bytes=0-${accepted - 1}`)
-    uploads++
-    throw new Error('unexpected upload')
-  })
-  const result = await drive.append(file, { state: session, chunk: Buffer.alloc(16 * mib), total: 32n * BigInt(mib), mime: 'video/mp4' })
-  assert.equal(result.offset, String(accepted))
-  assert.equal(uploads, 0)
-})
-
-test('network failures and invalid responses never reveal the resumable URL', async () => {
-  fake(() => { throw new Error(`provider request ${sessionUrl}`) })
-  await assert.rejects(drive.append(file, { state: session, chunk: Buffer.alloc(7), total: 7n, mime: 'image/webp' }), (error: Error) => {
-    assert.match(error.message, /request failed/)
-    assert.ok(!error.message.includes('upload_id'))
-    assert.ok(!error.message.includes('fixture-token'))
-    return true
-  })
-})
-
-test('invalid ranges, mismatched session progress and unverified completion fail closed', async () => {
-  let response = incomplete('bytes=0-99')
-  fake((url) => url.pathname === '/drive/v2/files/planned' ? Response.json(metadata({ fileSize: '8' })) : response)
-  await assert.rejects(drive.append(file, { state: session, chunk: Buffer.alloc(7), total: 7n, mime: 'image/webp' }), /range/)
-  response = incomplete('bytes=0-2')
-  await assert.rejects(drive.append(file, { state: { ...session, offset: '4' }, chunk: Buffer.alloc(3), total: 7n, mime: 'image/webp' }), /offset conflict/)
-  response = new Response(null, { status: 404 })
-  await assert.rejects(drive.append(file, { state: session, chunk: Buffer.alloc(7), total: 7n, mime: 'image/webp' }), /completed upload not found/)
-  await assert.rejects(drive.append(file, { state: session, chunk: Buffer.alloc(6), total: 32n * BigInt(mib), mime: 'video/mp4' }), /invalid upload chunk/)
-})
-
-test('inspection returns v2 metadata validator and only 404 is missing', async () => {
-  let status = 200
-  let data: any = metadata()
-  fake(() => status === 200 ? Response.json(data) : new Response(null, { status }))
-  assert.deepEqual(await drive.inspect(file, 'planned'), { id: 'planned', size: 7n, mimeType: 'image/webp', checksum: 'a'.repeat(32), etag: token })
-  status = 404
-  assert.equal(await drive.inspect(file, 'planned'), null)
-  status = 403
-  await assert.rejects(drive.inspect(file, 'planned'), /403/)
-  status = 200
-  data = metadata({ etag: 'W/"weak"' })
-  await assert.rejects(drive.inspect(file, 'planned'), /ETag/)
-  data = metadata({ labels: { trashed: true } })
-  await assert.rejects(drive.inspect(file, 'planned'), /metadata/)
-})
-
-test('range reads verify version before and after EOF and enforce exact bytes', async () => {
-  let readCount = 0
-  let secondEtag = token
-  let mediaHeaders: ResponseInit['headers'] = { 'Content-Range': 'bytes 2-4/7', 'Content-Length': '3' }
-  let mediaBody = 'cde'
-  fake((url, _init, headers) => {
-    if (url.pathname === '/drive/v2/files/planned') {
-      readCount++
-      return Response.json(metadata({ etag: readCount % 2 ? token : secondEtag }))
-    }
-    assert.equal(headers.get('range'), 'bytes=2-4')
-    assert.equal(headers.get('accept-encoding'), 'identity')
-    return new Response(mediaBody, { status: 206, headers: mediaHeaders })
-  })
-  const collect = async (stream: AsyncIterable<Buffer>) => {
-    const buffers: Buffer[] = []
-    for await (const chunk of stream) buffers.push(chunk)
-    return Buffer.concat(buffers).toString()
-  }
-  assert.equal(await collect(await drive.read(file, { id: 'planned', start: 2n, end: 4n, etag: token })), 'cde')
-  secondEtag = '"new-version"'
-  await assert.rejects(collect(await drive.read(file, { id: 'planned', start: 2n, end: 4n, etag: token })), /changed during download/)
-  secondEtag = token
-  mediaHeaders = { 'Content-Range': 'bytes 1-3/7', 'Content-Length': '3' }
-  await assert.rejects(drive.read(file, { id: 'planned', start: 2n, end: 4n, etag: token }), /download range/)
-  // The previous failed read did not perform an after-check.
-  readCount++
-  mediaHeaders = { 'Content-Range': 'bytes 2-4/7' }
-  mediaBody = 'cd'
-  await assert.rejects(collect(await drive.read(file, { id: 'planned', start: 2n, end: 4n, etag: token })), /incomplete download/)
-})
-
-test('a full-object read may accept 200, while an ignored partial range is rejected', async () => {
-  fake((url) => url.pathname === '/drive/v2/files/planned'
-    ? Response.json(metadata()) : new Response('abcdefg', { status: 200, headers: { 'Content-Length': '7' } }))
-  const stream = await drive.read(file, { id: 'planned', start: 0n, end: 6n, etag: token })
-  const chunks: Buffer[] = []
-  for await (const chunk of stream) chunks.push(chunk)
-  assert.equal(Buffer.concat(chunks).toString(), 'abcdefg')
-  await assert.rejects(drive.read(file, { id: 'planned', start: 2n, end: 4n, etag: token }), /download range/)
-})
-
-test('a changed object never emits the complete advertised range', async () => {
-  let checks = 0
-  fake((url) => url.pathname === '/drive/v2/files/planned'
-    ? Response.json(metadata({ etag: ++checks === 1 ? token : '"changed"' }))
-    : new Response('abcdefg', { status: 206, headers: { 'Content-Range': 'bytes 0-6/7', 'Content-Length': '7' } }))
-  const stream = await drive.read(file, { id: 'planned', start: 0n, end: 6n, etag: token })
-  const chunks: Buffer[] = []
-  await assert.rejects(async () => { for await (const chunk of stream) chunks.push(chunk) }, /changed during download/)
-  assert.equal(Buffer.concat(chunks).toString(), 'abcdef')
-})
-
-test('Drive conditional mutations are disabled by default, then use v2 If-Match', async () => {
-  const original = process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-  onTestFinished(() => { if (original === undefined) delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES; else process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = original })
-  delete process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES
-  let writes = 0
-  let deletion = 204
-  fake((url, init, headers) => {
-    if (!init.method) return Response.json(metadata())
-    writes++
-    assert.equal(url.pathname, '/drive/v2/files/planned')
-    assert.equal(headers.get('if-match'), token)
-    if (init.method === 'DELETE') return new Response(null, { status: deletion })
-    assert.equal(init.method, 'PATCH')
-    assert.equal(url.searchParams.get('addParents'), 'appFolder')
-    assert.equal(url.searchParams.get('removeParents'), 'myroot')
-    assert.deepEqual(JSON.parse(String(init.body)), { title: 'renamed.webp' })
-    return Response.json({ id: 'planned' })
-  })
-  await assert.rejects(drive.remove(file, { id: 'planned', etag: token }), /not verified/)
-  await assert.rejects(drive.promote(file, { id: 'planned', name: 'renamed.webp', etag: token }), /not verified/)
-  assert.equal(writes, 0)
-  process.env.COMPRESSION_DRIVE_CONDITIONAL_WRITES = 'true'
-  // Publication already swapped the DB pointer to the staged output.
-  await drive.promote({ ...file, providerFileId: 'planned' }, { id: 'planned', name: 'renamed.webp', etag: token })
-  await drive.remove(file, { id: 'planned', etag: token })
-  deletion = 404
-  await drive.remove(file, { id: 'planned', etag: token })
-  deletion = 412
-  await assert.rejects(drive.remove(file, { id: 'planned', etag: token }), /412/)
-  for (const invalid of ['*', 'W/"weak"', '"a", "b"', '"x\r\ny"', '']) {
-    await assert.rejects(drive.remove(file, { id: 'planned', etag: invalid }), /ETag/)
-  }
-  assert.equal(writes, 4)
-})
-
-test('abort abandons only the incomplete session, never deletes a completed object', async () => {
-  fake(() => { throw new Error('abort must not send a request') })
-  await drive.abort(file, session)
-  await drive.abort(file, { ...session, offset: '7' })
+test('legacy Google journal rows are retained without provider operations', async () => {
+  const findAccount = spyOn(prisma.connectedAccount, 'findFirst').mockResolvedValue(googleJob().file.connectedAccount as never)
+  const findJob = spyOn(prisma.compressionJob, 'findUnique').mockImplementation(() => { throw new Error('unexpected job lookup') })
+  const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected provider call'))
+  await reconcile({ id: 'row', accountId: 'account', userId: 'owner', objectId: 'old-object', jobId: 'job',
+    state: 'discard', session: 'legacy-session' } as Parameters<typeof reconcile>[0])
+  assert.deepEqual(findAccount.mock.calls[0]?.[0], { where: { id: 'account', userId: 'owner', status: 'connected' } })
+  assert.equal(findJob.mock.calls.length, 0)
+  assert.equal(fetch.mock.calls.length, 0)
 })
 
 afterEach(() => { mock.restore() })

@@ -12,7 +12,6 @@ import {
   isNonEmptyUploadString,
   listUploadCheckpoints,
   removeUploadCheckpoint,
-  S3_MULTIPART_THRESHOLD,
   saveUploadCheckpoint,
 } from '@/lib/upload-checkpoints'
 
@@ -61,14 +60,13 @@ export async function removeCheckpoint({ owner, sessionId, signal = new AbortCon
 
 export function restoreSession(state: UploadState, { item, file, mimeType }: CheckpointFile) {
   const { owner } = item
-  if (item.session || !isNonEmptyUploadString(owner) || file.size <= S3_MULTIPART_THRESHOLD) return
+  if (item.session || !isNonEmptyUploadString(owner)) return
   const savedCheckpoints = listUploadCheckpoints(owner)
   if (!savedCheckpoints.length) return
   const fingerprint = checkpointFingerprint({ item, file, mimeType, owner })
   const checkpoint = savedCheckpoints.find(
     (saved) =>
       saved.fingerprint === fingerprint &&
-      saved.partSize < file.size &&
       !state.isSessionInUse(saved.sessionId, item),
   )
   if (checkpoint)

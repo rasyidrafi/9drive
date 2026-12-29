@@ -127,7 +127,7 @@ function permitsLeaseAction(
     permitsExecution(worker, job) &&
     mediaAllowsTask(file.mimeType, job.task) &&
     (!isVideo(file.mimeType) ||
-      (worker.managedKey !== 'cloud' && job.videoFaceConsent))
+      job.videoFaceConsent)
   )
 }
 
@@ -149,7 +149,7 @@ async function lockLease(
         f.mime_type AS mimeType, f.compressedVersion
       FROM files f JOIN connected_accounts a ON a.id = f.connected_account_id AND a.user_id = f.user_id
       WHERE f.id = ${candidate.fileId} AND f.user_id = ${worker.userId} AND f.status = 'active'
-        AND f.deleted_at IS NULL AND a.status = 'connected' FOR SHARE OF f, a
+        AND f.deleted_at IS NULL AND f.provider = 's3' AND f.pending_sha256 IS NULL AND a.status = 'connected' FOR SHARE OF f, a
     `
   const file = files.at(0)
   if (file == null) throw jobNotFound()

@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
+import { acknowledge, storageInput, storagePut } from './storage.ts'
 import { Readable } from 'node:stream'
-import { discard, jsonBody, readJson } from './http.ts'
+import { discard, jsonBody, readClaimJson, readJson } from './http.ts'
 import {
   MIN_PROCESSING_CONCURRENCY,
   ProcessingWorkerError,
@@ -39,7 +41,6 @@ const LOCAL_HOSTS = new Set(['backend', 'localhost', '127.0.0.1', '[::1]'])
 const AUTHORIZATION_PREFIX = 'Bearer '
 const LEASE_HEADER = 'X-Worker-Lease'
 const JSON_CONTENT_TYPE = 'application/json'
-const OCTET_STREAM = 'application/octet-stream'
 const IDENTITY_ENCODING = 'identity'
 const WORKER_V2_PATH = '/worker/v2'
 const PROCESSING_SUFFIX = '/processing'
@@ -154,44 +155,18 @@ function leaseHeaders(contentType: string, job: ProcessingJob): Record<string, s
   }
 }
 
-async function sendOutputStream({
-  url,
-  token,
-  job,
-  source,
-  signal,
-  timeoutMs,
-}: {
-  url: string
-  token: string
-  job: ProcessingJob
-  source: OutputSource
-  signal: AbortSignal
-  timeoutMs: number
-}): Promise<Response> {
-  const stream = source.handle.createReadStream({ autoClose: false })
-  const init: RequestInit & { duplex: 'half' } = {
-    method: 'PUT',
-    headers: {
-      Authorization: `${AUTHORIZATION_PREFIX}${token}`,
-      [LEASE_HEADER]: job.leaseToken,
-      'Content-Type': OCTET_STREAM,
-      'Content-Length': source.size.toString(),
-      'Accept-Encoding': IDENTITY_ENCODING,
-    },
-    body: Readable.toWeb(stream) as unknown as BodyInit,
-    duplex: 'half',
-    redirect: 'error',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+async function outputDigest({ handle, size }: OutputSource, signal: AbortSignal) {
+  const hash = createHash('sha256')
+  const buffer = Buffer.allocUnsafe(65536)
+  let offset = 0
+  while (offset < Number(size)) {
+    signal.throwIfAborted()
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
+    if (!bytesRead || offset + bytesRead > Number(size)) throw new ProcessingWorkerError('INVALID_OUTPUT')
+    hash.update(buffer.subarray(0, bytesRead))
+    offset += bytesRead
   }
-  try {
-    return await fetch(url, init)
-  } catch {
-    if (signal.aborted) throw new ProcessingWorkerError('LEASE_LOST')
-    throw new ProcessingWorkerError('OUTPUT_FAILED')
-  } finally {
-    stream.destroy()
-  }
+  return hash.digest('hex')
 }
 
 export class ProcessingWorkerClient {
@@ -262,7 +237,7 @@ export class ProcessingWorkerClient {
       await discard(response)
       throw new ProcessingWorkerError('INPUT_UNAVAILABLE', response.status)
     }
-    return claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
+    return claimFrom(await readClaimJson(response))
   }
 
   async renew(
@@ -338,79 +313,77 @@ export class ProcessingWorkerClient {
     }
   }
 
-  async readRange(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer> {
-    validateLeaseJob(job)
-    validateRange(options)
+  private async inputTicket(job: ProcessingJob, signal: AbortSignal, range?: RangeReadOptions) {
+    const total = expectedInputBytes(job)
+    if (job.task === 'people.grouping') throw new ProcessingWorkerError('INVALID_JOB')
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/input`, method: 'GET',
-      headers: { [LEASE_HEADER]: job.leaseToken, Range: `bytes=${options.start}-${options.end}` },
-      signal: options.signal, timeoutMs: this.transferTimeoutMs, code: 'INPUT_UNAVAILABLE', leased: true,
+      headers: { [LEASE_HEADER]: job.leaseToken, 'X-9Drive-Input': 's3', 'Accept-Encoding': IDENTITY_ENCODING,
+        ...(range && { Range: `bytes=${range.start}-${range.end}` }) },
+      signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE', leased: true,
     })
-    if (response.status !== 206) {
+    if (response.status !== 200 || response.headers.get('X-9Drive-Input') !== 's3') {
       await discard(response)
       throw failure(response.status, { leased: true, code: 'INPUT_UNAVAILABLE' })
     }
-    return await receiveRange(response, options)
+    try {
+      const ticket = await readJson(response, 'INPUT_UNAVAILABLE')
+      return await storageInput(ticket, { base: this.base, bytes: range ? range.end - range.start + 1 : Number(total),
+        range, requireEtag: job.task !== 'people.thumbnail',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(this.transferTimeoutMs)]) })
+    } catch {
+      throw new ProcessingWorkerError(signal.aborted ? 'LEASE_LOST' : 'INPUT_UNAVAILABLE')
+    }
   }
 
-  async downloadInput({
-    job,
-    destination,
-    signal,
-  }: {
-    job: ProcessingJob
-    destination: string
-    signal: AbortSignal
+  async readRange(job: ProcessingJob, options: RangeReadOptions): Promise<Buffer> {
+    validateRange(options)
+    const response = await this.inputTicket(job, options.signal, options)
+    return receiveRange(response, options)
+  }
+
+  async downloadInput({ job, destination, signal }: {
+    job: ProcessingJob; destination: string; signal: AbortSignal
   }): Promise<void> {
+    if (job.params.inputMode === 'range') throw new ProcessingWorkerError('INVALID_JOB')
     const expected = expectedInputBytes(job)
-    const response = await this.request({
-      path: `/jobs/${encodeURIComponent(job.id)}/input`,
-      method: 'GET',
-      headers: {
-        [LEASE_HEADER]: job.leaseToken,
-        'Accept-Encoding': IDENTITY_ENCODING,
-      },
-      signal,
-      timeoutMs: this.transferTimeoutMs,
-      code: 'INPUT_UNAVAILABLE',
-      leased: true,
-    })
+    const response = await this.inputTicket(job, signal)
     await receiveInput(response, { expected, destination })
   }
 
-  async uploadOutput({
-    job,
-    name,
-    filePath,
-    signal,
-  }: {
-    job: ProcessingJob
-    name: string
-    filePath: string
-    signal: AbortSignal
+  async uploadOutput({ job, name, filePath, signal }: {
+    job: ProcessingJob; name: string; filePath: string; signal: AbortSignal
   }): Promise<void> {
     validateLeaseJob(job)
-    if (!isOutputName(name)) throw new ProcessingWorkerError('INVALID_OUTPUT')
+    if (job.task === 'people.grouping' || !isOutputName(name)) throw new ProcessingWorkerError('INVALID_OUTPUT')
     const source = await openOutputSource(filePath)
     try {
-      if (signal.aborted) throw new ProcessingWorkerError('LEASE_LOST')
-      const url = `${this.base}/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
-      const response = await sendOutputStream({
-        url,
-        token: this.token,
-        job,
-        source,
-        signal,
-        timeoutMs: this.transferTimeoutMs,
+      const bytes = Number(source.size)
+      if (!Number.isSafeInteger(bytes)) throw new ProcessingWorkerError('INVALID_OUTPUT')
+      const digest = await outputDigest(source, signal)
+      const post = (action: 'sign' | 'ack', verifiedEtag?: string) => this.request({
+        path: `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`, method: 'POST',
+        headers: leaseHeaders(JSON_CONTENT_TYPE, job),
+        body: jsonBody({ action, bytes, digest, verifiedEtag }, 'INVALID_OUTPUT'),
+        signal, timeoutMs: this.apiTimeoutMs, code: 'OUTPUT_FAILED', leased: true,
       })
-      if (!response.ok) {
-        const status = response.status
-        await discard(response)
-        throw failure(status, { leased: true, code: 'OUTPUT_FAILED' })
+      const grant = await post('sign')
+      if (grant.status !== 200) {
+        await discard(grant)
+        throw failure(grant.status, { leased: true, code: 'OUTPUT_FAILED' })
       }
+      const ticket = await readJson(grant, 'OUTPUT_FAILED')
+      const transfer = { base: this.base, bytes, digest, signal: AbortSignal.any([signal, AbortSignal.timeout(this.transferTimeoutMs)]) }
+      const stream = source.handle.createReadStream({ autoClose: false, start: 0, end: bytes - 1 })
+      try {
+        await storagePut(ticket, { ...transfer, body: Readable.toWeb(stream) as unknown as BodyInit })
+      } finally { stream.destroy() }
+      const response = await acknowledge(transfer, etag => post('ack', etag))
       await discard(response)
-    } finally {
-      await source.handle.close().catch(() => undefined)
-    }
+      if (response.status !== 204) throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
+    } catch (error) {
+      if (error instanceof ProcessingWorkerError) throw error
+      throw new ProcessingWorkerError(signal.aborted ? 'LEASE_LOST' : 'OUTPUT_FAILED')
+    } finally { await source.handle.close().catch(() => undefined) }
   }
 }

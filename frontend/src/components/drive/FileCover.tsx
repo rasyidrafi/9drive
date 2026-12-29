@@ -13,6 +13,8 @@ const compactLabelFontSize = 20
 const labelFontSize = 32
 
 type CoverFile = {
+  integrityError?: string
+  verificationPending?: boolean
   thumbnailVersion?: string | null
   thumbnailPositionX?: number | null
   thumbnailPositionY?: number | null
@@ -58,7 +60,7 @@ function VideoIcon({ mime, visible }: { mime: string; visible: boolean }) {
 function coverThumbnailPath({ file, version, suppressThumbnail }: {
   file: CoverFile; version: string | null | undefined; suppressThumbnail: boolean
 }) {
-  if (suppressThumbnail || file.id === undefined || file.id === '' || version == null || version === '') return undefined
+  if (suppressThumbnail || file.integrityError !== undefined || file.verificationPending === true || file.id === undefined || file.id === '' || version == null || version === '') return undefined
   const mime = file.mimeType ?? ''
   if (!/^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)) return undefined
   return thumbnailPath({ id: file.id, thumbnailVersion: version })

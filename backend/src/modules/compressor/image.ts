@@ -1,6 +1,6 @@
 import { mediaConfig } from '../../config/media.js'
 import { encodeHeif } from './heif.js'
-import { maxImageBytes, savesEnough } from '../compression/policy.js'
+import { maxBufferedImageBytes, savesEnough } from '../compression/policy.js'
 import { fork } from 'node:child_process'
 import { mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
@@ -121,7 +121,7 @@ export async function compressImage(input: string, { output, signal, onSkip }: C
   const directory = await mkdtemp(join(dirname(resolve(output)), '.compression-image-'))
   const temporary = join(directory, 'result.webp')
   try {
-    if (source.size > maxImageBytes) return 'unsupported'
+    if (source.size > maxBufferedImageBytes) return 'unsupported'
     const options = { dest: temporary, signal }
     const result = await encodeHeif(input, options) ?? await runProcessor(resolve(input), options)
     assertActive(signal)

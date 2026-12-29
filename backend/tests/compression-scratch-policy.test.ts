@@ -1,12 +1,13 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { maxImageBytes, maxVideoBytes, savesEnough } from '../src/modules/compression/policy.js'
+import { maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, savesEnough } from '../src/modules/compression/policy.js'
 import { isInsufficientDiskSpace } from '../src/modules/compressor/client-protocol.js'
 import { scratchInputLimit } from '../src/modules/workers/scratch-capacity.js'
 
-test('video policy allows ten GiB while retaining the image limit and savings rule', () => {
+test('media inputs allow ten GiB while in-memory image buffers and output savings stay bounded', () => {
   assert.equal(maxVideoBytes, 10n * 1024n ** 3n)
-  assert.equal(maxImageBytes, 64n * 1024n ** 2n)
+  assert.equal(maxImageInputBytes, maxVideoBytes)
+  assert.equal(maxBufferedImageBytes, 64n * 1024n ** 2n)
   assert.equal(savesEnough(maxVideoBytes, maxVideoBytes * 95n / 100n), true)
   assert.equal(savesEnough(maxVideoBytes, maxVideoBytes), false)
 })

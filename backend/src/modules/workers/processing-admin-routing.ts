@@ -3,13 +3,12 @@ import { mergeOwnerPolicy } from './policy.js'
 import {
   builtinRoutingId,
   MAX_ROUTING_WORKER_ID_LENGTH,
-  routingModes,
   type RoutingMode,
 } from '../compression/routing.js'
 import { parseProcessingGrants, validationError } from './processing-admin-workers.js'
 
 const SPECIFIC_MODE = 'specific' as const
-const DEFAULT_MODE: RoutingMode = 'builtin-only'
+const DEFAULT_MODE: RoutingMode = 'external-only'
 
 export type ProcessingRoutingRule = {
   mode: RoutingMode
@@ -32,7 +31,7 @@ function isRecord(value: unknown): value is StoredRecord {
 }
 
 function isRoutingMode(value: unknown): value is RoutingMode {
-  return routingModes.some((mode) => mode === value)
+  return value === 'external-only' || value === 'specific'
 }
 
 function parseRule(value: unknown): ProcessingRoutingRule | null {
@@ -44,7 +43,7 @@ function parseRule(value: unknown): ProcessingRoutingRule | null {
       typeof workerId !== 'string' ||
       workerId.length === 0 ||
       workerId.length > MAX_ROUTING_WORKER_ID_LENGTH ||
-      workerId === builtinRoutingId
+      workerId === builtinRoutingId || workerId === '00000000-0000-4000-8000-000000000002'
     ) {
       return null
     }
@@ -117,7 +116,7 @@ export async function validateSpecificProcessingRouting({
 }: SpecificRoutingOptions): Promise<void> {
   const specific = specificEntries(patch)
   if (specific.length === 0) return
-  if (specific.some(([, rule]) => rule.workerId === builtinRoutingId)) validationError()
+  if (specific.some(([, rule]) => rule.workerId === builtinRoutingId || rule.workerId === '00000000-0000-4000-8000-000000000002')) validationError()
   const ids = [...new Set(specific.map(([, rule]) => rule.workerId))]
   const rows = await prisma.registeredWorker.findMany({
     where: { userId, id: { in: ids } },

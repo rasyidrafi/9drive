@@ -16,8 +16,7 @@ const { signAccessToken } = require('../src/utils/jwt.js') as typeof import('../
 const { errorMiddleware } = require('../src/middleware/error.middleware.js') as typeof import('../src/middleware/error.middleware.js')
 const { workerRegistryRouter } = require('../src/modules/workers/registry.routes.js') as typeof import('../src/modules/workers/registry.routes.js')
 const { normalizeRegistryWorker } = require('../src/modules/workers/registry.js') as typeof import('../src/modules/workers/registry.js')
-const { builtinStatus: mediaBuiltinStatus } = require('../src/modules/media/auth.js') as typeof import('../src/modules/media/auth.js')
-const { builtinStatus: compressionBuiltinStatus } = require('../src/modules/compression/auth.js') as typeof import('../src/modules/compression/auth.js')
+
 
 type Row = Record<string, any>
 
@@ -385,25 +384,10 @@ test('exposes optional AI grants, heartbeat and concurrency without assuming gra
   assert.equal(managedWorker.ai.concurrency, 1)
 })
 
-test('includes safely available builtin status and hides unknown routes', async () => {
-  const mediaState = mediaBuiltinStatus()
-  const compressionState = compressionBuiltinStatus()
+test('lists only registered workers and hides unknown routes', async () => {
   const response = await call('GET', '', ownerToken)
   assert.equal(response.status, 200)
-  assert.deepEqual(response.body.builtin.media, {
-    online: mediaState.online,
-    heartbeatAt: mediaState.lastSeenAt,
-    onlineSince: mediaState.onlineSince,
-    concurrency: mediaState.capacity,
-    formats: [...mediaState.formats],
-  })
-  assert.deepEqual(response.body.builtin.compression, {
-    concurrency: compressionState.capacity,
-    online: compressionState.online,
-    heartbeatAt: compressionState.lastSeenAt,
-    advertisedTasks: [...compressionState.tasks],
-  })
-  assert.equal(Object.hasOwn(response.body.builtin, 'ai'), false)
+  assert.equal(Object.hasOwn(response.body, 'builtin'), false)
 
   const unknown = await call('GET', '/unknown', ownerToken)
   assert.equal(unknown.status, 404)

@@ -24,7 +24,7 @@ const faceId = profileId(faceGrant)
 const embeddingA = { task: 'image.embedding', modelId: 'xenova/clip-vit-base-patch32', modelRevision: 'quantized-6b7c52' } as const
 const embeddingS = { task: 'image.embedding', modelId: 'google/siglip2-base-patch16-224', modelRevision: 'cpu-v1' } as const
 type Row = Record<string, any>
-type FileRow = { id: string; userId: string; uploadedAt: Date | null; mimeType: string; status: string; handled: boolean }
+type FileRow = { id: string; userId: string; uploadedAt: Date | null; mimeType: string; status: string; handled: boolean; provider: string; pendingSha256: string | null }
 const policies = new Map<string, Policy>()
 const files = new Map<string, FileRow>()
 const ownerProfiles = new Map<string, Row>()
@@ -37,7 +37,7 @@ let previewPurges: Row[] = []
 function addFile(id: string, timestamp: number | null, fields: Partial<FileRow> = {}) {
   files.set(id, {
     id, userId: owner, uploadedAt: timestamp === null ? null : new Date(timestamp),
-    mimeType: 'image/jpeg', status: 'active', handled: false, ...fields,
+    mimeType: 'image/jpeg', status: 'active', handled: false, provider: 's3', pendingSha256: null, ...fields,
   })
 }
 
@@ -89,11 +89,11 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
           return [{ userId }]
         }
         if (sql.includes('FROM ai_owner_profiles')) return [ownerProfiles.get(`${userId}:${since}`)]
-        assert.match(sql, /FROM files\s+WHERE user_id = \? AND status = 'active' AND ai_automation_processed_at IS NULL\s+AND uploaded_at > \?/)
+        assert.match(sql, /FROM files\s+WHERE user_id = \? AND status = 'active' AND ai_automation_processed_at IS NULL AND provider = 's3' AND pending_sha256 IS NULL\s+AND uploaded_at > \?/)
         assert.match(sql, /ORDER BY uploaded_at, id LIMIT \? FOR UPDATE SKIP LOCKED/)
         assert.equal(policyLock, userId)
         const selected = [...files.values()].filter(row => row.userId === userId && row.status === 'active' &&
-          !row.handled && row.uploadedAt && row.uploadedAt > since)
+          row.provider === 's3' && row.pendingSha256 === null && !row.handled && row.uploadedAt && row.uploadedAt > since)
           .sort((a, b) => Number(a.uploadedAt) - Number(b.uploadedAt) || a.id.localeCompare(b.id)).slice(0, limit)
         selected.forEach(row => fileLocks.add(row.id))
         return selected
@@ -403,6 +403,18 @@ test('policy backlog is bounded without reporting a partial task/profile count',
   assert.equal(backlog.length, 127)
   assert.equal(backlog.at(-1)?.profileId, profile(126))
   assert.ok(backlog.every(row => row.leased === 1 && row.queued === 0))
+})
+
+test('automation waits for verified S3 uploads without consuming the checkpoint', async () => {
+  await savePolicy(owner, configured())
+  addFile('google', 1100, { provider: 'google' })
+  addFile('pending', 1100, { pendingSha256: 'a'.repeat(64) })
+  assert.deepEqual(await reconcileUploads(owner), { queued: 0, more: false })
+  assert.ok([...files.values()].every(row => !row.handled))
+  files.get('pending')!.pendingSha256 = null
+  assert.deepEqual(await reconcileUploads(owner), { queued: 1, more: false })
+  assert.equal(jobs[0].fileId, 'pending')
+  assert.equal(files.get('google')!.handled, false)
 })
 
 test('recovery honors upload time, owner and MIME across A → S → A', async () => {

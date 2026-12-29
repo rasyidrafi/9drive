@@ -129,18 +129,18 @@ test('changing routing mode and moving an account both ways saves the rendered p
 
   await choose('Routing mode', 'priority')
   assert.equal(select('Routing mode').value, 'priority')
-  assert.deepEqual(routingOrder(), ['Drive', 'Backup', 'Archive'])
-  assert.equal(button('Move Drive up').disabled, true)
+  assert.deepEqual(routingOrder(), ['Backup', 'Archive'])
+  assert.equal(button('Move Backup up').disabled, true)
   assert.equal(button('Move Archive down').disabled, true)
 
-  await act(async () => button('Move Backup up').click())
-  assert.deepEqual(routingOrder(), ['Backup', 'Drive', 'Archive'])
-  await act(async () => button('Move Backup down').click())
-  assert.deepEqual(routingOrder(), ['Drive', 'Backup', 'Archive'])
+  await act(async () => button('Move Archive up').click())
+  assert.deepEqual(routingOrder(), ['Archive', 'Backup'])
+  await act(async () => button('Move Archive down').click())
+  assert.deepEqual(routingOrder(), ['Backup', 'Archive'])
   assert.deepEqual(patches, [
     { mode: 'priority', priorityAccountIds: ['drive'] },
-    { mode: 'priority', priorityAccountIds: ['backup', 'drive', 'archive'] },
-    { mode: 'priority', priorityAccountIds: ['drive', 'backup', 'archive'] },
+    { mode: 'priority', priorityAccountIds: ['archive', 'backup'] },
+    { mode: 'priority', priorityAccountIds: ['backup', 'archive'] },
   ])
 })
 

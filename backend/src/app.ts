@@ -7,7 +7,6 @@ import { startProcessingCleanup } from './modules/workers/processing-cleanup.js'
 import { ownerWorkerRouter, workerRegistryRouter } from './modules/workers/registry.routes.js'
 import { adminRouter, ownerMediaRouter } from './modules/media/admin.routes.js'
 import { startMediaQueue } from './modules/media/queue.js'
-import { startCleanup } from './modules/media/storage.js'
 import { requireActiveOwner, requireAdmin, requireAuth } from './middleware/auth.middleware.js'
 import { requestCallback } from './middleware/express-callback.js'
 import { privateResponse } from './middleware/private-response.middleware.js'
@@ -77,7 +76,6 @@ export async function startExtensions() {
   startCompression()
   startProcessingCleanup()
   startMediaQueue()
-  startCleanup()
   ai?.start()
 }
 if (ai) {

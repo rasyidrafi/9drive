@@ -78,20 +78,34 @@ function trackLength(tkhd: Buffer, movie: Clock) {
   return duration
 }
 
+function editStart(reader: Reader, { edit, media, duration }: { edit: Box | undefined; media: Clock; duration: bigint }) {
+  if (!edit) return zero
+  try { return checkEdit(reader, { box: edit, media, duration }) }
+  catch (error) {
+    if (error instanceof Error && error.message === 'Unsafe or unsupported compression output') throw new Error('AMBIGUOUS_PRESENTATION')
+    throw error
+  }
+}
+
+function rejectIncompleteTimeline(edit: Box | undefined): never {
+  if (edit) throw new Error('AMBIGUOUS_PRESENTATION')
+  return unsafe()
+}
+
 function timeline(reader: Reader, { track, header, movie, audio }: { track: Box[]; header: Box; movie: Clock; audio: boolean }) {
   const bytes = payload(reader.data, header)
   if (bytes.length !== versionField(bytes[0], mediaHeaderBytes)) unsafe()
   const media = clock(bytes)
   const duration = trackLength(payload(reader.data, one(track, 'tkhd')), movie)
   const edit = track.find(item => item.type === 'edts')
-  const start = edit ? checkEdit(reader, { box: edit, media, duration }) : zero
+  const start = editStart(reader, { edit, media, duration })
   // WHY: A B-frame composition offset need not shorten the presentation; AAC priming can.
   const presented = duration * media.scale
   const padding = audio && edit ? aacFrame : zero
   const target = (audio ? media.duration - start : media.duration) * movie.scale
   // WHY: A coarse movie tick can span many frames. Never permit an edit to
   // WHY: shorten video, and bound audio trimming independently of that clock.
-  if (presented + padding * movie.scale < target || presented > target + media.scale) unsafe()
+  if (presented + padding * movie.scale < target || presented > target + media.scale) rejectIncompleteTimeline(edit)
   return { ticks: media.duration, scale: media.scale, duration, audio, start }
 }
 

@@ -4,7 +4,6 @@ import { once } from 'node:events'
 import { request, type IncomingHttpHeaders, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
-import sharp from 'sharp'
 import type { WorkerRouterDeps } from '../src/modules/media/worker.routes.js'
 import type { MediaClaim } from '../src/modules/media/types.js'
 
@@ -129,8 +128,9 @@ function makeDeps(overrides: Partial<WorkerRouterDeps> = {}) {
       res.set('Content-Range', 'bytes 0-3/4')
       res.send(Buffer.from('abcd'))
     },
-    publish: async ({ worker: identity, id, lease, data }) => {
-      calls.publish.push([identity, id, lease, data])
+    publish: async ({ worker: identity, id, lease, ...result }) => {
+      calls.publish.push([identity, id, lease, result])
+      if (result.action === 'sign') return { url: 'https://example.test/ticket', headers: { 'content-type': 'image/webp' } }
     },
     ...overrides,
   }
@@ -193,7 +193,7 @@ test('worker credentials are single strict bearer tokens checked before any work
     ['POST', `/jobs/${JOB_ID}/renew`, { headers: jobHeaders({ 'Content-Type': 'application/json' }), body: '{}' }],
     ['POST', `/jobs/${JOB_ID}/fail`, { headers: jobHeaders({ 'Content-Type': 'application/json' }), body: '{"code":"RENDER_FAILED"}' }],
     ['GET', `/jobs/${JOB_ID}/input`, { headers: jobHeaders() }],
-    ['PUT', `/jobs/${JOB_ID}/result`, { headers: jobHeaders({ 'Content-Type': 'image/webp' }), body: Buffer.from('not-webp') }],
+    ['POST', `/jobs/${JOB_ID}/result`, { headers: jobHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ action: 'sign', bytes: 10, digest: 'a'.repeat(64) }) }],
   ] as const) {
     const headers = { ...options.headers } as Record<string, string>
     delete headers.Authorization
@@ -354,7 +354,7 @@ test('job routes require canonical job ids and one lease header, never a URL lea
     ['POST', 'renew', { 'Content-Type': 'application/json' }, '{}'],
     ['POST', 'fail', { 'Content-Type': 'application/json' }, '{"code":"RENDER_FAILED"}'],
     ['GET', 'input', {}, undefined],
-    ['PUT', 'result', { 'Content-Type': 'image/webp' }, Buffer.from('not-webp')],
+    ['POST', 'result', { 'Content-Type': 'application/json' }, JSON.stringify({ action: 'sign', bytes: 10, digest: 'a'.repeat(64) })],
   ] as const
 
   for (const id of ['not-a-uuid', JOB_ID.toUpperCase(), `${JOB_ID}x`, '..%2Fetc']) {
@@ -487,85 +487,40 @@ test('fail validates bounded uppercase codes and reports nothing on invalid inpu
   assert.equal(calls.fail.length, 2)
 })
 
-test('result upload uses bounded raw parsing and validates type, encoding, WebP and size', async () => {
-  const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'green' } }).webp().toBuffer()
-  const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'green' } }).png().toBuffer()
+test('result signs and acknowledges bounded JSON tickets', async () => {
   const { deps, calls } = makeDeps()
-  const put = await serve(deps)
-  const resultPath = `/jobs/${JOB_ID}/result`
-  const resultHeaders = (extra: Record<string, string | string[]> = {}) =>
-    jobHeaders({ 'Content-Type': 'image/webp', ...extra })
+  const post = await serve(deps)
+  const path = `/jobs/${JOB_ID}/result`
+  const headers = jobHeaders({ 'Content-Type': 'application/json' })
+  const ticket = { action: 'sign', bytes: MAX_RESULT_BYTES, digest: 'a'.repeat(64) }
+  const signed = await post('POST', path, { headers, body: JSON.stringify(ticket) })
+  assert.equal(signed.status, 200)
+  assert.deepEqual(signed.json(), { url: 'https://example.test/ticket', headers: { 'content-type': 'image/webp' } })
+  assertSafeHeaders(signed.headers)
+  assert.deepEqual(calls.publish[0], [worker, JOB_ID, LEASE, ticket])
 
-  const ok = await put('PUT', resultPath, { headers: resultHeaders(), body: webp })
-  assert.equal(ok.status, 204)
-  assert.equal(ok.body.length, 0)
-  assertSafeHeaders(ok.headers)
-  assert.equal(calls.publish.length, 1)
-  const [identity, id, lease, data] = calls.publish[0] as [unknown, unknown, unknown, Buffer]
-  assert.deepEqual([identity, id, lease], [worker, JOB_ID, LEASE])
-  assert.equal(Buffer.compare(data, webp), 0)
-
-  const mixedCase = await put('PUT', resultPath, { headers: resultHeaders({ 'Content-Type': 'Image/WebP' }), body: webp })
-  assert.equal(mixedCase.status, 204)
-  assert.equal(calls.publish.length, 2)
-
-  const identityEncoding = await put('PUT', resultPath, { headers: resultHeaders({ 'Content-Encoding': 'identity' }), body: webp })
-  assert.equal(identityEncoding.status, 204)
-  assert.equal(calls.publish.length, 3)
-
-  for (const [headers, body, status, code] of [
-    [resultHeaders({ 'Content-Type': 'image/png' }), png, 415, 'MEDIA_UNSUPPORTED'],
-    [resultHeaders({ 'Content-Type': 'application/octet-stream' }), webp, 415, 'MEDIA_UNSUPPORTED'],
-    [resultHeaders({ 'Content-Type': 'image/webp; charset=utf-8' }), webp, 415, 'MEDIA_UNSUPPORTED'],
-    [jobHeaders(), webp, 415, 'MEDIA_UNSUPPORTED'],
-    [resultHeaders({ 'Content-Encoding': 'gzip' }), webp, 415, 'MEDIA_UNSUPPORTED'],
-    [resultHeaders(), png, 400, 'MEDIA_INVALID_RESULT'],
-    [resultHeaders(), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 400, 'MEDIA_INVALID_RESULT'],
-    [resultHeaders(), Buffer.from('RIFF1234NOPE'), 400, 'MEDIA_INVALID_RESULT'],
-    [resultHeaders(), Buffer.alloc(0), 400, 'MEDIA_INVALID_RESULT'],
-  ] as const) {
-    const reply = await put('PUT', resultPath, { headers, body: body as Buffer })
-    assertError(reply, status, code)
+  const ack = await post('POST', path, { headers, body: JSON.stringify({ ...ticket, action: 'ack' }) })
+  assert.equal(ack.status, 204)
+  assert.equal(ack.body.length, 0)
+  for (const invalid of [
+    { ...ticket, action: 'upload' }, { ...ticket, bytes: 0 },
+    { ...ticket, bytes: MAX_RESULT_BYTES + 1 }, { ...ticket, bytes: 1.5 },
+    { ...ticket, digest: 'A'.repeat(64) }, { ...ticket, digest: 'a'.repeat(63) },
+    { ...ticket, key: 'attacker-key' },
+  ]) {
+    assertError(await post('POST', path, { headers, body: JSON.stringify(invalid) }), 400, 'VALIDATION_ERROR')
   }
-  assert.equal(calls.publish.length, 3)
-
-  const max = Buffer.alloc(MAX_RESULT_BYTES)
-  max.write('RIFF', 0, 'ascii')
-  max.writeUInt32LE(MAX_RESULT_BYTES - 8, 4)
-  max.write('WEBP', 8, 'ascii')
-  const boundary = await put('PUT', resultPath, { headers: resultHeaders(), body: max })
-  assert.equal(boundary.status, 204)
-  assert.equal(calls.publish.length, 4)
-
-  const over = Buffer.concat([max, Buffer.from('x')])
-  const tooLarge = await put('PUT', resultPath, {
-    headers: resultHeaders({ 'Content-Length': String(over.length) }), body: over,
-  })
-  assertError(tooLarge, 413, 'MEDIA_RESULT_TOO_LARGE')
-  assert.equal(calls.publish.length, 4)
-
-  const chunked = await put('PUT', resultPath, {
-    headers: resultHeaders({ 'Transfer-Encoding': 'chunked' }),
-    chunks: [max.subarray(0, 1024 * 1024), max.subarray(1024 * 1024), Buffer.from('x')],
-  })
-  assertError(chunked, 413, 'MEDIA_RESULT_TOO_LARGE')
-  assert.equal(calls.publish.length, 4)
-
-  const badAuth = await put('PUT', resultPath, {
-    headers: { 'Content-Type': 'image/png' },
-    body: Buffer.from('x'),
-  })
-  assertError(badAuth, 401, 'MEDIA_AUTH_INVALID')
+  assert.equal(calls.publish.length, 2)
 })
 
 test('accepts optional original dimensions and ignores malformed metadata', async () => {
-  const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).webp().toBuffer()
   const dimensions: unknown[] = []
   const { deps } = makeDeps({ publish: async (result) => { dimensions.push(result.dimensions) } })
-  const put = await serve(deps)
+  const post = await serve(deps)
   for (const value of ['1920x1080', '0x1080', '1920x100001', '1920x1080, 1x1']) {
-    const reply = await put('PUT', `/jobs/${JOB_ID}/result`, {
-      headers: jobHeaders({ 'Content-Type': 'image/webp', 'X-9Drive-Dimensions': value }), body: webp,
+    const reply = await post('POST', `/jobs/${JOB_ID}/result`, {
+      headers: jobHeaders({ 'Content-Type': 'application/json', 'X-9Drive-Dimensions': value }),
+      body: JSON.stringify({ action: 'ack', bytes: 10, digest: 'a'.repeat(64) }),
     })
     assert.equal(reply.status, 204)
   }
@@ -573,16 +528,16 @@ test('accepts optional original dimensions and ignores malformed metadata', asyn
 })
 
 test('result publishing errors are safe and retain lease/auth semantics', async () => {
-  const webp = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'blue' } }).webp().toBuffer()
   for (const error of [
     new HttpError(409, 'MEDIA_LEASE_STALE', 'Media lease is no longer valid.'),
     new HttpError(401, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.'),
     new HttpError(503, 'MEDIA_STORAGE_UNAVAILABLE', 'Media output storage is not configured.'),
   ]) {
     const { deps } = makeDeps({ publish: async () => { throw error } })
-    const put = await serve(deps)
-    const reply = await put('PUT', `/jobs/${JOB_ID}/result`, {
-      headers: jobHeaders({ 'Content-Type': 'image/webp' }), body: webp,
+    const post = await serve(deps)
+    const reply = await post('POST', `/jobs/${JOB_ID}/result`, {
+      headers: jobHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ action: 'ack', bytes: 10, digest: 'a'.repeat(64) }),
     })
     assertError(reply, error.status, error.code)
     if (error.status === 401) assert.equal(reply.headers['www-authenticate'], 'Bearer')

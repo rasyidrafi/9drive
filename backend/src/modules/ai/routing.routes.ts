@@ -14,7 +14,6 @@ import { mergeOwnerPolicy } from '../workers/policy.js'
 import { approvedGrantsSchema } from './enrollment.js'
 import {
   MAX_ROUTING_WORKER_ID_LENGTH,
-  managedLocalGrant,
   mergeRoutingRecord,
   parseRouting,
   resolveRouting,
@@ -48,6 +47,7 @@ const routingBodySchema = z.strictObject({
 
 const workerSelect = {
   id: true,
+  userId: true,
   status: true,
   grants: true,
   managedKey: true,
@@ -71,9 +71,9 @@ function publicRouting(routing: ResolvedRouting) {
   return { routing, tasks: [...tasks] }
 }
 
-function supportedTasks(row: { managedKey: string | null; grants: unknown; compressionGrants: unknown; processingGrants: unknown }) {
-  if (row.compressionGrants != null || row.processingGrants != null) return undefined
-  if (row.managedKey != null && row.managedKey !== 'cloud' && managedLocalGrant(row) === undefined) return undefined
+function supportedTasks(row: { userId: string; status: string; managedKey: string | null; grants: unknown; compressionGrants: unknown; processingGrants: unknown }, userId: string) {
+  if (row.userId !== userId || row.status !== 'active' || row.compressionGrants != null || row.processingGrants != null) return undefined
+  if (row.managedKey !== null) return undefined
   const grants = approvedGrantsSchema.safeParse(row.grants)
   return grants.success ? new Set(grants.data.map(grant => grant.task)) : undefined
 }
@@ -86,12 +86,12 @@ async function validateSpecificRouting(userId: string, patch: RoutingMap): Promi
   if (specific.length === 0) return
   const ids = [...new Set(specific.map(([, rule]) => rule.workerId))]
   const rows = await prisma.registeredWorker.findMany({
-    where: { userId, id: { in: ids }, status: { in: ['active', 'paused'] } },
+    where: { userId, id: { in: ids }, status: 'active', managedKey: null },
     select: workerSelect,
   })
   const supported = new Map<string, Set<string>>()
   for (const row of rows) {
-    const supportedByWorker = supportedTasks(row)
+    const supportedByWorker = supportedTasks(row, userId)
     if (supportedByWorker) supported.set(row.id, supportedByWorker)
   }
   for (const [task, rule] of specific) {

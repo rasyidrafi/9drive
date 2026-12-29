@@ -14,11 +14,11 @@ const HTTP_TOO_MANY_REQUESTS = 429
 const HTTP_SERVER_ERROR_START = 500
 const RETRYABLE_HTTP_STATUSES = new Set([HTTP_REQUEST_TIMEOUT, HTTP_CONFLICT, HTTP_TOO_EARLY, HTTP_TOO_MANY_REQUESTS])
 
-export type ResumableSession = { sessionId: string; provider: 'google_drive' | 's3'; partSize?: number }
+export type ResumableSession = { sessionId: string; provider: 's3'; partSize?: number }
 export type UploadReply = { status: string; offset?: string | number; partSize?: number }
 export type UploadRequest = { owner: string | null; signal: AbortSignal }
 export type SessionRequest = UploadRequest & { sessionId: string }
-export type UploadIdentityConflict = 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS'
+export type UploadIdentityConflict = 'UPLOAD_DIGEST_MISMATCH' | 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS' | 'DIRECT_UPLOAD_UNSUPPORTED' | 'DIRECT_UPLOAD_NETWORK' | 'DIRECT_UPLOAD_PROVIDER'
 
 export function checkOwner(owner: string | null) {
   if (owner !== getUploadOwner()) throw new Error('Upload account changed')
@@ -32,7 +32,7 @@ export function checkSignal(signal: AbortSignal) {
   if (signal.aborted) throw abortError()
 }
 
-export function sessionPath(action: 'status' | 'chunk', sessionId: string) {
+export function sessionPath(action: 'status' | 'part' | 'ack', sessionId: string) {
   return `/uploads/resumable/${action}/${encodeURIComponent(sessionId)}`
 }
 
@@ -42,6 +42,7 @@ export function hasPartSize(size: number | undefined): size is number {
 
 export function isTransient(error: unknown) {
   if (error === null || typeof error !== 'object' || isCancelPending(error) || uploadIdentityConflict(error)) return false
+  if (uploadFailureCode(error) === 'DIRECT_UPLOAD_UNSUPPORTED') return false
   const { status, name } = error as { status?: unknown; name?: string }
   if (typeof status === 'number') return RETRYABLE_HTTP_STATUSES.has(status) || status >= HTTP_SERVER_ERROR_START
   return name === 'TypeError' || name === 'NetworkError' || name === 'TimeoutError'
@@ -59,7 +60,17 @@ export function isCancelPending(error: unknown) {
 
 export function uploadIdentityConflict(error: unknown): UploadIdentityConflict | undefined {
   const code = conflictCode(error)
-  return code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' ? code : undefined
+  return code === 'UPLOAD_DIGEST_MISMATCH' || code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' ? code : undefined
+}
+
+export function uploadFailureCode(error: unknown): UploadIdentityConflict | undefined {
+  const code = (error as { code?: unknown } | null)?.code
+  if (code === 'UPLOAD_PROVIDER_UNSUPPORTED' || code === 'DIRECT_STORAGE_UNSUPPORTED' ||
+    code === 'DIRECT_UPLOAD_UNSUPPORTED') return 'DIRECT_UPLOAD_UNSUPPORTED'
+  if (code === 'S3_MULTIPART_FAILED' || code === 'UPLOAD_PART_MISMATCH' || code === 'ACCOUNT_DISCONNECTED' ||
+    code === 'DIRECT_UPLOAD_PROVIDER') return 'DIRECT_UPLOAD_PROVIDER'
+  if (code === 'DIRECT_UPLOAD_NETWORK') return code
+  return uploadIdentityConflict(error)
 }
 
 export function waitForRetry(index: number, { signal, error }: { signal: AbortSignal; error: unknown }) {

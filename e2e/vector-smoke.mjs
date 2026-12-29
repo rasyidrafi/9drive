@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import { faceGrant, faceGrantS, faceGrantX, faceResult } from './face-fixture.mjs'
 import { aiRegistration, claimFrom, completion, readCatalog } from './ai-fixture.mjs'
+import { readPreviewTickets, uploadDirect } from './direct-storage.mjs'
 
 // Synthetic vector index E2E (fixture embeddings and canonical face space).
 // Stages: setup (Qdrant up) -> offline (Qdrant stopped) -> recover
@@ -35,12 +36,7 @@ async function call(path, token, data, expected = 200, lease, method) {
   assert.ok([expected].flat().includes(response.status), `${path.split('/').at(-1)}: unexpected HTTP ${response.status}`)
   if (path.startsWith('/worker') || path.startsWith('/system/ai')) assert.match(response.headers.get('cache-control') || '', /no-store/)
   if (response.status >= 400 || response.status === 204) return
-  if (path.endsWith('/input')) {
-    assert.equal(response.headers.get('content-type'), 'image/webp')
-    const frame = Buffer.from(await response.arrayBuffer())
-    assert.equal(frame.toString('ascii', 8, 12), 'WEBP')
-    return frame
-  }
+  if (path.endsWith('/input')) return readPreviewTickets(response)
   return response.json()
 }
 
@@ -138,22 +134,7 @@ function fixturePng(seed) {
 
 async function upload(token, fileName, seed = 0) {
   const bytes = fixturePng(seed)
-  const { sessionId } = await call('/uploads/resumable/init', token,
-    { fileName, mimeType: 'image/png', sizeBytes: String(bytes.length), sha256: createHash('sha256').update(bytes).digest('hex'), allowDuplicate: true }, 201)
-  const response = await fetch(`${origin}/uploads/resumable/chunk/${sessionId}`, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream',
-      'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
-    },
-    body: bytes,
-    signal: AbortSignal.timeout(WRITE_TIMEOUT),
-  })
-  assert.equal(response.status, 201, 'fixture upload failed')
-  const { status, file } = await response.json()
-  assert.equal(status, 'completed')
-  assert.ok(file?.id, 'upload returned no file')
-  return file.id
+  return await uploadDirect({ call, token, fileName, mimeType: 'image/png', bytes })
 }
 
 async function fileByName(token, fileName) {
@@ -356,9 +337,9 @@ async function uploadAll(token, names) {
 
 async function ensureSecondBucket() {
   const bucket = 'e2e-vector'
-  assert.equal((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
+  assert.equal((await fetch(`https://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
   await call('/connected-accounts/s3', B, {
-    name: 'Vector fixture', endpoint: 'http://s3:5000', bucket, region: 'us-east-1',
+    name: 'Vector fixture', endpoint: 'https://s3:5000', bucket, region: 'us-east-1',
     forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
   }, 201)
 }

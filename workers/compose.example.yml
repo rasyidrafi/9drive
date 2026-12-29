@@ -34,7 +34,7 @@ services:
       COMPRESSION_WORKER_TOKEN_FILE: /run/secrets/compression-worker
       COMPRESSION_CONCURRENCY: ${COMPRESSION_CONCURRENCY:-1}
       COMPRESSION_IMAGE_ENABLED: ${COMPRESSION_IMAGE_ENABLED:-true}
-      COMPRESSION_VIDEO_ENABLED: ${COMPRESSION_VIDEO_ENABLED:-false}
+      COMPRESSION_VIDEO_ENABLED: ${COMPRESSION_VIDEO_ENABLED:-true}
       VIDEO_ENCODER: ${VIDEO_ENCODER:-libsvtav1}
       VIDEO_PRESET: ${VIDEO_PRESET:-7}
       VIDEO_CRF: ${VIDEO_CRF:-37}
@@ -114,6 +114,40 @@ services:
     secrets:
       - processing-worker
 
+  # Forward 127.0.0.1:19417 on this trusted worker host to 127.0.0.1:9417
+  # on the coordinator host. The private processing token must be owned by
+  # uid 10001 with mode 0600. Only the public certificate is mounted here.
+  worker-recovery:
+    image: 9drive-worker-recovery:local
+    build:
+      context: ../backend
+      dockerfile: ../workers/Dockerfile
+      target: recovery-direct
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "10001:10001"
+    cpus: 2.0
+    mem_limit: 2g
+    pids_limit: 128
+    volumes:
+      - recovery_scratch:/var/lib/9drive/scratch
+      - type: bind
+        source: ${MEDIA_RECOVERY_CA_FILE:-./secrets/recovery.crt}
+        target: /coordinator.crt
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs:
+      - /tmp:size=64m,uid=10001,gid=10001,mode=0700
+    environment:
+      MEDIA_RECOVERY_REMOTE_URL: https://127.0.0.1:19417
+      MEDIA_RECOVERY_REMOTE_TOKEN_FILE: /run/secrets/processing-worker
+      NODE_EXTRA_CA_CERTS: /coordinator.crt
+    secrets:
+      - processing-worker
+
 secrets:
   compression-worker:
     file: ${COMPRESSION_WORKER_SECRET_FILE:-./secrets/compression-worker}
@@ -123,5 +157,6 @@ secrets:
     file: ${PROCESSING_WORKER_SECRET_FILE:-./secrets/processing-worker}
 
 volumes:
+  recovery_scratch:
   processing_scratch:
   compression_scratch:

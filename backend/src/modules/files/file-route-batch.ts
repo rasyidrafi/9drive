@@ -1,3 +1,5 @@
+import { thumbnailSourceSelect, thumbnailVersion } from '../media/version.js'
+import { integrityFailed, ownerFileStatus, uploadDigestMismatch } from '../uploads/integrity.js'
 import type { Response } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -10,6 +12,21 @@ export const batchFileSchema = z.object({
   fileIds: z.array(z.string().min(1)).min(1).max(MAX_BATCH_FILE_IDS),
 })
 
+export async function verifiedUploads(req: AuthRequest, res: Response) {
+  const { fileIds } = batchFileSchema.parse(req.body)
+  const userId = authenticatedUser(req).id
+  const files = await prisma.file.findMany({
+    where: { id: { in: fileIds }, userId, deletedAt: null, OR: [
+      { status: 'active', pendingSha256: null }, { status: integrityFailed },
+    ] },
+    select: { ...thumbnailSourceSelect, status: true },
+  })
+  return res.set('Cache-Control', 'private, no-store').json({ files: files.map(file => ({
+    id: file.id, mimeType: file.mimeType, thumbnailVersion: thumbnailVersion(file),
+    ...(file.status === integrityFailed && { integrityError: uploadDigestMismatch }),
+  })) })
+}
+
 const moveBatchSchema = batchFileSchema.extend({ folderId: z.string().nullable().optional() })
 
 export async function moveBatchFiles(req: AuthRequest, res: Response) {
@@ -21,7 +38,7 @@ export async function moveBatchFiles(req: AuthRequest, res: Response) {
     })
   }
   const result = await prisma.file.updateMany({
-    where: { id: { in: body.fileIds }, userId, status: 'active' },
+    where: { id: { in: body.fileIds }, userId, status: ownerFileStatus },
     data: { folderId: body.folderId ?? null, localPlacement: true },
   })
   await createAuditLog(userId, {
@@ -39,11 +56,11 @@ export async function trashBatchFiles(req: AuthRequest, res: Response) {
   const userId = authenticatedUser(req).id
   const body = batchFileSchema.parse(req.body)
   const files = await prisma.file.findMany({
-    where: { id: { in: body.fileIds }, userId, status: 'active' },
+    where: { id: { in: body.fileIds }, userId, status: ownerFileStatus },
   })
   const result = await prisma.$transaction(async tx => {
     const updated = await tx.file.updateMany({
-      where: { id: { in: body.fileIds }, userId, status: 'active' },
+      where: { id: { in: body.fileIds }, userId, status: ownerFileStatus },
       data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
     })
     await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: { in: body.fileIds } } })

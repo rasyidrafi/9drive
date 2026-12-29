@@ -136,13 +136,13 @@ function thumbnailHandler() {
       }), req.query)
       if (ready === '1' && (frame !== undefined || ignored === '1'))
         throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Ready-only probes require an active canonical People cover.')
-      const image = ready === '1'
+      const url = ready === '1'
         ? await peopleThumbnailCache.getReadyForFace({ userId, faceId: id, signal: abort.signal })
         : await peopleThumbnailCache.getForFace({
           userId, faceId: id, signal: abort.signal, frameIndex: frame, ignored: ignored === '1',
         })
       if (!canSendThumbnail(res, abort.signal)) return
-      deliverPeopleThumbnail(res, image)
+      deliverPeopleThumbnail(res, url)
     } catch (error) {
       if (!abort.signal.aborted) throw error
     } finally {

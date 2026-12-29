@@ -29,7 +29,7 @@ jobs:
           rm source/frontend/.env
           docker run --rm -v "$PWD/source:/src" -w /src debian:13-slim bash -euc '
             apt-get update
-            apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libavformat-dev libavcodec-dev libavutil-dev libswscale-dev openssl
+            apt-get install -y --no-install-recommends ca-certificates curl openssl
             curl -fsSL https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.5.0.tgz -o /tmp/bun.tgz
             tar -xzf /tmp/bun.tgz -C /usr/local/bin --strip-components=2 package/bin/bun
             echo "323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63  /usr/local/bin/bun" | sha256sum -c -

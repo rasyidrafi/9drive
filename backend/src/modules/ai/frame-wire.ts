@@ -1,16 +1,10 @@
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 
-const BASE64_INPUT_QUANTUM_BYTES = 3 // DESIGN: Base64 consumes input in three-byte groups.
-const BASE64_OUTPUT_QUANTUM_BYTES = 4 // DESIGN: Each input group emits four Base64 characters.
-const FACE_JSON_ENVELOPE_BYTES = 13 // DESIGN: UTF-8 size of {"frames":[]} before frame entries.
-const FACE_JSON_ENTRY_OVERHEAD_BYTES = 3 // DESIGN: Each Base64 string adds quotes and a separator.
-const FACE_JSON_TRAILING_ADJUSTMENT_BYTES = 1 // DESIGN: The last frame has no comma.
 const TIME_QUARTILES = 4 // DESIGN: Fit ranking measures occupied timeline quartiles.
 
 export const MAX_FACE_FRAME_BYTES = 2_097_152 // DESIGN: 2 MiB maximum per selected WebP.
 export const MAX_FACE_BINARY_BYTES = 8_912_896 // DESIGN: 8.5 MiB maximum combined WebP bytes.
-export const MAX_FACE_RESPONSE_BYTES = 12_582_912 // DESIGN: 12 MiB maximum UTF-8 request body.
 export const MAX_ADAPTIVE_FACE_CANDIDATES = 12 // DESIGN: Twelve candidates require at most 4095 non-empty masks.
 
 export type EncodedFaceCandidate = {
@@ -24,23 +18,6 @@ export type FitAdaptiveFaceOptions = {
   maxFrames: number
   timelineStartMs: number
   timelineEndMs: number
-}
-
-function base64Bytes(bytes: number): number {
-  return BASE64_OUTPUT_QUANTUM_BYTES * Math.ceil(bytes / BASE64_INPUT_QUANTUM_BYTES)
-}
-
-/* WHY: input.routes.ts sends one WebP as binary and multiple WebPs as
- * JSON.stringify({ frames: [base64, ...] }); count those exact UTF-8 bytes. */
-export function faceResponseBytes(frames: readonly Buffer[]): number {
-  if (frames.length === 0) return 0
-  if (frames.length === 1) return frames[0].length
-  return (
-    FACE_JSON_ENVELOPE_BYTES +
-    FACE_JSON_ENTRY_OVERHEAD_BYTES * frames.length -
-    FACE_JSON_TRAILING_ADJUSTMENT_BYTES +
-    frames.reduce((total, frame) => total + base64Bytes(frame.length), 0)
-  )
 }
 
 function quartile(timestampMs: number, { start, end }: { start: number; end: number }): number {
@@ -108,10 +85,7 @@ function isBetterFit({ candidate, current, options }: FitComparison): boolean {
 export function withinBudgets(frames: readonly { encoded: Buffer }[]): boolean {
   if (frames.some(({ encoded }) => encoded.length > MAX_FACE_FRAME_BYTES)) return false
   const binaryBytes = frames.reduce((total, frame) => total + frame.encoded.length, 0)
-  return (
-    binaryBytes <= MAX_FACE_BINARY_BYTES &&
-    faceResponseBytes(frames.map(({ encoded }) => encoded)) <= MAX_FACE_RESPONSE_BYTES
-  )
+  return binaryBytes <= MAX_FACE_BINARY_BYTES
 }
 
 function subsetForMask({

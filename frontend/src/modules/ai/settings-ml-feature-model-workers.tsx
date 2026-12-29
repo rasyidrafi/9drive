@@ -1,6 +1,5 @@
 import { Cpu, Server } from 'lucide-react'
 import type { FeatureModelGroups, WorkerEntry } from './settings-ml-feature-model-groups'
-import { BuiltinBadge } from './settings-ml-embedding-profile-select'
 
 export function FeatureModelSummary({ entries, modelCount }: { entries: readonly WorkerEntry[]; modelCount: number }) {
   const online = entries.filter(entry => entry.status === 'Online').length
@@ -11,11 +10,10 @@ export function FeatureModelSummary({ entries, modelCount }: { entries: readonly
   </span>
 }
 
-function ModelWorker({ worker, builtin, status }: WorkerEntry) {
+function ModelWorker({ worker, status }: WorkerEntry) {
   return <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
     <Server size={14} aria-hidden="true" className="shrink-0 text-dim" />
     <span className="min-w-0 font-medium text-ink">{worker.name}</span>
-    {builtin && <BuiltinBadge />}
     <span className="ai-feature-status ml-auto" data-online={status === 'Online'}>{status}</span>
   </li>
 }

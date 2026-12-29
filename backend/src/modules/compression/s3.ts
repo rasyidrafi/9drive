@@ -1,13 +1,10 @@
 import { outputExtension } from './policy.js'
 import { AbortMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
 import { randomUUID } from 'node:crypto'
-import type { Readable } from 'node:stream'
 import { HTTP } from '../../utils/http-status.js'
 import { buildS3ObjectKey, getS3ConfigForAccount } from '../s3/s3.service.js'
-import type { ObjectInfo, ObjectRange, ObjectVersion, PromoteObject, Session, StartUpload, StorageContext, UploadPart } from './provider.js'
-import { appendPart } from './s3-multipart.js'
+import type { ObjectInfo, ObjectVersion, PromoteObject, Session, StartUpload, StorageContext } from './provider.js'
 import { assertSuccess, headObject, isNoSuchUpload, isNotFound, responseStatus, withS3 } from './s3-object.js'
-import { readRange } from './s3-read.js'
 
 const ZERO_BYTES = 0n
 
@@ -32,10 +29,6 @@ export async function begin(file: StorageContext, { id, size, mime }: StartUploa
   })
 }
 
-export async function append(file: StorageContext, { state, chunk, total, mime }: UploadPart): Promise<Session> {
-  return await appendPart({ file, state, chunk, total, mime })
-}
-
 export async function abort(file: StorageContext, state: Session): Promise<void> {
   if (state.upload === '') return
   await withS3(file, async ({ bucket, client }) => {
@@ -52,10 +45,6 @@ export async function abort(file: StorageContext, state: Session): Promise<void>
 
 export async function inspect(file: StorageContext, id: string): Promise<ObjectInfo | null> {
   return await withS3(file, ({ bucket, client }) => headObject(client, { bucket, key: id }))
-}
-
-export async function read(file: StorageContext, { id, start, end, etag }: ObjectRange): Promise<Readable> {
-  return await readRange({ file, id, start, end, etag })
 }
 
 export async function remove(file: StorageContext, { id, etag }: ObjectVersion): Promise<void> {

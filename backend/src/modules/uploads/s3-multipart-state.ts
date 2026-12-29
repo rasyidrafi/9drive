@@ -4,7 +4,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { UPLOAD_LEASE_MS } from './upload-state.js'
 
-export type Manifest = { key: string; etags: string[] }
+export type Manifest = { key: string; etags: string[]; checksums: string[]; unreported?: true }
 export type S3Progress = { status: 'uploading' | 'completed'; offset: string; partSize?: number }
 export type LockedSession = UploadSession & { s3UpdatedAt: Date }
 
@@ -76,15 +76,20 @@ export function manifestOf(session: UploadSession): Manifest {
   const manifest = session.s3Parts
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest))
     throw expiredError()
-  const { key, etags } = manifest
+  const { key, etags, checksums } = manifest
   if (
     typeof key !== 'string' ||
     !key ||
     !Array.isArray(etags) ||
-    !etags.every((etag) => typeof etag === 'string')
+    !etags.every((etag) => typeof etag === 'string') ||
+    !validChecksums(checksums, etags.length)
   )
     throw expiredError()
-  return { key, etags }
+  return { key, etags, checksums, ...(manifest.unreported === true && { unreported: true }) }
+}
+
+function validChecksums(value: unknown, count: number): value is string[] {
+  return Array.isArray(value) && value.length === count && value.every((checksum) => typeof checksum === 'string')
 }
 
 export function hasFinalPart(session: UploadSession, manifest: Manifest) {

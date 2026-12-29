@@ -5,6 +5,7 @@ import {
 import { Skeleton } from '../ui/skeleton'
 import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 import { useHlsPlayback } from './video-player-hls'
+import { useStoryboard } from './video-storyboard'
 import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import type { VideoPlayerSession } from './video-player-lifecycle'
 import {
@@ -37,6 +38,7 @@ function QualitySelect({ levels, quality, hlsRef, onQuality }: QualitySelectProp
 
 export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
   const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback, handledSeek } = props
+  const storyboard = useStoryboard(props.storyboard)
   const frames = useVideoFrameControls({ nativeRef, source: `${kind}:${url}`, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(nativeRef, {
     onAction: props.onThumbnailAction, sourceKey: `${kind}:${url}`, captureRef: props.captureRef,
@@ -55,7 +57,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
   }, [nativeRef, volume, muted, rate])
   const tracks = <>
     {hasText(props.captions) && <track key={props.captions} src={props.captions} kind="captions" label="Local subtitles" srcLang="und" default />}
-    {hasText(props.storyboard) && <track key={props.storyboard} src={props.storyboard} kind="metadata" label="thumbnails" default />}
+    {hasText(storyboard) && <track key={storyboard} src={storyboard} kind="metadata" label="thumbnails" default />}
   </>
   const video: ComponentPropsWithRef<'video'> = {
     ref: nativeRef, loop: props.loop, className: 'folio-video-native', src: kind === 'hls' ? undefined : url,
@@ -68,7 +70,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
   if (fallback) return <div className="folio-video-fallback">
     <div className="folio-video-native-surface"><video {...video}>
       {hasText(props.captions) && <track key={props.captions} src={props.captions} kind="captions" label="Local subtitles" srcLang="und" default />}
-      {hasText(props.storyboard) && <track key={props.storyboard} src={props.storyboard} kind="metadata" label="thumbnails" default />}
+      {hasText(storyboard) && <track key={storyboard} src={storyboard} kind="metadata" label="thumbnails" default />}
     </video>{frames.overlay}</div>
     {frames.timeline}
     <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}{frames.steps}

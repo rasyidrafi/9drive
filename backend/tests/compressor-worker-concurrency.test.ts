@@ -1,6 +1,7 @@
 import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { BigIntStatsFs, PathLike } from 'node:fs'
+import sharp from 'sharp'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -176,12 +177,20 @@ test('concurrency is optional, bounded 1..4 and advertised only when configured'
 
 test('configured concurrency runs independent jobs with separate leases and survives one lease loss', async () => {
   const workRoot = await temporary()
-  const queue = [job('job-a'), job('job-b')]
+  const source = await sharp({ create: { width: 128, height: 128, channels: 3, background: '#b06432' } })
+    .png({ compressionLevel: 0 }).toBuffer()
+  const candidate = await sharp(source).webp({ lossless: true }).toBuffer()
+  const queue = [job('job-a'), job('job-b')].map(item => ({ ...item, sizeBytes: String(source.length) }))
+  const inputs = new Map<string, string>()
   const startedA = Promise.withResolvers<void>()
   const startedB = Promise.withResolvers<void>()
   const abortedA = Promise.withResolvers<void>()
   const { calls, client } = stubClient({
     claim: async () => queue.shift() ?? null,
+    downloadInput: async ({ destination, job: item }) => {
+      inputs.set(destination, item.id)
+      await writeFile(destination, source)
+    },
     renew: async item => {
       calls.renewed.push(item.id)
       if (item.id === 'job-a') {
@@ -195,7 +204,8 @@ test('configured concurrency runs independent jobs with separate leases and surv
   let leaseLostAborted = false
   let siblingAborted: boolean | undefined
   const engine: CompressionEngine = async (input, { output, signal }) => {
-    const id = await readFile(input, 'utf8')
+    const id = inputs.get(input)
+    assert.deepEqual(await readFile(input), source)
     active++
     maxActive = Math.max(maxActive, active)
     try {
@@ -214,8 +224,8 @@ test('configured concurrency runs independent jobs with separate leases and surv
       await abortedA.promise
       await sleep(20)
       siblingAborted = signal.aborted
-      await writeFile(output, Buffer.alloc(100))
-      return 'encoded'
+      await writeFile(output, candidate)
+      return { normalized: 'image/webp' }
     } finally {
       active--
     }

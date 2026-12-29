@@ -172,19 +172,19 @@ test('worker enrollment validates task grants and worker lifecycle controls', ()
   assert.equal(compressionWorkerActionLabels.revoke, 'Revoke')
 })
 
-test('task availability reflects online unpaused workers and built-in support', () => {
+test('task availability reflects online external unpaused workers', () => {
   const workers = [
     { id: 'builtin', name: 'Built-in', tasks: ['image.compress'], online: true, paused: false },
     { id: 'external', name: 'External', tasks: ['image.compress', 'video.compress'], online: true, paused: false },
     { id: 'paused', name: 'Paused', tasks: ['video.compress'], online: true, paused: true },
     { id: 'offline', name: 'Offline', tasks: ['video.compress'], online: false, paused: false },
   ]
-  assert.equal(compressionWorkersForTask(workers, 'image.compress').length, 2)
+  assert.equal(compressionWorkersForTask(workers, 'image.compress').length, 1)
   assert.deepEqual(compressionWorkersForTask(workers, 'video.compress').map((worker) => worker.id), ['external'])
-  assert.equal(compressionAvailabilityLabel(workers, 'image.compress'), 'Built-in + 1 external online')
+  assert.equal(compressionAvailabilityLabel(workers, 'image.compress'), '1 external online')
   assert.equal(compressionAvailabilityLabel(workers, 'video.compress'), '1 external online')
   assert.equal(compressionAvailabilityLabel([workers[0]], 'video.compress'), 'Waiting for worker')
-  assert.equal(compressionAvailabilityLabel([workers[0]], 'image.compress'), 'Built-in online')
+  assert.equal(compressionAvailabilityLabel([workers[0]], 'image.compress'), 'Waiting for worker')
 })
 
 test('savings use integer byte math and dates fail safely', () => {

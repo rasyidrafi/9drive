@@ -1,21 +1,13 @@
-import { isAbsolute } from 'node:path'
+import { directProfiles } from '../modules/recovery/direct-profiles.js'
 
-export function recoveryDirectory(): string | undefined {
-  const root = process.env.MEDIA_RECOVERY_DIRECTORY?.trim()
-  return root !== undefined && isAbsolute(root) ? root : undefined
+export function recoveryDeliveryEnabled(): boolean {
+  return process.env.MEDIA_RECOVERY_ENABLED === 'true'
 }
 
 export function recoveryRestrictionsEnabled(): boolean {
-  return recoveryDirectory() !== undefined || process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS === 'true'
+  return recoveryDeliveryEnabled() || process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS === 'true'
 }
 
-export function workerRecoveryPolicy(env: NodeJS.ProcessEnv) {
-  const known = new Set(['gif', 'jpeg', 'png', 'webp', 'bmff'])
-  const requested = (env.MEDIA_RECOVERY_PROFILES ?? '').split(',').map(value => value.trim()).filter(value => value !== '')
-  if (requested.some(profile => !known.has(profile))) throw new Error('Invalid MEDIA_RECOVERY_PROFILES')
-  return { profiles: new Set(requested), partialGif: env.MEDIA_RECOVERY_PARTIAL_GIF === 'true' }
-}
-
-export function recoveryOriginalRetentionEnabled(): boolean {
-  return process.env.MEDIA_RECOVERY_ENABLED === 'true' || recoveryRestrictionsEnabled()
+export function workerRecoveryPolicy() {
+  return { profiles: new Set<string>(directProfiles), partialGif: true }
 }

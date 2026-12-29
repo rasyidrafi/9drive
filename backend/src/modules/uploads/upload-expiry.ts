@@ -53,8 +53,8 @@ export async function sweepPendingCancellations() {
       where: {
         cancelRequestedAt: { not: null },
         OR: [
-          { status: { in: ['google_busy', 's3_busy', 's3_sending'] }, s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_LEASE_MS) } },
-          { status: { in: ['uploading', 's3_ready', 's3_multipart'] }, OR: [{ s3UpdatedAt: null }, { s3UpdatedAt: { lt: new Date(Date.now() - cancelIntervalMs) } }] },
+          { status: 's3_busy', s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_LEASE_MS) } },
+          { status: 's3_multipart', OR: [{ s3UpdatedAt: null }, { s3UpdatedAt: { lt: new Date(Date.now() - cancelIntervalMs) } }] },
         ],
         ...cursorFilter(cancelAfter),
       },

@@ -1,7 +1,8 @@
-import { discard, isInsufficientDiskSpace, parseOutputOffset, type PutOutputOptions } from './client-protocol.js'
-import { receiveInput } from './client-transfer.js'
+import { workerCapacityCode } from '../workers/capacity.js'
+import { discard, parseOutputOffset, type PutOutputOptions } from './client-protocol.js'
+import { receiveInput, verifyOutputBody } from './client-transfer.js'
 
-export type TicketRequest = { action: 'input' } | { action: 'part' | 'ack'; offset: string }
+export type TicketRequest = { action: 'input' | 'verify' } | { action: 'part' | 'ack'; offset: string }
 type Ticket = (request: TicketRequest) => Promise<unknown>
 type DirectOptions = { ticket: Ticket; timeoutMs: number; signal: AbortSignal }
 
@@ -18,7 +19,7 @@ function signedUrl(value: unknown) {
 
 // WHY: Storage requests must never inherit API authentication, lease headers or redirects.
 async function storage(options: DirectOptions, { url, ...init }: RequestInit & { url: URL }) {
-  return await fetch(url, { ...init, credentials: 'omit', redirect: 'error',
+  return await fetch(url, { ...init, decompress: false, credentials: 'omit', redirect: 'error',
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]) })
 }
 
@@ -35,7 +36,32 @@ export async function downloadDirect(options: DirectOptions & { expected: bigint
     await receiveInput(response, options)
     return true
   } catch (error) {
-    if (isInsufficientDiskSpace(error)) throw error
+    if (workerCapacityCode(error)) throw error
+    options.signal.throwIfAborted()
+    return false
+  }
+}
+
+function verificationTicket(value: unknown, digest: string): value is { etag: string; sizeBytes: string; sha256: string } {
+  return record(value) && typeof value.etag === 'string' && value.etag !== '' &&
+    typeof value.sizeBytes === 'string' && /^[1-9]\d{0,17}$/.test(value.sizeBytes) &&
+    /^[a-f0-9]{64}$/.test(digest) && value.sha256 === digest
+}
+
+export async function verifyDirect(options: DirectOptions & { digest: string }) {
+  const ticket = await options.ticket({ action: 'verify' })
+  const url = signedUrl(ticket)
+  if (!url || !verificationTicket(ticket, options.digest) ||
+    !url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) return false
+  try {
+    const response = await storage(options, { url, headers: { 'If-Match': ticket.etag, 'Accept-Encoding': 'identity' } })
+    if (response.headers.get('etag') !== ticket.etag) {
+      await discard(response)
+      return false
+    }
+    return await verifyOutputBody(response, { expected: BigInt(ticket.sizeBytes), digest: options.digest })
+  } catch (error) {
+    if (workerCapacityCode(error)) throw error
     options.signal.throwIfAborted()
     return false
   }
@@ -49,7 +75,8 @@ export async function uploadDirect(options: DirectOptions & Pick<PutOutputOption
     const response = await storage(options, { url, method: 'PUT', body: new Uint8Array(options.chunk) })
     await discard(response)
     if (!response.ok) return null
-  } catch {
+  } catch (error) {
+    if (workerCapacityCode(error)) throw error
     options.signal.throwIfAborted()
     return null
   }

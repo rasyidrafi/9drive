@@ -17,7 +17,9 @@ const job = (source: any, overrides: Record<string, unknown> = {}) => ({ userId:
 
 test('owner listings expose only current scoped ready presentation metadata', async () => {
   const savedRoot = process.env.MEDIA_RECOVERY_DIRECTORY
+  const savedEnabled = process.env.MEDIA_RECOVERY_ENABLED
   const savedFind = prisma.mediaRecoveryJob.findMany
+  process.env.MEDIA_RECOVERY_ENABLED = 'true'
   process.env.MEDIA_RECOVERY_DIRECTORY = '/tmp'
   const a = file('a'), stale = file('stale'), other = file('other', { userId: 'other' })
   const calls: any[] = []
@@ -37,12 +39,17 @@ test('owner listings expose only current scoped ready presentation metadata', as
     assert.equal(calls[0].where.file.user.status, 'active')
     assert.equal(calls[0].where.status, 'READY')
     assert.equal(calls[0].take, 16)
-    process.env.MEDIA_RECOVERY_DIRECTORY = 'relative'
+    process.env.MEDIA_RECOVERY_ENABLED = 'false'
     assert.equal((await ownerPresentations('owner', [a])).size, 0)
     assert.equal(calls.length, 1)
+    process.env.MEDIA_RECOVERY_ENABLED = 'true'
+    assert.equal((await ownerPresentations('owner', [a])).get('a')?.mimeType, 'image/gif')
+    assert.equal(calls.length, 2)
   } finally {
     prisma.mediaRecoveryJob.findMany = savedFind
     if (savedRoot === undefined) delete process.env.MEDIA_RECOVERY_DIRECTORY
     else process.env.MEDIA_RECOVERY_DIRECTORY = savedRoot
+    if (savedEnabled === undefined) delete process.env.MEDIA_RECOVERY_ENABLED
+    else process.env.MEDIA_RECOVERY_ENABLED = savedEnabled
   }
 })

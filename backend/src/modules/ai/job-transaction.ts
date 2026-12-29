@@ -2,8 +2,6 @@ import type { Prisma, RegisteredWorker } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { workerTransaction } from '../workers/runtime.js'
-import { allowsExecutor } from '../workers/executor-mode.js'
-import { isBuiltinAiWorker } from './routing.js'
 
 type Tx = Prisma.TransactionClient
 
@@ -38,7 +36,7 @@ export async function inWorkerTransaction<T>(
     if (
       owner?.status !== 'active' ||
       owner.role !== 'admin' ||
-      !allowsExecutor(isBuiltinAiWorker(worker)) ||
+      worker.managedKey !== null ||
       !hasMatchingSession(worker, authenticated) ||
       worker.sessionExpiresAt == null ||
       worker.sessionExpiresAt <= (await databaseTime(tx))

@@ -1,94 +1,78 @@
-import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { createServer } from 'node:http'
-import { Readable } from 'node:stream'
-import { AbortMultipartUploadCommand, CreateMultipartUploadCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import { ListPartsCommand, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-test('S3 SDK streams fixed-length form parts over HTTP', async () => {
-  const lengths: number[] = []
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url!, 'http://localhost')
-    let bytes = 0
-    for await (const chunk of req) bytes += chunk.length
-    res.setHeader('Content-Type', 'application/xml')
-    if (req.method === 'POST' && url.searchParams.has('uploads')) {
-      return res.end('<CreateMultipartUploadResult><UploadId>fixture-upload</UploadId></CreateMultipartUploadResult>')
-    }
-    if (req.method === 'PUT' && url.searchParams.has('partNumber')) {
-      assert.equal(Number(req.headers['content-length']), bytes)
-      lengths.push(bytes)
-      res.setHeader('ETag', `"part-${lengths.length}"`)
-      return res.end()
-    }
-    if (req.method === 'POST' && url.searchParams.has('uploadId')) {
-      return res.end('<CompleteMultipartUploadResult><ETag>"complete"</ETag></CompleteMultipartUploadResult>')
-    }
-    res.statusCode = 500
-    res.end('<Error><Code>UnexpectedRequest</Code></Error>')
-  })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())))
-  const port = (server.address() as { port: number }).port
+test('direct sign and acknowledgement validate provider parts and replay without relaying media', async () => {
+  const { prisma } = await import('../src/config/prisma.js')
   const { encryptText } = await import('../src/utils/crypto.js')
-  const { prepareFormUpload } = await import('../src/modules/uploads/form-upload-stream.js')
-  const { uploadFormS3Object } = await import('../src/modules/uploads/form-s3-upload.js')
-  const size = 17 * 1024 * 1024 + 31
-  const source = Readable.from((async function* () {
-    for (let offset = 0; offset < size; offset += 64 * 1024) {
-      yield Buffer.alloc(Math.min(64 * 1024, size - offset), 0x61)
-    }
-  })(), { objectMode: false })
-  const expectedSha256 = createHash('sha256').update(Buffer.alloc(size, 0x61)).digest('hex')
-  const upload = await prepareFormUpload({ stream: source, expected: BigInt(size), max: BigInt(size), declaredMimeType: 'text/plain', expectedSha256 })
-  const config = {
-    bucket: 'bucket', region: 'us-east-1', endpoint: `http://127.0.0.1:${port}`, forcePathStyle: true,
-    accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test'),
+  const { signUploadPart, acknowledgeUploadPart } = await import('../src/modules/uploads/upload-route-direct.js')
+  const session = { id: 'upload', userId: 'owner', targetConnectedAccountId: 'account',
+    status: 's3_multipart', sizeBytes: 12n, s3Offset: 0n, s3PartSize: 8, s3UploadId: 'provider-upload',
+    s3Parts: { key: 'key', etags: [] as string[], checksums: [] as string[] }, s3UpdatedAt: new Date(), cancelRequestedAt: null }
+  const config = { connectedAccountId: 'account', bucket: 'bucket', region: 'us-east-1', endpoint: 'https://s3.example.test', forcePathStyle: true,
+    accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test') }
+  const replacements: Array<[object, string, unknown]> = []
+  function replace(object: object, key: string, value: unknown) {
+    replacements.push([object, key, Reflect.get(object, key)])
+    Reflect.set(object, key, value)
   }
-  await uploadFormS3Object(config as any, { key: 'key', body: upload.body, mimeType: upload.mimeType, size: BigInt(size), signal: new AbortController().signal })
-  upload.assertValidated()
-  assert.deepEqual(lengths, [8 * 1024 * 1024, 8 * 1024 * 1024, 1024 * 1024 + 31])
-}, 5000)
-
-test('even multi-terabyte declarations do not cause whole-part buffering', async () => {
-  const { encryptText } = await import('../src/utils/crypto.js')
-  const { uploadFormS3Object } = await import('../src/modules/uploads/form-s3-upload.js')
-  let produced = 0
-  const body = Readable.from((async function* () {
-    while (true) { produced++; yield Buffer.alloc(64 * 1024) }
-  })(), { objectMode: false, highWaterMark: 64 * 1024 })
-  let partLength = 0
-  let aborted = false
-  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: object) => {
-    if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'large' }
-    if (command instanceof UploadPartCommand) {
-      const { Body, ContentLength } = command.input
-      assert.ok(typeof ContentLength === 'number')
-      assert.ok(Body instanceof Readable)
-      partLength = ContentLength
-      const first = await Body.iterator({ destroyOnReturn: false }).next()
-      assert.ok(Buffer.isBuffer(first.value))
-      assert.equal(first.value.length, 64 * 1024)
-      throw new Error('stop after the first streamed chunk')
-    }
-    if (command instanceof AbortMultipartUploadCommand) { aborted = true; return {} }
-    assert.fail(`unexpected command ${command.constructor.name}`)
+  onTestFinished(() => { for (const [object, key, value] of replacements.reverse()) Reflect.set(object, key, value) })
+  replace(prisma.uploadSession, 'findFirst', async ({ where }: any) => where.userId === session.userId ? { ...session } : null)
+  let connected = true
+  replace(prisma.connectedAccount, 'findFirst', async ({ where }: any) => connected && where.id === 'account' && where.userId === 'owner' && where.status === 'connected' ? { id: 'account' } : null)
+  replace(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: any) => {
+    assert.equal(where.userId, 'owner'); assert.equal(where.status, 'active'); return config
   })
-  const config = {
-    bucket: 'bucket', region: 'us-east-1', endpoint: 'http://127.0.0.1', forcePathStyle: true,
-    accessKeyIdEncrypted: encryptText('test'), secretAccessKeyEncrypted: encryptText('test'),
-  }
-  const fiveTiB = 5n * 1024n * 1024n * 1024n * 1024n
-  await assert.rejects(uploadFormS3Object(config as any, { key: 'key', body, mimeType: 'text/plain', size: fiveTiB, signal: new AbortController().signal }), /first streamed chunk/)
-  body.destroy()
-  assert.ok(partLength > 500 * 1024 * 1024)
-  assert.ok(produced < 10, `buffered ${produced} chunks`)
-  assert.equal(aborted, true)
-}, 5000)
-
-afterEach(() => { mock.restore() })
+  replace(prisma.uploadSession, 'updateMany', async ({ where, data }: any) => {
+    if (where.status !== session.status || where.s3Offset !== session.s3Offset || where.s3UpdatedAt?.getTime() !== session.s3UpdatedAt.getTime()) return { count: 0 }
+    Object.assign(session, data)
+    return { count: 1 }
+  })
+  const checksum = 'a'.repeat(64)
+  let providerChecksum = Buffer.from(checksum, 'hex').toString('base64')
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: any) => {
+    assert.ok(command instanceof ListPartsCommand)
+    assert.ok(!('Body' in command.input))
+    return { Parts: [{ PartNumber: 1, Size: 8, ChecksumSHA256: providerChecksum, ETag: 'etag' }] } as never
+  })
+  onTestFinished(() => send.mockRestore())
+  let result: any
+  const response = { json(value: unknown) { result = value; return this } }
+  const request = (offset: number, bytes: number, sha256 = checksum) => ({ params: { id: 'upload' }, user: { id: 'owner', sessionId: 'auth' }, body: { offset, bytes, sha256 } })
+  await signUploadPart(request(0, 8) as never, response as never)
+  const signed = new URL(result.url)
+  assert.equal(signed.protocol, 'https:')
+  assert.match(signed.searchParams.get('X-Amz-SignedHeaders')!, /content-length/)
+  assert.equal(result.headers['x-amz-checksum-sha256'], providerChecksum)
+  providerChecksum = 'incorrect'
+  await assert.rejects(acknowledgeUploadPart(request(0, 8) as never, response as never), { code: 'UPLOAD_PART_MISMATCH' })
+  assert.equal(session.s3Offset, 0n)
+  providerChecksum = Buffer.from(checksum, 'hex').toString('base64')
+  await acknowledgeUploadPart(request(0, 8) as never, response as never)
+  assert.equal(result.offset, '8')
+  await acknowledgeUploadPart(request(0, 8) as never, response as never)
+  assert.equal(result.offset, '8')
+  await assert.rejects(acknowledgeUploadPart(request(0, 8, 'b'.repeat(64)) as never, response as never), { code: 'UPLOAD_OFFSET_MISMATCH' })
+  await signUploadPart(request(8, 4) as never, response as never)
+  assert.equal(new URL(result.url).searchParams.get('partNumber'), '2')
+  connected = false
+  await assert.rejects(signUploadPart(request(8, 4) as never, response as never), { code: 'ACCOUNT_DISCONNECTED' })
+  connected = true
+  session.cancelRequestedAt = new Date() as never
+  await assert.rejects(signUploadPart(request(8, 4) as never, response as never), { code: 'UPLOAD_SESSION_BUSY' })
+  session.cancelRequestedAt = null
+  session.s3Parts = { key: 'key', etags: ['legacy'] } as never
+  await assert.rejects(signUploadPart(request(8, 4) as never, response as never), { code: 'UPLOAD_SESSION_EXPIRED' })
+  const foreign = { ...request(8, 4), user: { id: 'other', sessionId: 'auth' } }
+  await assert.rejects(signUploadPart(foreign as never, response as never), { code: 'UPLOAD_SESSION_EXPIRED' })
+  session.sizeBytes = 3n
+  session.s3Offset = 0n
+  session.s3Parts = { key: 'key', etags: [], checksums: [] }
+  await signUploadPart(request(0, 3) as never, response as never)
+  assert.equal(new URL(result.url).searchParams.get('partNumber'), '1')
+})

@@ -1,4 +1,5 @@
 export default class Hls {
+  static DefaultConfig = { loader: class {} }
   static isSupported() { return true }
   static Events = { MANIFEST_PARSED: 'manifest', LEVEL_SWITCHED: 'switch', ERROR: 'error' }
   static ErrorTypes = { NETWORK_ERROR: 'network' }

@@ -1,24 +1,20 @@
 import { advertisedProfiles, type CompressionProfile } from './profiles.js'
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import type { ProcessingResources } from '../workers/host-resources.js'
-import { mediaConfig } from '../../config/media.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { tokenHash, workerTransaction } from '../workers/runtime.js'
 import { type CompressionTask, compressionTasks } from './policy.js'
-import { allowsExecutor } from '../workers/executor-mode.js'
+import { builtinRoutingId } from './routing.js'
 
 export type Worker = { id: string; userId: string | null; tasks: string[] }
 
 // WHY: Heartbeat freshness only gates claims; independent leases let jobs finish.
 export const WORKER_ONLINE_MS = 45_000
 
-export const builtinId = 'builtin'
-const builtinName = 'Built-in'
 const acceptedTasks = new Set<string>(compressionTasks)
-const MIN_TOKEN_LENGTH = 32
 const MAX_TOKEN_LENGTH = 512
 const WORKER_TOKEN_BYTES = 32
 const MAX_WORKER_NAME_LENGTH = 80
@@ -38,10 +34,6 @@ export function denied(): never {
 
 export function isCompressionTask(value: unknown): value is CompressionTask {
   return typeof value === 'string' && acceptedTasks.has(value)
-}
-
-export function isBuiltinWorker(worker: Worker): boolean {
-  return worker.id === builtinId && worker.userId === null
 }
 
 export function parseStoredTasks(value: unknown): string[] {
@@ -82,48 +74,9 @@ export function normalizeConcurrency(value: unknown): number {
   return value
 }
 
-let builtinState = {
-  timestamp: 0,
-  tasks: ['image.compress'] as string[],
-  capacity: 1,
-  capabilities: null as Prisma.InputJsonObject | null,
-  resources: null as ProcessingResources | null,
-}
-
-export function builtinStatus() {
-  const online =
-    allowsExecutor(true) && builtinState.timestamp > 0 && Date.now() - builtinState.timestamp < WORKER_ONLINE_MS
-  return {
-    online,
-    tasks: [...builtinState.tasks],
-    capacity: builtinState.capacity,
-    capabilities: builtinState.capabilities,
-    resources: builtinState.resources,
-    lastSeenAt: builtinState.timestamp ? new Date(builtinState.timestamp).toISOString() : null,
-  }
-}
-
-function builtinToken(): string | null {
-  const secret = mediaConfig.compressionToken
-  if (secret == null || secret.length < MIN_TOKEN_LENGTH || secret.length > MAX_TOKEN_LENGTH)
-    return null
-  return secret
-}
-
-function tokensMatch(left: string, right: string): boolean {
-  return timingSafeEqual(Buffer.from(tokenHash(left)), Buffer.from(tokenHash(right)))
-}
-
 export async function authenticate(token: string): Promise<Worker> {
   if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_LENGTH) denied()
 
-  const secret = builtinToken()
-  if (secret !== null && tokensMatch(token, secret)) {
-    if (!allowsExecutor(true)) denied()
-    return { id: builtinId, userId: null, tasks: [...builtinState.tasks] }
-  }
-
-  if (!allowsExecutor(false)) denied()
 
   return await authenticateExternal(token)
 }
@@ -145,7 +98,7 @@ async function authenticateExternal(token: string): Promise<Worker> {
   })
   if (
     !hasActiveOwnerCredential(row) ||
-    row.id === builtinId ||
+    row.id === builtinRoutingId ||
     row.credentialHash !== credentialHash
   )
     denied()
@@ -195,11 +148,7 @@ export async function heartbeat(
   if (advertisedProfiles(capabilities).length === 0) validationError()
   const reported = inputTasks(tasks)
   const capacity = normalizeConcurrency(concurrency)
-  if (isBuiltinWorker(worker)) {
-    builtinState = { timestamp: Date.now(), tasks: reported, capacity, capabilities: (capabilities ?? null) as Prisma.InputJsonObject | null, resources: resources ?? null }
-    return
-  }
-  if (worker.userId == null || worker.userId === '' || worker.id === builtinId) denied()
+  if (worker.userId == null || worker.userId === '' || worker.id === builtinRoutingId) denied()
   const userId = worker.userId
   const workerId = worker.id
 
@@ -251,9 +200,9 @@ export async function listWorkers(userId: string): Promise<WorkerView[]> {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   })
   const now = Date.now()
-  const external = rows.flatMap((row) => {
+  return rows.flatMap((row) => {
     const grants = parseStoredTasks(row.compressionGrants)
-    if (grants.length === 0 || row.id === builtinId) return []
+    if (grants.length === 0 || row.id === builtinRoutingId) return []
     const advertised = parseStoredTasks(row.compressionTasks)
     const tasks = advertised.filter((task) => grants.includes(task))
     const paused = row.status === 'paused'
@@ -268,11 +217,6 @@ export async function listWorkers(userId: string): Promise<WorkerView[]> {
       },
     ]
   })
-  const state = builtinStatus()
-  return [
-    { id: builtinId, name: builtinName, online: state.online, paused: false, tasks: state.tasks, ...(state.capabilities ? { profiles: advertisedProfiles(state.capabilities) } : {}) },
-    ...external,
-  ]
 }
 
 export async function register(

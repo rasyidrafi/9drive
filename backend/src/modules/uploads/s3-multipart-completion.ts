@@ -102,7 +102,7 @@ export async function finalize(
         Key: manifest.key,
         UploadId: uploadIdOf(session),
         MultipartUpload: {
-          Parts: manifest.etags.map((ETag, index) => ({ ETag, PartNumber: index + 1 })),
+          Parts: manifest.etags.map((ETag, index) => ({ ETag, PartNumber: index + 1, ChecksumSHA256: manifest.unreported ? undefined : manifest.checksums.at(index) })),
         },
       }),
       { abortSignal },

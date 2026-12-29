@@ -4,7 +4,7 @@ import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { isModelAgnosticTask, taskOrder, type AiPolicy, type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker } from './machine-learning'
+import { isModelAgnosticTask, taskOrder, type AiPolicy, type AiPolicyTask, type AiProfile, type ImageWorker } from './machine-learning'
 import { PolicyTaskRow } from './settings-ml-policy-row'
 import { usePolicyEditor, type PolicyEditor } from './settings-ml-policy-state'
 import type { Snapshot } from './settings-ml-snapshot'
@@ -12,13 +12,12 @@ import type { Snapshot } from './settings-ml-snapshot'
 const TEXT_HEIGHT = 14
 const BADGE_HEIGHT = 24
 
-function PolicyTaskGroup({ title, anyModel, rows, editor, workers, builtins, profiles }: {
+function PolicyTaskGroup({ title, anyModel, rows, editor, workers, profiles }: {
   title: string
   anyModel: boolean
   rows: AiPolicyTask[]
   editor: PolicyEditor
   workers: ImageWorker[] | null
-  builtins: Builtins | null
   profiles: readonly AiProfile[]
 }) {
   const [expanded, setExpanded] = useState(() => new Set<AiPolicyTask['task']>())
@@ -35,16 +34,15 @@ function PolicyTaskGroup({ title, anyModel, rows, editor, workers, builtins, pro
   return <div>
     <SettingsSectionHeader title={title} />
     <ul className={anyModel ? 'ai-policy-list ai-policy-grid' : 'ai-policy-list'}>
-      {rows.map(row => <PolicyTaskRow key={row.task} row={row} editor={editor} workers={workers} builtins={builtins} profiles={profiles}
+      {rows.map(row => <PolicyTaskRow key={row.task} row={row} editor={editor} workers={workers} profiles={profiles}
         expanded={expanded.has(row.task)} onToggle={() => toggle(row.task)} />)}
     </ul>
   </div>
 }
 
-function PolicyForm({ editor, workers, builtins, profiles }: {
+function PolicyForm({ editor, workers, profiles }: {
   editor: PolicyEditor
   workers: ImageWorker[] | null
-  builtins: Builtins | null
   profiles: readonly AiProfile[]
 }) {
   const draft = editor.draft
@@ -53,8 +51,8 @@ function PolicyForm({ editor, workers, builtins, profiles }: {
   const specific = draft.tasks.filter(row => !isModelAgnosticTask(row.task))
   return <form className="storage-stack" autoComplete="off" onSubmit={(event) => { void editor.commands.save(event) }}>
     <fieldset className="storage-stack" disabled={editor.disabled}>
-      <PolicyTaskGroup title="AI features" anyModel rows={workerSelected} editor={editor} workers={workers} builtins={builtins} profiles={profiles} />
-      <PolicyTaskGroup title="Advanced AI features" anyModel={false} rows={specific} editor={editor} workers={workers} builtins={builtins} profiles={profiles} />
+      <PolicyTaskGroup title="AI features" anyModel rows={workerSelected} editor={editor} workers={workers} profiles={profiles} />
+      <PolicyTaskGroup title="Advanced AI features" anyModel={false} rows={specific} editor={editor} workers={workers} profiles={profiles} />
       {editor.withdrawing && <p className="storage-meta">Turning off automatic processing stops the affected automatic jobs. It does not erase saved results.</p>}
     </fieldset>
     <SettingsFormActions>
@@ -83,8 +81,7 @@ function PolicyLoading() {
   </LoadingRegion>
 }
 
-export function AutomaticPolicyPanel({ snapshot, workers, builtins, profiles, onSaved }: {
-  builtins: Builtins | null
+export function AutomaticPolicyPanel({ snapshot, workers, profiles, onSaved }: {
   snapshot: Snapshot<AiPolicy>
   workers: ImageWorker[] | null
   profiles: readonly AiProfile[]
@@ -98,6 +95,6 @@ export function AutomaticPolicyPanel({ snapshot, workers, builtins, profiles, on
     {editor.failed && <div className="storage-row"><StorageNotice feedback={{ text: editor.data !== null ? 'Could not refresh automatic processing. Showing the last known settings — saving is paused until a refresh succeeds.' : 'Could not load automatic processing settings.', error: true }} /><Button type="button" variant="outline" size="sm" loading={editor.loading} onClick={editor.reload}>Retry</Button></div>}
     <StorageNotice feedback={editor.feedback} />
     {editor.stale && <p role="alert">The saved settings changed while you were editing. Reset changes to load the current version before editing again.</p>}
-    {draft && <PolicyForm editor={editor} workers={workers} builtins={builtins} profiles={profiles} />}
+    {draft && <PolicyForm editor={editor} workers={workers} profiles={profiles} />}
   </section>
 }

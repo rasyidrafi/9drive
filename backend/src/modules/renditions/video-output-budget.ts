@@ -1,7 +1,7 @@
 import { mediaConfig } from '../../config/media.js'
 import { HLS_AUDIO_BITRATE, HLS_SEGMENT_SECONDS, hlsVideoBitrate } from './video-hls-policy.js'
-import { BITS_PER_BYTE } from './video-source.js'
 
+const BITS_PER_BYTE = 8
 const MAX_VIDEO_FILE_BYTES = 17_179_869_184
 const MAX_VIDEO_TOTAL_BYTES = 34_359_738_368
 export const MAX_VIDEO_OUTPUT_FILES = 7_300

@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 project="nine-e2e-$(date +%s)-$$-$RANDOM"
+export FIXTURE_THUMBNAIL_ID="$(openssl rand -hex 16)" FIXTURE_COMPRESSION_ID="$(openssl rand -hex 16)"
+export FIXTURE_PROCESSING_ID="$(openssl rand -hex 16)" FIXTURE_RECOVERY_ID="$(openssl rand -hex 16)"
+export SECOND_THUMBNAIL_ID="$(openssl rand -hex 16)" SECOND_PROCESSING_ID="$(openssl rand -hex 16)" SECOND_RECOVERY_ID="$(openssl rand -hex 16)"
 files=(-f compose.yaml)
 case ${1:-core} in
   core) ;;
@@ -19,15 +22,14 @@ trap cleanup EXIT
 compose build
 if [[ ${1:-core} == core ]]; then
   compose up --wait --wait-timeout 150 frontend
+  compose up -d --no-deps worker-seed media-worker compression-worker processing-worker recovery-coordinator recovery-worker rendition-image rendition-video
   compose run --rm --no-deps -T browser
   exit 0
 fi
 compose up --wait --wait-timeout 150 frontend ai-redis
+compose up -d --no-deps worker-seed media-worker compression-worker processing-worker recovery-coordinator recovery-worker rendition-image rendition-video
 if [[ $1 == visual ]]; then
-  for fixture in ai-fixture.mjs face-fixture.mjs worker-smoke.mjs; do
-    compose cp "$fixture" "backend:/app/$fixture"
-  done
-  compose exec -T --workdir /app -e FIXTURE_PASSWORD="$(openssl rand -hex 24)" backend bun worker-smoke.mjs visual
+  FIXTURE_PASSWORD="$(openssl rand -hex 24)" compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun worker-smoke.mjs visual
   exit 0
 fi
 if [[ $1 == vector || $1 == people ]]; then
@@ -37,6 +39,7 @@ if [[ $1 == vector || $1 == people ]]; then
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
 UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
 SQL
+  compose up -d --no-deps second-seed second-thumbnail second-processing second-coordinator second-recovery
   vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun vector-smoke.mjs "$1"; }
   if [[ $1 == people ]]; then
     vector_test people
@@ -63,12 +66,12 @@ fi
 # Run transactional tests against a second schema in this stack only. Use
 # the test DB container's loopback, never a host port or inherited DB URL.
 compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -e "CREATE DATABASE ai_job_test"'
-# Keep the digest fixture in the test sidecar, never in the built image.
+# The grouping test calls the worker engine inside this disposable test sidecar.
 # Stream fixtures instead of bind-mounting checkout paths on the daemon host.
 mysql_container=$(compose ps -q mysql)
 fixture_profiles=$(compose exec -T backend printenv AI_PROFILES)
 test_image=$(compose images -q backend)
-tar -C .. -cf - contracts/ai/profile-digests.fixture.json -C backend tests/ai/{ai-jobs.test,face-fixture,vector-fixture}.ts | \
+tar -C .. -cf - contracts/ai/profile-digests.fixture.json -C backend src/modules/ai/people-remote-engine.ts tests/ai/{ai-jobs.test,face-fixture,vector-fixture}.ts | \
   docker run --rm -i --network "container:$mysql_container" \
   --memory 3g --memory-reservation 2g --memory-swap 3g --cpus 2 --pids-limit 128 \
   -e DATABASE_URL=mysql://root:disposable-test-only@127.0.0.1:3306/ai_job_test \
@@ -88,6 +91,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=frontend' \
   -out "$certdir/frontend.crt" 2>/dev/null
 compose exec -T frontend sh -c 'umask 077; cat >/tmp/frontend.key' < "$certdir/frontend.key"
 compose exec -T frontend sh -c 'cat >/test-trust/frontend.crt; chmod 644 /test-trust/frontend.crt' < "$certdir/frontend.crt"
+compose exec -T frontend sh -c 'cat /test-trust/frontend.crt /s3-trust/ca.crt > /test-trust/fixture-ca-bundle.crt; chmod 644 /test-trust/fixture-ca-bundle.crt'
 compose exec -T frontend sh -ec 'cat >/etc/nginx/conf.d/test-tls.conf; nginx -t; nginx -s reload' <<'NGINX'
 server {
   listen 443 ssl;

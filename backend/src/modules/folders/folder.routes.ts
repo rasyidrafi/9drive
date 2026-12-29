@@ -1,3 +1,4 @@
+import { ownerFileStatus } from '../uploads/integrity.js'
 import type { Prisma } from '@prisma/client'
 import { type Response, Router } from 'express'
 import { z } from 'zod'
@@ -219,7 +220,7 @@ async function deleteFolder(req: AuthRequest, res: Response) {
   const deletedAt = new Date()
   await prisma.$transaction([
     prisma.file.updateMany({
-      where: { userId, status: 'active', folderId: { in: folderIds } },
+      where: { userId, status: ownerFileStatus, folderId: { in: folderIds } },
       data: { status: 'deleted', deletedAt, providerMissing: false },
     }),
     prisma.aiCanonicalPreview.deleteMany({ where: { userId, file: { folderId: { in: folderIds }, status: 'deleted', deletedAt } } }),

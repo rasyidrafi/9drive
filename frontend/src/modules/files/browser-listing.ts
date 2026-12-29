@@ -9,6 +9,7 @@ import { useFilePages } from '@/lib/use-file-pages'
 import { useStarredFiles } from '@/lib/use-starred-files'
 import { emptyFiles, emptyFolders, folderBreadcrumbsFor, visibleFolders } from './folders'
 import { fetchFiles, fetchFolders, hasFileId, type FileActionTarget } from './mapping'
+import { useUploadVerification } from './use-upload-verification'
 import { useNumberedFileLocation } from './numbered-pagination'
 
 export type BrowserView = 'drive' | 'recent' | 'starred' | 'search'
@@ -85,10 +86,11 @@ export function useBrowserFiles(location: ReturnType<typeof useBrowserLocation>)
   const { page, error: filesError, pending, reload: loadFiles, sentinel, loadMore, loadingMore, moreError } =
     useFilePages({ path: waitingForStars ? null : requestPath, counts: atDriveRoot, load: fetchFiles })
   const { listing, total, hasNextCursor } = filePageDetails(page)
-  const files = useMemo(
+  const visibleFiles = useMemo(
     () => starredOnly ? listing.filter((file) => hasFileId(file) && stars?.has(file.id) === true) : listing,
     [listing, starredOnly, stars],
   )
+  const files = useUploadVerification(visibleFiles)
   const loadingFiles = pending || (waitingForStars && starsLoading)
   const fileSlots = useBrowserFileSlots({ location, loadingFiles, filesError, starsAvailable: stars !== null, count: files.length })
   useEffect(() => {

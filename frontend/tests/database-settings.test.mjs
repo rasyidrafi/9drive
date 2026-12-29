@@ -38,41 +38,20 @@ afterAll(async () => {
   dom?.window.close()
 })
 
-const button = (label) => [...container.querySelectorAll('button')].find((node) => node.textContent.trim() === label)
-
-test('database backup and restore use compact rows with a button-triggered file picker', async () => {
-  container = document.body.appendChild(document.createElement('div'))
-  root = createRoot(container)
-  await act(async () => root.render(createElement(DatabaseSettings)))
-
-  assert.ok(container.querySelector('.storage-columns') === null)
-  assert.ok(container.querySelector('section[aria-label="Download a backup"]'))
-  assert.ok(container.querySelector('section[aria-label="Restore a backup"]'))
-  assert.ok(button('Download backup'))
-  assert.equal(button('Restore backup').disabled, true)
-
-  const input = container.querySelector('input[type="file"][accept=".db"]')
-  assert.ok(input)
-  assert.ok(input.classList.contains('hidden'))
-  let pickerOpened = 0
-  input.click = () => { pickerOpened++ }
-  await act(async () => button('Choose file').click())
-  assert.equal(pickerOpened, 1)
-
-  const backup = new dom.window.File(['SQLite format 3\0'], 'backup.db', {
-    type: 'application/octet-stream',
-  })
-  Object.defineProperty(input, 'files', { configurable: true, value: [backup] })
-  await act(async () => {
-    input.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
-
-  assert.match(container.textContent, /Backup file: backup\.db/)
-  assert.ok(button('Change file'))
-  assert.equal(button('Restore backup').disabled, false)
-  await act(async () => button('Restore backup').click())
-  assert.match(container.querySelector('dialog')?.textContent ?? '', /Restore database backup\?/)
-  assert.match(container.querySelector('dialog')?.textContent ?? '', /backup\.db/)
-  await act(async () => button('Cancel').click())
-  assert.ok(container.querySelector('dialog') === null)
+test('database settings describe out-of-band MySQL backups without binary transfer controls', async () => {
+  const requests = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (...args) => { requests.push(args); throw new Error('Unexpected request') }
+  try {
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+    await act(async () => root.render(createElement(DatabaseSettings)))
+    assert.match(container.textContent, /MySQL backups and restores are managed outside 9Drive/)
+    assert.match(container.textContent, /metadata, not files stored in S3/)
+    assert.ok(container.querySelector('input[type="file"]') === null)
+    assert.ok(container.querySelector('button') === null)
+    assert.deepEqual(requests, [])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })

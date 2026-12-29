@@ -3,11 +3,9 @@ import assert from 'node:assert/strict'
 import { selectAdaptiveFaceCandidates } from '../../src/modules/ai/frame-face-selection.js'
 import { selectFrames } from '../../src/modules/ai/frame-selection.js'
 import {
-  faceResponseBytes,
   fitAdaptiveFaceCandidates,
   MAX_FACE_BINARY_BYTES,
   MAX_FACE_FRAME_BYTES,
-  MAX_FACE_RESPONSE_BYTES,
   withinBudgets,
 } from '../../src/modules/ai/frame-wire.js'
 import type { Frame } from '../../src/modules/media-frames/sample.js'
@@ -95,9 +93,6 @@ test('wire fit enforces binary boundary and matches the input route JSON body si
   assert.equal(fitted.length, 5)
   assert.equal(fitted.reduce((total, frame) => total + frame.encoded.length, 0), MAX_FACE_BINARY_BYTES)
   assert.ok(withinBudgets(fitted))
-  const actualRouteBody = Buffer.from(JSON.stringify({ frames: fitted.map(({ encoded: bytes }) => bytes.toString('base64')) }))
-  assert.equal(faceResponseBytes(fitted.map(({ encoded: bytes }) => bytes)), actualRouteBody.byteLength)
-  assert.ok(actualRouteBody.byteLength <= MAX_FACE_RESPONSE_BYTES)
 
   const overLimit = [...boundary.slice(0, 4), encoded(4, MAX_FACE_BINARY_BYTES - 4 * MAX_FACE_FRAME_BYTES + 1, 1000)]
   const reduced = fitAdaptiveFaceCandidates(overLimit, {

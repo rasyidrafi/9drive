@@ -318,8 +318,8 @@
           "Worker — Processing"
         ],
         "operationId": "processingInput",
-        "summary": "Stream the leased job input",
-        "description": "Full mode: Returns the exact raw input bytes with Content-Length equal to the claimed `inputBytes`, application/octet-stream and identity content encoding. Stream with bounded chunks and discard partial files on error. Range mode requires ai.preview rangeInput:true, a single explicit range, up to 12 requests and 8 MiB total per attempt.",
+        "summary": "Obtain a lease-scoped direct input ticket",
+        "description": "Returns JSON for a short-lived S3 GET, never media bytes. For ai.preview range mode supply a single Range; repeat the exact signed Range and If-Match on the storage request.",
         "security": [
           {
             "bearerAuth": []
@@ -357,46 +357,16 @@
               "type": "string",
               "pattern": "^bytes=[0-9]+-[0-9]+$"
             }
-          },
-          {
-            "name": "X-9Drive-Input",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "s3"
-              ]
-            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Raw input stream with exact Content-Length equal to inputBytes.",
-            "headers": {
-              "X-9Drive-Input": {
-                "description": "s3 indicates a short-lived storage ticket instead of bytes.",
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "s3"
-                  ]
-                }
-              }
-            },
+            "description": "Signed HTTPS input ticket; X-9Drive-Input is s3.",
             "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "url"
-                  ],
+                  "additionalProperties": false,
                   "properties": {
                     "url": {
                       "type": "string",
@@ -405,7 +375,10 @@
                     "etag": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "required": [
+                    "url"
+                  ]
                 }
               }
             }
@@ -449,25 +422,6 @@
               }
             }
           },
-          "206": {
-            "description": "Exact requested bytes, identity encoding.",
-            "headers": {
-              "Content-Range": {
-                "required": true,
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
           "416": {
             "description": "Invalid or unavailable range or transfer budget exhausted."
           }
@@ -475,13 +429,13 @@
       }
     },
     "/api/worker/v2/processing/jobs/{id}/output/{name}": {
-      "put": {
+      "post": {
         "tags": [
           "Worker — Processing"
         ],
         "operationId": "processingUploadOutput",
-        "summary": "Upload one individual flat output file as a raw stream",
-        "description": "Uploads raw bytes for one flat file into the job workspace using the exact required Content-Length. No multipart, archive, base64 or JSON envelope is accepted, and Transfer-Encoding chunked is not allowed. Limits: 1 GiB per file, 4 GiB total and 64 files per job except video.rendition (at most 16 GiB per file, 32 GiB total, 7300 files). Response is exactly `{}`.",
+        "summary": "Sign or acknowledge an individual direct S3 artifact",
+        "description": "Declare byte length and SHA-256, PUT the returned signed capability directly to storage, then acknowledge the same declaration. API receives no media bytes. PUT capabilities expire within the authorizing lease window and last at most 45 seconds.",
         "security": [
           {
             "bearerAuth": []
@@ -521,39 +475,67 @@
               "maxLength": 2048,
               "pattern": "^\\S+$"
             }
-          },
-          {
-            "name": "Content-Length",
-            "in": "header",
-            "required": true,
-            "description": "Exact raw byte length of the single flat output file. Transfer-Encoding chunked, multipart and JSON/archive envelopes are not accepted.",
-            "schema": {
-              "type": "string",
-              "pattern": "^[0-9]{1,20}$"
-            }
           }
         ],
         "requestBody": {
           "required": true,
-          "description": "Raw individual file bytes with exact Content-Length.",
           "content": {
-            "application/octet-stream": {
+            "application/json": {
               "schema": {
-                "type": "string",
-                "format": "binary"
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "sign",
+                      "ack"
+                    ]
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "action",
+                  "bytes",
+                  "digest"
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Output file stored in the job workspace.",
+            "description": "Signed PUT capability.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProcessingMutationResponse"
-                },
-                "example": {}
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "headers"
+                  ]
+                }
               }
             }
           },
@@ -605,6 +587,9 @@
                 }
               }
             }
+          },
+          "204": {
+            "description": "Artifact acknowledged after storage metadata and lease checks."
           }
         }
       }
@@ -1536,8 +1521,14 @@
     "/api/system/ai/profiles": {
       "get": {
         "operationId": "listAiProfiles",
-        "tags": ["Admin — Jobs"],
-        "security": [{ "humanAdmin": [] }],
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Approved and owner-visible historical AI profiles.",
@@ -1546,11 +1537,15 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["profiles"],
+                  "required": [
+                    "profiles"
+                  ],
                   "properties": {
                     "profiles": {
                       "type": "array",
-                      "items": { "$ref": "#/components/schemas/AiProfile" }
+                      "items": {
+                        "$ref": "#/components/schemas/AiProfile"
+                      }
                     }
                   }
                 }
@@ -1563,8 +1558,14 @@
     "/api/system/ai/vector/search": {
       "post": {
         "operationId": "searchAiVectors",
-        "tags": ["Admin — Jobs"],
-        "security": [{ "humanAdmin": [] }],
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
         "description": "Optional similarity search in the profile of one owned, eligible published result. Scores are comparable only within that profile and are not identity probabilities.",
         "requestBody": {
           "required": true,
@@ -1573,11 +1574,26 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["resultId", "slot", "limit"],
+                "required": [
+                  "resultId",
+                  "slot",
+                  "limit"
+                ],
                 "properties": {
-                  "resultId": { "type": "string", "format": "uuid" },
-                  "slot": { "type": "integer", "minimum": 0, "maximum": 15 },
-                  "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                  "resultId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "slot": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 15
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
                 }
               }
             }
@@ -1591,21 +1607,43 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["profileId", "matches"],
+                  "required": [
+                    "profileId",
+                    "matches"
+                  ],
                   "properties": {
-                    "profileId": { "type": "string" },
+                    "profileId": {
+                      "type": "string"
+                    },
                     "matches": {
                       "type": "array",
                       "maxItems": 100,
                       "items": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["resultId", "fileId", "slot", "score"],
+                        "required": [
+                          "resultId",
+                          "fileId",
+                          "slot",
+                          "score"
+                        ],
                         "properties": {
-                          "resultId": { "type": "string", "format": "uuid" },
-                          "fileId": { "type": "string", "format": "uuid" },
-                          "slot": { "type": "integer", "minimum": 0, "maximum": 15 },
-                          "score": { "type": "number" }
+                          "resultId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "fileId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "slot": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 15
+                          },
+                          "score": {
+                            "type": "number"
+                          }
                         }
                       }
                     }
@@ -1614,8 +1652,12 @@
               }
             }
           },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "503": { "description": "Source index unavailable." }
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Source index unavailable."
+          }
         }
       }
     },
@@ -1677,7 +1719,13 @@
           },
           "409": {
             "description": "Policy version or effective-boundary conflict. Read the current policy before retrying.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -1724,15 +1772,39 @@
     "/api/system/ai/files/{fileId}/results": {
       "get": {
         "operationId": "listFileAiResults",
-        "tags": ["Admin — Jobs"],
-        "security": [{ "humanAdmin": [] }],
-        "parameters": [{ "in": "path", "name": "fileId", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "tags": [
+          "Admin — Jobs"
+        ],
+        "security": [
+          {
+            "humanAdmin": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fileId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Tasks with jobs and allowlisted published outputs. multiFrame belongs to each job's published result.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FileResults" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileResults"
+                }
+              }
+            }
           },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
@@ -2066,7 +2138,17 @@
       }
     },
     "/api/worker/v2/ai/session": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "post": {
         "tags": [
           "Worker — Enrollment & Session"
@@ -2127,7 +2209,17 @@
       }
     },
     "/api/worker/v2/ai/heartbeat": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "post": {
         "tags": [
           "Worker — Enrollment & Session"
@@ -2249,7 +2341,17 @@
       }
     },
     "/api/worker/v2/ai/claim": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "post": {
         "tags": [
           "Worker — Jobs"
@@ -2350,7 +2452,6 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/renew": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2459,7 +2560,6 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/fail": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2573,7 +2673,6 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/complete": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
         {
           "$ref": "#/components/parameters/JobId"
@@ -2698,8 +2797,16 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/input": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
       "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        },
         {
           "$ref": "#/components/parameters/JobId"
         }
@@ -2709,8 +2816,8 @@
           "Worker — Jobs"
         ],
         "operationId": "getWorkerJobInput",
-        "summary": "Fetch private WebP frames for a leased job",
-        "description": "Requires session bearer + `X-Worker-Lease`. The claim describes each frame. Inspect the response Content-Type: one raw WebP or a JSON array under frames. Adaptive faces use up to 12 short animation displays or 8 longer animation/video samples; other tasks use at most four frames and captioning one. Each metadata-stripped frame is at most 2 MiB. Never returns originals or URLs. The live lease, current session, exact grant, worker/owner and active file version are re-checked before and after rendering. Discard partial bytes on disconnect.",
+        "summary": "Get direct WebP artifact descriptors for a leased job",
+        "description": "Returns direct WebP artifact descriptors for the live lease. A current eligible thumbnail may be reused; otherwise authorized external processing produces bounded previews. Fetch directly and verify length and SHA-256; unavailable workers defer the job.",
         "security": [
           {
             "workerSession": []
@@ -2723,7 +2830,7 @@
         ],
         "responses": {
           "200": {
-            "description": "One to four WebP frames (private, no-store).",
+            "description": "Signed artifact descriptors (private, no-store).",
             "headers": {
               "Cache-Control": {
                 "description": "Must be private/no-store; previews are never shared-cached.",
@@ -2736,7 +2843,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "At most 12 MiB JSON; each decoded WebP is at most 2 MiB.",
+                  "description": "Each direct WebP is at most 2 MiB.",
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -2745,23 +2852,39 @@
                   "properties": {
                     "frames": {
                       "type": "array",
-                      "minItems": 2,
+                      "minItems": 1,
                       "maxItems": 12,
                       "items": {
-                        "type": "string",
-                        "contentEncoding": "base64",
-                        "contentMediaType": "image/webp",
-                        "minLength": 1,
-                        "maxLength": 2796204
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "url",
+                          "bytes",
+                          "sha256",
+                          "mimeType"
+                        ],
+                        "properties": {
+                          "url": {
+                            "type": "string",
+                            "format": "uri",
+                            "maxLength": 8192
+                          },
+                          "bytes": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 2097152
+                          },
+                          "sha256": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{64}$"
+                          },
+                          "mimeType": {
+                            "const": "image/webp"
+                          }
+                        }
                       }
                     }
                   }
-                }
-              },
-              "image/webp": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
                 }
               }
             }
@@ -2841,7 +2964,17 @@
       }
     },
     "/api/worker/v2/ai/taxonomy": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "get": {
         "tags": [
           "Worker — Catalogue"
@@ -2995,8 +3128,8 @@
       }
     },
     "/api/worker/v2/media/jobs/{id}/result": {
-      "put": {
-        "summary": "Result media job",
+      "post": {
+        "summary": "Sign or acknowledge a direct WebP thumbnail",
         "parameters": [
           {
             "name": "id",
@@ -3023,83 +3156,70 @@
         ],
         "responses": {
           "204": {
-            "description": "Success"
+            "description": "Thumbnail acknowledged and published."
           },
           "default": {
             "description": "Invalid request, authentication failure, unavailable task, or stale lease."
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "image/webp": {
-              "schema": {
-                "type": "string",
-                "format": "binary",
-                "maxLength": 2097152
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/worker/v2/compression/jobs/{id}/clip/{side}": {
-      "put": {
-        "summary": "Upload one temporary five-second H.264 MP4 preview of a leased video",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
           },
-          {
-            "name": "X-Worker-Lease",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "side",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "original",
-                "output"
-              ]
-            }
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "video/mp4": {
-              "schema": {
-                "type": "string",
-                "format": "binary",
-                "maxLength": 4194304
-              }
-            }
-          }
-        },
-        "responses": {
           "200": {
-            "description": "Clip stored"
-          },
-          "default": {
-            "description": "Invalid request, authentication failure, unavailable task, or stale lease."
+            "description": "Signed direct WebP PUT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "headers"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "sign",
+                      "ack"
+                    ]
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2097152
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "action",
+                  "bytes",
+                  "digest"
+                ]
+              }
+            }
           }
         }
       }
@@ -3156,11 +3276,31 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "sourceDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "outputDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "repaired": {
+                    "type": "boolean"
+                  },
                   "normalized": {
-                    "type": "boolean",
-                    "default": false
+                    "type": "boolean"
+                  },
+                  "partialFrames": {
+                    "type": "integer",
+                    "minimum": 1
                   }
-                }
+                },
+                "required": [
+                  "sourceDigest",
+                  "outputDigest",
+                  "repaired",
+                  "normalized"
+                ]
               }
             }
           }
@@ -3169,7 +3309,7 @@
     },
     "/api/worker/v2/compression/jobs/{id}/output": {
       "post": {
-        "summary": "Upload compression output",
+        "summary": "Declare and open a direct compression output",
         "parameters": [
           {
             "name": "id",
@@ -3254,78 +3394,6 @@
                   "mimeType",
                   "sha256"
                 ]
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "summary": "Upload compression output",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "X-Worker-Lease",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Content-Range",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "offset": {
-                      "type": "string",
-                      "pattern": "^[0-9]+$"
-                    }
-                  },
-                  "required": [
-                    "offset"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Invalid request, authentication failure, unavailable task, or stale lease."
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "string",
-                "format": "binary",
-                "maxLength": 16777216
               }
             }
           }
@@ -3602,7 +3670,7 @@
     },
     "/api/worker/v2/media/jobs/{id}/input": {
       "get": {
-        "summary": "Input media or compression job",
+        "summary": "Get a direct source ticket",
         "parameters": [
           {
             "name": "id",
@@ -3620,17 +3688,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "X-9Drive-Input",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "s3"
-              ]
-            }
           }
         ],
         "security": [
@@ -3640,20 +3697,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Raw source stream",
+            "description": "Signed direct input ticket.",
             "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              },
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "url"
-                  ],
+                  "additionalProperties": false,
                   "properties": {
                     "url": {
                       "type": "string",
@@ -3662,17 +3711,9 @@
                     "etag": {
                       "type": "string"
                     }
-                  }
-                }
-              }
-            },
-            "headers": {
-              "X-9Drive-Input": {
-                "description": "s3 indicates a short-lived storage ticket instead of bytes.",
-                "schema": {
-                  "type": "string",
-                  "enum": [
-                    "s3"
+                  },
+                  "required": [
+                    "url"
                   ]
                 }
               }
@@ -3681,7 +3722,8 @@
           "409": {
             "description": "Lease stale."
           }
-        }
+        },
+        "description": "Returns a short-lived S3 ticket after lease and source checks; no raw body."
       }
     },
     "/api/worker/v2/media/jobs/{id}/renew": {
@@ -4083,7 +4125,7 @@
                               "enum": [
                                 true
                               ],
-                              "description": "May request optional direct S3 transfers. Relay remains available."
+                              "description": "Direct S3 transfers are required."
                             }
                           },
                           "required": [
@@ -4091,7 +4133,8 @@
                             "task",
                             "mimeType",
                             "sizeBytes",
-                            "leaseToken"
+                            "leaseToken",
+                            "directS3"
                           ]
                         },
                         {
@@ -4107,7 +4150,6 @@
               }
             },
             "headers": {
-              "X-Review-Clip-Seconds": {"description": "Video workers submit both H.264 review clips before completion.", "schema": {"type": "string", "enum": ["5"]}},
               "X-Compression-Stages": {
                 "description": "Optional stage reports accepted on renewal.",
                 "schema": {
@@ -4145,14 +4187,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "Range",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "security": [
@@ -4171,10 +4205,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "action": {
-                        "type": "string",
-                        "enum": [
-                          "input"
-                        ]
+                        "const": "input"
                       }
                     },
                     "required": [
@@ -4186,7 +4217,18 @@
                     "additionalProperties": false,
                     "properties": {
                       "action": {
-                        "type": "string",
+                        "const": "verify"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
                         "enum": [
                           "part",
                           "ack"
@@ -4209,7 +4251,7 @@
         },
         "responses": {
           "200": {
-            "description": "Direct input, upload part, confirmed offset or relay fallback",
+            "description": "Direct input, staged-output verification, part ticket or S3-confirmed offset; never a unavailable direct transfer.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4261,15 +4303,27 @@
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
-                        "direct": {
-                          "type": "boolean",
-                          "enum": [
-                            false
-                          ]
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "etag": {
+                          "type": "string"
+                        },
+                        "sizeBytes": {
+                          "type": "string",
+                          "pattern": "^[1-9][0-9]*$"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
                         }
                       },
                       "required": [
-                        "direct"
+                        "url",
+                        "etag",
+                        "sizeBytes",
+                        "sha256"
                       ]
                     }
                   ]
@@ -4279,59 +4333,6 @@
           },
           "409": {
             "description": "Lease or transfer state is stale."
-          }
-        }
-      }
-    },
-    "/api/worker/v2/compression/jobs/{id}/input": {
-      "get": {
-        "summary": "Input media or compression job",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "X-Worker-Lease",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Range",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Raw source stream",
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Lease stale."
           }
         }
       }
@@ -4511,7 +4512,17 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/cancel": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "post": {
         "summary": "Cancel the current attempt under the family retry policy",
         "security": [
@@ -4559,7 +4570,17 @@
       }
     },
     "/api/worker/v2/ai/jobs/{id}/retry": {
-      "parameters": [{ "name": "X-AI-Schema-Version", "in": "header", "required": true, "schema": { "type": "string", "const": "4" } }],
+      "parameters": [
+        {
+          "name": "X-AI-Schema-Version",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "const": "4"
+          }
+        }
+      ],
       "post": {
         "summary": "Retry the current attempt under the family retry policy",
         "security": [
@@ -5076,10 +5097,6 @@
                         "mode": {
                           "type": "string",
                           "enum": [
-                            "automatic",
-                            "prefer-builtin",
-                            "prefer-external",
-                            "builtin-only",
                             "external-only",
                             "specific"
                           ]
@@ -5308,10 +5325,6 @@
                         "mode": {
                           "type": "string",
                           "enum": [
-                            "automatic",
-                            "prefer-builtin",
-                            "prefer-external",
-                            "builtin-only",
                             "external-only",
                             "specific"
                           ]
@@ -5580,15 +5593,28 @@
       "WorkerV2Namespace": {
         "type": "object",
         "unevaluatedProperties": false,
-        "allOf": [{ "$ref": "#/components/schemas/WorkerV2NamespaceFields" }]
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkerV2NamespaceFields"
+          }
+        ]
       },
       "WorkerV2AiNamespace": {
         "type": "object",
-        "allOf": [{ "$ref": "#/components/schemas/WorkerV2NamespaceFields" }],
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkerV2NamespaceFields"
+          }
+        ],
         "unevaluatedProperties": false,
-        "required": ["aiSchemaVersion"],
+        "required": [
+          "aiSchemaVersion"
+        ],
         "properties": {
-          "aiSchemaVersion": { "type": "integer", "const": 4 }
+          "aiSchemaVersion": {
+            "type": "integer",
+            "const": 4
+          }
         }
       },
       "WorkerV2NamespaceFields": {
@@ -5934,20 +5960,18 @@
                     "type": "boolean"
                   },
                   "inputMode": {
-                    "type": "string",
-                    "enum": [
-                      "full",
-                      "range"
-                    ]
+                    "const": "range"
+                  },
+                  "adaptiveFace": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
                   "mimeType",
-                  "sizeBytes",
                   "mediaTask",
                   "edge",
                   "singleFrame",
-                  "inputMode"
+                  "adaptiveFace"
                 ],
                 "additionalProperties": false
               }
@@ -5968,10 +5992,19 @@
                     },
                     "minItems": 4,
                     "maxItems": 4
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "mimeType": {
+                    "const": "image/webp"
                   }
                 },
                 "required": [
-                  "box"
+                  "box",
+                  "digest",
+                  "mimeType"
                 ],
                 "additionalProperties": false
               }
@@ -5984,8 +6017,16 @@
               },
               "params": {
                 "type": "object",
-                "properties": {},
-                "additionalProperties": false
+                "properties": {
+                  "request": {
+                    "type": "object",
+                    "description": "Bounded scoped grouping or linkage evidence; no media bytes."
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "request"
+                ]
               }
             }
           }
@@ -6714,24 +6755,91 @@
       "AiProfile": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "task", "modelId", "modelRevision", "label", "dimension", "peoplePolicy", "video", "approved", "disposition", "scopeEpoch", "retainIndex", "results", "queued", "indexed", "clusters"],
+        "required": [
+          "id",
+          "task",
+          "modelId",
+          "modelRevision",
+          "label",
+          "dimension",
+          "peoplePolicy",
+          "video",
+          "approved",
+          "disposition",
+          "scopeEpoch",
+          "retainIndex",
+          "results",
+          "queued",
+          "indexed",
+          "clusters"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "task": { "enum": ["face.analysis", "image.embedding"] },
-          "modelId": { "$ref": "#/components/schemas/Grant/properties/modelId" },
-          "modelRevision": { "$ref": "#/components/schemas/Grant/properties/modelRevision" },
-          "label": { "type": "string" },
-          "dimension": { "type": "integer", "minimum": 1, "maximum": 2048 },
-          "peoplePolicy": { "type": ["string", "null"] },
-          "video": { "type": "boolean" },
-          "approved": { "type": "boolean" },
-          "disposition": { "enum": ["available", "archived", "erasing"] },
-          "scopeEpoch": { "type": "integer", "minimum": 0 },
-          "retainIndex": { "type": "boolean" },
-          "results": { "type": "integer", "minimum": 0 },
-          "queued": { "type": "integer", "minimum": 0 },
-          "indexed": { "type": "integer", "minimum": 0 },
-          "clusters": { "type": "integer", "minimum": 0 }
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "task": {
+            "enum": [
+              "face.analysis",
+              "image.embedding"
+            ]
+          },
+          "modelId": {
+            "$ref": "#/components/schemas/Grant/properties/modelId"
+          },
+          "modelRevision": {
+            "$ref": "#/components/schemas/Grant/properties/modelRevision"
+          },
+          "label": {
+            "type": "string"
+          },
+          "dimension": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2048
+          },
+          "peoplePolicy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video": {
+            "type": "boolean"
+          },
+          "approved": {
+            "type": "boolean"
+          },
+          "disposition": {
+            "enum": [
+              "available",
+              "archived",
+              "erasing"
+            ]
+          },
+          "scopeEpoch": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "retainIndex": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "indexed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "clusters": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       },
       "AutomationPolicy": {
@@ -6761,11 +6869,26 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["task", "profileId", "effectiveAfter"],
+              "required": [
+                "task",
+                "profileId",
+                "effectiveAfter"
+              ],
               "properties": {
-                "task": { "$ref": "#/components/schemas/Task" },
-                "profileId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-                "effectiveAfter": { "type": "string", "format": "date-time" }
+                "task": {
+                  "$ref": "#/components/schemas/Task"
+                },
+                "profileId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "effectiveAfter": {
+                  "type": "string",
+                  "format": "date-time"
+                }
               }
             }
           },
@@ -6777,12 +6900,31 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["task", "profileId", "queued", "leased"],
+              "required": [
+                "task",
+                "profileId",
+                "queued",
+                "leased"
+              ],
               "properties": {
-                "task": { "$ref": "#/components/schemas/Task" },
-                "profileId": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
-                "queued": { "type": "integer", "minimum": 0 },
-                "leased": { "type": "integer", "minimum": 0 }
+                "task": {
+                  "$ref": "#/components/schemas/Task"
+                },
+                "profileId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "queued": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "leased": {
+                  "type": "integer",
+                  "minimum": 0
+                }
               }
             }
           },
@@ -6852,7 +6994,10 @@
                   "type": "boolean"
                 },
                 "profileId": {
-                  "type": ["string", "null"],
+                  "type": [
+                    "string",
+                    "null"
+                  ],
                   "minLength": 1,
                   "maxLength": 96
                 }
@@ -6868,7 +7013,9 @@
                 }
               },
               "then": {
-                "required": ["profileId"],
+                "required": [
+                  "profileId"
+                ],
                 "if": {
                   "properties": {
                     "enabled": {
@@ -6878,12 +7025,18 @@
                 },
                 "then": {
                   "properties": {
-                    "profileId": { "type": "string" }
+                    "profileId": {
+                      "type": "string"
+                    }
                   }
                 }
               },
               "else": {
-                "not": { "required": ["profileId"] }
+                "not": {
+                  "required": [
+                    "profileId"
+                  ]
+                }
               }
             }
           }
@@ -6947,7 +7100,9 @@
       },
       "FileResults": {
         "type": "object",
-        "required": ["tasks"],
+        "required": [
+          "tasks"
+        ],
         "properties": {
           "tasks": {
             "type": "array",
@@ -6955,20 +7110,59 @@
             "maxItems": 6,
             "items": {
               "type": "object",
-              "required": ["task", "jobs"],
+              "required": [
+                "task",
+                "jobs"
+              ],
               "properties": {
-                "task": { "$ref": "#/components/schemas/Task" },
+                "task": {
+                  "$ref": "#/components/schemas/Task"
+                },
                 "jobs": {
                   "type": "array",
                   "items": {
                     "type": "object",
-                    "required": ["id", "fileId", "task", "status", "profileId", "resultId", "published", "output", "multiFrame"],
+                    "required": [
+                      "id",
+                      "fileId",
+                      "task",
+                      "status",
+                      "profileId",
+                      "resultId",
+                      "published",
+                      "output",
+                      "multiFrame"
+                    ],
                     "properties": {
-                      "profileId": { "type": ["string", "null"] },
-                      "resultId": { "type": ["string", "null"], "format": "uuid" },
-                      "published": { "type": ["object", "null"] },
-                      "output": { "type": ["object", "null"], "description": "Task-specific display fields; no embeddings." },
-                      "multiFrame": { "type": "boolean" }
+                      "profileId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "resultId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "uuid"
+                      },
+                      "published": {
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "output": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "description": "Task-specific display fields; no embeddings."
+                      },
+                      "multiFrame": {
+                        "type": "boolean"
+                      }
                     }
                   }
                 }
@@ -7230,19 +7424,54 @@
             "type": "string",
             "format": "date-time"
           },
-          "profileId": { "type": ["string", "null"] },
-          "resultId": { "type": ["string", "null"], "format": "uuid" },
-          "taxonomyVersion": { "type": "integer" },
-          "delay": { "type": ["object", "null"] },
+          "profileId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resultId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "taxonomyVersion": {
+            "type": "integer"
+          },
+          "delay": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
           "published": {
-            "type": ["object", "null"],
+            "type": [
+              "object",
+              "null"
+            ],
             "description": "Saved result provenance, independent of the current attempt status.",
-            "required": ["modelId", "modelRevision", "taxonomyVersion", "completedAt"],
+            "required": [
+              "modelId",
+              "modelRevision",
+              "taxonomyVersion",
+              "completedAt"
+            ],
             "properties": {
-              "modelId": { "$ref": "#/components/schemas/Grant/properties/modelId" },
-              "modelRevision": { "$ref": "#/components/schemas/Grant/properties/modelRevision" },
-              "taxonomyVersion": { "type": "integer" },
-              "completedAt": { "type": "string", "format": "date-time" }
+              "modelId": {
+                "$ref": "#/components/schemas/Grant/properties/modelId"
+              },
+              "modelRevision": {
+                "$ref": "#/components/schemas/Grant/properties/modelRevision"
+              },
+              "taxonomyVersion": {
+                "type": "integer"
+              },
+              "completedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
             }
           },
           "result": {
@@ -7520,10 +7749,27 @@
         "allOf": [
           {
             "if": {
-              "properties": { "task": { "enum": ["face.analysis", "image.embedding"] } }
+              "properties": {
+                "task": {
+                  "enum": [
+                    "face.analysis",
+                    "image.embedding"
+                  ]
+                }
+              }
             },
-            "then": { "required": ["profileDigest"] },
-            "else": { "not": { "required": ["profileDigest"] } }
+            "then": {
+              "required": [
+                "profileDigest"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "profileDigest"
+                ]
+              }
+            }
           }
         ],
         "if": {
@@ -7875,8 +8121,13 @@
               ],
               "properties": {
                 "observations": {
-                  "type": "array", "minItems": 2, "maxItems": 12,
-                  "items": { "$ref": "#/components/schemas/FaceDetection", "unevaluatedProperties": false }
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 12,
+                  "items": {
+                    "$ref": "#/components/schemas/FaceDetection",
+                    "unevaluatedProperties": false
+                  }
                 },
                 "quality": {
                   "$ref": "#/components/schemas/FaceQuality"

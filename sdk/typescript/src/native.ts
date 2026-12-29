@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto'
+import { acknowledge, storageInput, storagePut, validWebp, verifyStored } from './storage.ts'
+import { isRecord } from './protocol.ts'
+
 /** Native v2 clients for the media, compression and AI credential planes. */
 export const MEDIA_TASKS = ['image.thumbnail', 'video.thumbnail'] as const
 export const COMPRESSION_TASKS = ['image.compress', 'video.compress'] as const
@@ -156,21 +160,99 @@ export class NativeWorkerClient {
     if (this.namespace !== 'compression') throw new NativeWorkerError('INVALID_REQUEST')
     return this.json(this.jobPath(job, 'output'), declaration, signal, job)
   }
-  async putOutput(job: WorkerLease, options: { chunk: Uint8Array; start: number; total: number; mimeType: string; signal: AbortSignal }): Promise<unknown> {
-    const { chunk, start, total, mimeType, signal } = options
-    if (this.namespace !== 'compression' || !Number.isSafeInteger(start) || !Number.isSafeInteger(total) || start < 0 || !chunk.length || start + chunk.length > total) throw new NativeWorkerError('INVALID_REQUEST')
-    const response = await this.request(this.jobPath(job, 'output'), { method: 'PUT', signal, job, headers: { 'Content-Type': mimeType, 'Content-Range': `bytes ${start}-${start + chunk.length - 1}/${total}` }, body: new Uint8Array(chunk) })
-    return boundedJson(response)
+  private async transfer<T>(run: () => Promise<T>): Promise<T> {
+    try { return await run() }
+    catch (error) {
+      if (error instanceof NativeWorkerError) throw error
+      throw new NativeWorkerError('REQUEST_FAILED')
+    }
   }
-  input(job: WorkerLease, signal: AbortSignal, range?: { start: number; end: number }): Promise<Response> {
-    if (range && (this.namespace !== 'media' || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.end < range.start)) throw new NativeWorkerError('INVALID_REQUEST')
-    if (this.namespace === 'ai') this.validateAiClaim(job as NativeJob)
-    return this.request(this.jobPath(job, 'input'), { method: 'GET', signal, job, headers: { 'Accept-Encoding': 'identity', ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) } })
+
+  async putOutput(job: WorkerLease, options: { chunk: Uint8Array; start: number; total: number; signal: AbortSignal }): Promise<unknown> {
+    const { chunk, start, total, signal } = options
+    if (this.namespace !== 'compression' || !Number.isSafeInteger(start) || !Number.isSafeInteger(total) ||
+        start < 0 || !chunk.length || chunk.length > 16 * 1024 ** 2 || start + chunk.length > total) throw new NativeWorkerError('INVALID_REQUEST')
+    const path = this.jobPath(job, 'direct')
+    return this.transfer(async () => {
+      const ticket = await this.json(path, { action: 'part', offset: String(start) }, signal, job)
+      await storagePut(ticket, { base: this.base, signal, bytes: chunk.length, body: new Uint8Array(chunk), multipart: true })
+      const receipt = await this.json(path, { action: 'ack', offset: String(start) }, signal, job)
+      if (!isRecord(receipt) || receipt.offset !== String(start + chunk.length)) throw new NativeWorkerError('REQUEST_FAILED')
+      return receipt
+    })
   }
+
+  async verifyOutput(job: WorkerLease, proof: { bytes: number; digest: string }, signal: AbortSignal): Promise<void> {
+    if (this.namespace !== 'compression' || !Number.isSafeInteger(proof.bytes) || proof.bytes <= 0 ||
+      !DIGEST.test(proof.digest)) throw new NativeWorkerError('INVALID_REQUEST')
+    await this.transfer(async () => {
+      const ticket = await this.json(this.jobPath(job, 'direct'), { action: 'verify' }, signal, job)
+      if (!isRecord(ticket) || ticket.sizeBytes !== String(proof.bytes) || ticket.sha256 !== proof.digest) throw new NativeWorkerError('REQUEST_FAILED')
+      await verifyStored(ticket, { ...proof, base: this.base, signal })
+    })
+  }
+
+  input(job: NativeJob, signal: AbortSignal, range?: { start: number; end: number }): Promise<Response> {
+    if (range && (this.namespace !== 'media' || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+      range.start < 0 || range.end < range.start)) throw new NativeWorkerError('INVALID_REQUEST')
+    if (this.namespace === 'ai') {
+      this.validateAiClaim(job)
+      return this.frames(job, signal).then(frames => {
+        if (frames.length !== 1) throw new NativeWorkerError('INVALID_REQUEST')
+        return new Response(new Uint8Array(frames[0]), { headers: { 'Content-Type': 'image/webp' } })
+      })
+    }
+    const total = Number(job.sizeBytes)
+    if (typeof job.sizeBytes !== 'string' || !Number.isSafeInteger(total) || total < 1 ||
+        (range && range.end >= total)) throw new NativeWorkerError('INVALID_REQUEST')
+    return this.transfer(async () => {
+      const ticket = this.namespace === 'compression'
+        ? await this.json(this.jobPath(job, 'direct'), { action: 'input' }, signal, job)
+        : await boundedJson(await this.request(this.jobPath(job, 'input'), { method: 'GET', signal, job,
+          headers: { 'X-9Drive-Input': 's3', ...(range && { Range: `bytes=${range.start}-${range.end}` }) } }))
+      return storageInput(ticket, { base: this.base, signal, requireEtag: true, range: range && { ...range, total },
+        bytes: range ? range.end - range.start + 1 : total })
+    })
+  }
+
+  async frames(job: NativeJob, signal: AbortSignal): Promise<Buffer[]> {
+    if (this.namespace !== 'ai') throw new NativeWorkerError('INVALID_REQUEST')
+    this.validateAiClaim(job)
+    return this.transfer(async () => {
+      const body = await boundedJson(await this.request(this.jobPath(job, 'input'), { method: 'GET', signal, job }))
+      if (!isRecord(body) || Object.keys(body).length !== 1 || !Array.isArray(body.frames) || !body.frames.length ||
+          body.frames.length > (job.task === 'face.analysis' ? 12 : 4)) throw new NativeWorkerError('REQUEST_FAILED')
+      const frames: Buffer[] = []
+      let total = 0
+      for (const item of body.frames) {
+        if (!isRecord(item) || Object.keys(item).length !== 4 || typeof item.bytes !== 'number' ||
+            !Number.isSafeInteger(item.bytes) || item.bytes <= 0 || item.bytes > 2 * 1024 ** 2 ||
+            item.mimeType !== 'image/webp' || typeof item.sha256 !== 'string' || !DIGEST.test(item.sha256)) throw new NativeWorkerError('REQUEST_FAILED')
+        total += item.bytes
+        if (total > 8_912_896) throw new NativeWorkerError('REQUEST_FAILED')
+        const data = await verifyStored(item, { base: this.base, signal, bytes: item.bytes, digest: item.sha256, preview: true })
+        if (!data || !validWebp(data)) throw new NativeWorkerError('REQUEST_FAILED')
+        frames.push(data)
+      }
+      return frames
+    })
+  }
+
   async mediaResult(job: WorkerLease, output: Uint8Array, signal: AbortSignal): Promise<void> {
-    if (this.namespace !== 'media' || !output.length) throw new NativeWorkerError('INVALID_REQUEST')
-    const response = await this.request(this.jobPath(job, 'result'), { method: 'PUT', signal, job, headers: { 'Content-Type': 'image/webp' }, body: new Uint8Array(output) })
-    await response.body?.cancel().catch(() => undefined)
+    if (this.namespace !== 'media' || !output.length || output.length > 2 * 1024 ** 2 ||
+        !validWebp(Buffer.from(output))) throw new NativeWorkerError('INVALID_REQUEST')
+    const path = this.jobPath(job, 'result')
+    const bytes = output.byteLength
+    const digest = createHash('sha256').update(output).digest('hex')
+    await this.transfer(async () => {
+      const ticket = await this.json(path, { action: 'sign', bytes, digest }, signal, job)
+      await storagePut(ticket, { base: this.base, signal, bytes, body: new Uint8Array(output) })
+      const response = await acknowledge({ base: this.base, bytes, digest, signal }, verifiedEtag =>
+        this.request(path, { method: 'POST', signal, job, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ack', bytes, digest, verifiedEtag }) }))
+      await response.body?.cancel().catch(() => undefined)
+      if (response.status !== 204) throw new NativeWorkerError('REQUEST_FAILED')
+    })
   }
   register(enrollmentToken: string, grants: AiGrant[], signal: AbortSignal): Promise<unknown> {
     if (this.namespace !== 'ai') throw new NativeWorkerError('INVALID_REQUEST')

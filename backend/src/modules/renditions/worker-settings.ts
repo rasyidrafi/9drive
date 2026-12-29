@@ -26,8 +26,6 @@ const POLL_MAX_MS = MINUTE_MS
 const LOCK_STALE_DEFAULT_MS = MINUTE_MS
 const LOCK_STALE_MIN_MS = 15_000
 const LOCK_STALE_MAX_MS = HOUR_MS
-export const DIRECT_PREFIX_SIZE = 2_097_152 // DESIGN: 2 MiB.
-export const DIRECT_PREFIX_BYTES = BigInt(DIRECT_PREFIX_SIZE)
 
 export function attemptsLimit(): number {
   return setting('RENDITION_MAX_ATTEMPTS', {

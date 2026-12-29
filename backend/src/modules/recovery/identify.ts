@@ -46,7 +46,7 @@ function classifyRiff(bytes: Buffer): Identification | undefined {
   return { kind: 'probe', format: 'riff' }
 }
 
-function classify(bytes: Buffer): Identification {
+export function classify(bytes: Buffer): Identification {
   const nonMedia = matchSignature(bytes, NON_MEDIA)
   if (nonMedia) return nonMedia
   // WHY: These conservative polyglot hints must take precedence over visual signatures.

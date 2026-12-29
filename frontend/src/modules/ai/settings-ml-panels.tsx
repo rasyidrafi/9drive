@@ -8,9 +8,8 @@ import { SettingsRefresh, SettingsSubtabs } from '@/modules/settings/detail'
 import { processingAiHash, processingAiTabForHash, processingAiTabs, type ProcessingAiTab } from '@/modules/settings/navigation'
 import { LibraryBackfill, LibraryBackfillLoading } from './settings-ml-backfill'
 import type { BackfillRunner } from './settings-ml-backfill-model'
-import { BuiltinWorkersSection } from './settings-ml-builtins'
 import { AutomaticPolicyPanel } from './settings-ml-policy-panel'
-import type { AiPolicy, Builtins, ImageWorker, Profiles } from './machine-learning'
+import type { AiPolicy, ImageWorker, Profiles } from './machine-learning'
 import { ProfilesPanel } from './settings-ml-profiles'
 import type { Snapshot } from './settings-ml-snapshot'
 import type { useWorkerChanges } from './settings-ml-worker-state'
@@ -29,20 +28,18 @@ function ProcessingAiTabs({ tab }: { tab: ProcessingAiTab }) {
     items={processingAiTabs.map(id => ({ id, label: aiTabLabel(id) }))} />
 }
 
-function ProcessingStatus({ workers, builtins, policy, profiles, onRefresh }: {
+function ProcessingStatus({ workers, policy, profiles, onRefresh }: {
   workers: WorkersSnapshot
-  builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
   profiles: Snapshot<Profiles>
   onRefresh: () => void
 }) {
-  if (!workers.failed && !builtins.failed && !policy.failed && !profiles.failed) return null
+  if (!workers.failed && !policy.failed && !profiles.failed) return null
   return <div className="storage-row"><p role="alert">Could not load library task availability.</p><Button type="button" onClick={onRefresh}>Retry</Button></div>
 }
 
-function ProcessingBackfill({ workers, builtins, policy, profiles, runner, changing, hash, active, onJobsReload }: {
+function ProcessingBackfill({ workers, policy, profiles, runner, changing, hash, active, onJobsReload }: {
   workers: WorkersSnapshot
-  builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
   profiles: Snapshot<Profiles>
   runner: BackfillRunner
@@ -51,25 +48,23 @@ function ProcessingBackfill({ workers, builtins, policy, profiles, runner, chang
   active: boolean
   onJobsReload: () => void
 }) {
-  if ([workers, builtins, policy, profiles].some(snapshot => snapshot.loading && snapshot.data === null)) return <LibraryBackfillLoading />
-  if (workers.data === null || builtins.data === null) return null
-  const unavailable = workers.failed || builtins.failed || policy.failed || profiles.failed || changing !== null
-  return <LibraryBackfill builtins={builtins.data} policy={policy.data} profiles={profiles.data?.profiles ?? []} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} active={active} />
+  if ([workers, policy, profiles].some(snapshot => snapshot.loading && snapshot.data === null)) return <LibraryBackfillLoading />
+  if (workers.data === null) return null
+  const unavailable = workers.failed || policy.failed || profiles.failed || changing !== null
+  return <LibraryBackfill policy={policy.data} profiles={profiles.data?.profiles ?? []} workers={workers.data.workers} unavailable={unavailable} runner={runner} onFinished={onJobsReload} hash={hash} active={active} />
 }
 
-function processingLoading({ workers, externalWorkers, builtins, policy }: {
+function processingLoading({ workers, externalWorkers, policy }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
-  builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
 }) {
-  return workers.loading || externalWorkers.loading || builtins.loading || policy.loading
+  return workers.loading || externalWorkers.loading || policy.loading
 }
 
-export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, profiles, runner, changing, hash, onRefresh, onJobsReload }: {
+export function ProcessingAiPanel({ workers, externalWorkers, policy, profiles, runner, changing, hash, onRefresh, onJobsReload }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
-  builtins: Snapshot<Builtins>
   policy: Snapshot<AiPolicy>
   profiles: Snapshot<Profiles>
   runner: BackfillRunner
@@ -78,17 +73,17 @@ export function ProcessingAiPanel({ workers, externalWorkers, builtins, policy, 
   onRefresh: () => void
   onJobsReload: () => void
 }) {
-  const loading = profiles.loading || processingLoading({ workers, externalWorkers, builtins, policy })
+  const loading = profiles.loading || processingLoading({ workers, externalWorkers, policy })
   const tab = processingAiTabForHash(hash)
   return <div className="storage-stack">
     <SettingsRefresh scope="processing-ai" disabled={loading} busy={loading} onClick={onRefresh} />
     <ProcessingAiTabs tab={tab} />
     <div hidden={tab !== 'settings'}>
-      <AutomaticPolicyPanel builtins={builtins.data} snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
+      <AutomaticPolicyPanel snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
     </div>
     <div hidden={tab !== 'tasks'}>
-      <ProcessingStatus workers={workers} builtins={builtins} policy={policy} profiles={profiles} onRefresh={onRefresh} />
-      <ProcessingBackfill workers={workers} builtins={builtins} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} active={tab === 'tasks'} onJobsReload={onJobsReload} />
+      <ProcessingStatus workers={workers} policy={policy} profiles={profiles} onRefresh={onRefresh} />
+      <ProcessingBackfill workers={workers} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} active={tab === 'tasks'} onJobsReload={onJobsReload} />
     </div>
     <div hidden={tab !== 'profiles'}>
       <ProfilesPanel snapshot={profiles} policy={policy} onSaved={onJobsReload} />
@@ -113,7 +108,7 @@ function ExternalWorkersHeader({ externalWorkers, changes, onRegister }: {
         <SettingsSectionTitle>External AI workers</SettingsSectionTitle>
         {data !== null && <span className="text-xs text-dim">{count}</span>}
       </div>
-      {data !== null && data.workers.length > 0 && <p className="storage-meta">Only register workers you trust. External workers stay separate from built-in workers and cloud scheduling.</p>}
+      {data !== null && data.workers.length > 0 && <p className="storage-meta">Only register workers you trust. Workers receive only tasks and data covered by their grants.</p>}
     </div>
     <div className="storage-actions">
       <Button type="button" size="sm" disabled={disabled} onClick={onRegister}>Register worker</Button>
@@ -150,39 +145,24 @@ function ExternalWorkersSection({ externalWorkers, changes, onRegister }: {
   </div>
 }
 
-function routingWorkersFor({ workers, externalWorkers, builtinWorkerIds }: {
+export function WorkersAiPanel({ workers, externalWorkers, changes, active = true, onReload, onRegister }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
-  builtinWorkerIds: string[]
-}) {
-  const external = externalWorkers.data?.workers ?? []
-  if (external.length > 0) return external
-  const builtinIds = new Set(builtinWorkerIds)
-  return (workers.data?.workers ?? []).filter((worker) => !builtinIds.has(worker.id))
-}
-
-export function WorkersAiPanel({ workers, externalWorkers, builtins, changes, active = true, onReload, onRegister }: {
-  workers: WorkersSnapshot
-  externalWorkers: WorkersSnapshot
-  builtins: Snapshot<Builtins>
   changes: WorkerChanges
   active?: boolean
   onReload: () => void
   onRegister: () => void
 }) {
-  const loading = workers.loading || externalWorkers.loading || builtins.loading
+  const loading = workers.loading || externalWorkers.loading
   const visited = useVisited(active)
-  const builtinWorkerIds = (builtins.data?.local ?? []).map((worker) => worker.workerId)
-  const routingWorkers = routingWorkersFor({ workers, externalWorkers, builtinWorkerIds })
+  const routingWorkers = externalWorkers.data?.workers ?? []
   return <>
     <StorageNotice feedback={changes.feedback} />
     <SettingsRefresh scope="workers-ai" disabled={loading || changes.changing !== null} busy={loading} onClick={onReload} />
-    <BuiltinWorkersSection onChanged={onReload} snapshot={builtins} />
     {visited && (
       <AiRoutingSection
         workers={routingWorkers}
-        builtinWorkerIds={builtinWorkerIds}
-        readBlocked={changes.changing !== null}
+        readBlocked={changes.changing !== null || externalWorkers.failed || externalWorkers.loading || externalWorkers.data === null}
       />
     )}
     <ExternalWorkersSection externalWorkers={externalWorkers} changes={changes} onRegister={onRegister} />

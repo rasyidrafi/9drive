@@ -125,4 +125,38 @@ test('a failed create announces the error and leaves the form ready to retry', a
   assert.equal(container.querySelector('dialog h2').textContent, 'Save your API key')
 })
 
+
+test('the documented direct upload example sends only metadata to the API', async () => {
+  const container = await mount(() => Response.json({ apiKeys: [] }))
+  const code = container.querySelector('[aria-label="Bun upload example"]').textContent
+  assert.match(code, /\/api\/v1\/uploads\/resumable/)
+  const file = new File(['abcdef'], 'hello.txt')
+  const calls = []
+  const fetchExample = async (url, options) => {
+    const path = new URL(url).pathname
+    calls.push({ path, options })
+    if (path.endsWith('/init')) return Response.json({ sessionId: 's', provider: 's3', partSize: 4 })
+    if (path.includes('/part/')) return Response.json({ url: 'https://storage.test/object', headers: { 'x-amz-checksum-sha256': 'checksum' } })
+    if (path === '/object') return new Response(null, { status: 200 })
+    if (path.includes('/ack/')) return JSON.parse(options.body).offset === 0
+      ? Response.json({ status: 'uploading', offset: '4', partSize: 4 }) : Response.json({ status: 'completed', offset: '6' })
+    throw new Error(`unexpected path ${path}`)
+  }
+  const run = new (Object.getPrototypeOf(async function () {}).constructor)('Bun', 'fetch', 'console', code)
+  await run({ env: { NINE_DRIVE_API_KEY: fakeSecret }, file: () => file, CryptoHasher: Bun.CryptoHasher }, fetchExample, { log: () => {} })
+  assert.deepEqual(calls.map(call => call.path), ['/api/v1/uploads/resumable/init', '/api/v1/uploads/resumable/part/s', '/object', '/api/v1/uploads/resumable/ack/s', '/api/v1/uploads/resumable/part/s', '/object', '/api/v1/uploads/resumable/ack/s'])
+  for (const { path, options } of calls) {
+    if (path === '/object') {
+      assert.equal(options.credentials, 'omit')
+      assert.equal(options.redirect, 'error')
+      assert.equal(new Headers(options.headers).has('Authorization'), false)
+    } else {
+      assert.equal(typeof options.body, 'string')
+      assert.equal(options.headers.Authorization, `Bearer ${fakeSecret}`)
+    }
+  }
+  assert.equal(await calls[2].options.body.text(), 'abcd')
+  assert.equal(await calls[5].options.body.text(), 'ef')
+})
+
 afterEach(() => mock.restore())

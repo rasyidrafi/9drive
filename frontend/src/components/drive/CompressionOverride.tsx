@@ -1,8 +1,8 @@
 import { orderedWorkers, profilesFor, type WorkerChoice } from './compression-profiles'
-import type { CompressionPolicy, CompressionTarget } from './compression'
+import { compressionMediaHint, type CompressionPolicy, type CompressionTarget } from './compression'
 
 function availableChoices(policy: CompressionPolicy, target: CompressionTarget) {
-  const kind = target.kind === 'file' ? target.mimeType?.split('/')[0] : undefined
+  const kind = target.kind === 'file' ? compressionMediaHint(target) ?? undefined : undefined
   const rows = orderedWorkers(policy.workers ?? [], policy.preferences).filter(({ worker }) =>
     !worker.paused && worker.tasks.length > 0 && (kind === undefined || worker.tasks.includes(`${kind}.compress`)))
   return { rows, kind }
@@ -38,7 +38,7 @@ export function CompressionOverride({ policy, target, value, onChange, pending }
         </label>
         <p className="text-xs text-dim">{profiles.find(item => item.id === value.profileId)?.description}</p>
       </>}
-      {selected && <p className="text-xs text-dim">Only this request will wait for the selected worker. Unsupported file types are skipped.</p>}
+      {selected && <p className="text-xs text-dim">Only this request will wait for the selected worker. The worker verifies the file contents.</p>}
     </fieldset>
   )
 }

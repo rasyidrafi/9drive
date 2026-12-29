@@ -65,6 +65,7 @@ function ReviewContents({ job, action, onDimensions }: ReviewContentsProps) {
   return (
     <div className="compression-review" data-file-id={job.fileId} aria-busy={preview.loading || action.busy !== null || undefined}>
       <PreviewComparison id={id} job={job} preview={preview} outputAvailable={outputAvailable} onReadyChange={setSideReady} onDimensions={onDimensions} />
+      {job.partialFrames != null && <p role="status">Partial recovery: {job.partialFrames} verified frames. The remaining frames are missing; the original is retained.</p>}
       <div className="compression-review__meta">
         <strong>{savings.label.includes('%') ? `Save ${savings.label}` : savings.label}</strong>
         <ReviewExpiry expiresAt={job.expiresAt} />

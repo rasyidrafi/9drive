@@ -1,3 +1,4 @@
+import { fixtureReceipt } from './fixture-artifact.js'
 import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -61,7 +62,6 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   }
   const output = (label: string) => outputs.get(label)!
   const deps: import('../src/modules/renditions/manual-frame-queue.js').ManualFrameDependencies = {
-    stageSource: async (_source, { destination }) => { await writeFile(destination, '12345678') },
   }
   const claim = async () => {
     const job = await queue.claimManualFrame(prisma)
@@ -71,8 +71,8 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   const processJob = (job: Awaited<ReturnType<typeof claim>>, render = async () => output('first')) =>
     queue.processManualFrame(root, { db: prisma, claim: job, deps: { ...deps, dispatch: async options => {
       const result = await render()
-      await writeFile(path.join(options.outputDir, 'thumbnail.webp'), result.thumbnail)
-      await writeFile(path.join(options.outputDir, 'poster.webp'), result.poster)
+      await writeFile(path.join(options.outputDir, 'thumbnail.webp'), JSON.stringify(fixtureReceipt('thumbnail.webp', result.thumbnail)))
+      await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', result.poster)))
       return { thumbnail: 'thumbnail.webp', poster: 'poster.webp' }
     } }, shutdown: signal })
 
@@ -90,8 +90,8 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   assert.match(stored.thumbnailOverrideVersion!, /^[a-f0-9]{64}$/)
   assert.equal(row.version, stored.thumbnailOverrideVersion)
   assert.equal(stored.thumbnailOverrideSource, sourceVersion(stored))
-  assert.deepEqual(Buffer.from(row.thumbnail!), output('first').thumbnail)
-  assert.deepEqual(Buffer.from(row.poster!), output('first').poster)
+  assert.deepEqual(row.thumbnailReceipt, fixtureReceipt('thumbnail.webp', output('first').thumbnail))
+  assert.deepEqual(row.posterReceipt, fixtureReceipt('poster.webp', output('first').poster))
   const firstManual = current.thumbnailVersion
   assert.equal((await put(0.4, 0.5)).thumbnailVersion, firstManual)
 
@@ -107,7 +107,7 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   release.resolve()
   assert.equal(await staleRun, true)
   row = await prisma.thumbnailOverride.findUniqueOrThrow({ where: { fileId: file.id } })
-  assert.deepEqual(Buffer.from(row.thumbnail!), output('first').thumbnail)
+  assert.deepEqual(row.thumbnailReceipt, fixtureReceipt('thumbnail.webp', output('first').thumbnail))
   assert.equal(row.requestTimestampMs, 1500)
   assert.notEqual(row.requestId, stale.requestId)
   // A position-only change is immediate and also updates the pending crop.
@@ -151,7 +151,7 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   assert.equal(await sourceRun, true)
   row = await prisma.thumbnailOverride.findUniqueOrThrow({ where: { fileId: file.id } })
   assert.equal(row.requestId, null)
-  assert.deepEqual(Buffer.from(row.thumbnail!), output('first').thumbnail)
+  assert.deepEqual(row.thumbnailReceipt, fixtureReceipt('thumbnail.webp', output('first').thumbnail))
 
   // Failure leaves a prior valid manual result intact, with a visible failed
   // status. A fresh request may immediately retry with a new identity.
@@ -165,7 +165,7 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   assert.deepEqual([current.x, current.y, current.timestampMs, current.status, current.thumbnailVersion],
     [0.4, 0.4, 3000, 'failed', beforeFailure.thumbnailVersion])
   row = await prisma.thumbnailOverride.findUniqueOrThrow({ where: { fileId: file.id } })
-  assert.deepEqual(Buffer.from(row.thumbnail!), output('new-source').thumbnail)
+  assert.deepEqual(row.thumbnailReceipt, fixtureReceipt('thumbnail.webp', output('new-source').thumbnail))
   delete process.env.MANUAL_FRAME_MAX_ATTEMPTS
 
   // Multiple claimers see a single winner; an expired lease can be reclaimed
@@ -182,7 +182,7 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   await processJob(reclaimed, async () => output('reclaimed'))
   assert.equal((await get()).timestampMs, 4000)
   row = await prisma.thumbnailOverride.findUniqueOrThrow({ where: { fileId: file.id } })
-  assert.deepEqual(Buffer.from(row.thumbnail!), output('reclaimed').thumbnail)
+  assert.deepEqual(row.thumbnailReceipt, fixtureReceipt('thumbnail.webp', output('reclaimed').thumbnail))
   stored = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
   assert.equal(stored.thumbnailOverrideSource, sourceVersion(stored))
 
@@ -205,7 +205,7 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   assert.equal((await get()).timestampMs, 4200)
 
   // Cooperative shutdown returns the claim without consuming an attempt and
-  // removes the partial staged source; a restarted worker can finish it.
+  // cleans up the scratch directory; a restarted worker can finish it.
   await put(0.2, 0.3, 4300)
   const shuttingDown = await claim()
   const shutdown = new AbortController(), staging = deferred()
@@ -213,10 +213,9 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
     db: prisma,
     claim: shuttingDown,
     deps: { ...deps,
-      stageSource: async (_source, { destination, signal: abort }) => {
-        await writeFile(destination, '1234')
+      dispatch: async ({ signal: abort }) => {
         staging.resolve()
-        await new Promise<void>((_resolve, reject) => {
+        return await new Promise<never>((_resolve, reject) => {
           if (abort.aborted) reject(new Error('stopped'))
           else abort.addEventListener('abort', () => reject(new Error('stopped')), { once: true })
         })

@@ -43,7 +43,7 @@ const maxAvcLevel = 42
 const inputArgs = ['-format_whitelist', 'mov', '-codec_whitelist', 'h264,aac', '-enable_drefs', '0',
   '-use_absolute_path', '0', '-max_streams', '2', '-max_pixels', '8294400', '-threads', '1', '-f', 'mov', '-i', 'pipe:0']
 const videoSchema = z.object({ codec_type: z.literal('video'), codec_name: z.literal('h264'),
-  disposition: z.object({ attached_pic: z.literal(0) }), profile: z.enum(['Baseline', 'Constrained Baseline', 'Main', 'High']),
+  disposition: z.object({ attached_pic: z.literal(0) }), profile: z.enum(['Baseline', 'Constrained Baseline', 'Main', 'High', 'High 4:4:4 Predictive']),
   pix_fmt: z.literal('yuv420p'), field_order: z.literal('progressive'), level: z.number().int().positive().max(maxAvcLevel),
   width: z.number().int().positive(), height: z.number().int().positive() })
 const audioSchema = z.object({ codec_type: z.literal('audio'), codec_name: z.literal('aac'), profile: z.literal('LC'),

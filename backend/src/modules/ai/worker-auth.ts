@@ -8,9 +8,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { mediaGrants } from '../media/types.js'
 import { tokenHash } from '../workers/runtime.js'
-import { allowsExecutor } from '../workers/executor-mode.js'
 import { AI_SCHEMA_VERSION } from '../workers/v2.discovery.js'
-import { isBuiltinAiWorker, managedLocalGrant } from './routing.js'
 import { approvedGrantsSchema, enrollmentGrantsSchema, matchesEnrollment } from './enrollment.js'
 import { grantsSchema } from './tasks.js'
 
@@ -93,13 +91,13 @@ function hasWorkerScope(row: RegisteredWorker & { user: typeof owner }, status: 
 
 async function findWorker(where: Prisma.RegisteredWorkerWhereInput & { status: string } & WorkerToken): Promise<RegisteredWorker | null> {
   const row = await prisma.registeredWorker.findFirst({
-    where: { ...where, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
+    where: { ...where, managedKey: null, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     include: { user: { select: { status: true, role: true } } },
   })
   if (!row || !hasWorkerScope(row, where.status)) return null
   if (!matchesToken(row, where)) return null
   if (row.status === 'active' && !approvedGrantsSchema.safeParse(row.grants).success) return null
-  if (row.managedKey != null && managedLocalGrant(row) === undefined) return null
+  if (row.managedKey !== null) return null
   const { user: _owner, ...worker } = row
   return worker
 }
@@ -113,7 +111,6 @@ export const requireWorker: RequestHandler = requestCallback(async ([req, res, n
   const sessionHash = bearerHash(req, res)
   const worker = await findWorker(liveSession(sessionHash, new Date()))
   if (!worker?.sessionExpiresAt || worker.sessionExpiresAt.getTime() <= Date.now()) rejectAuthentication(res)
-  if (!allowsExecutor(isBuiltinAiWorker(worker))) rejectAuthentication(res)
   authenticatedWorkers.set(req, worker)
   next()
 })
@@ -139,7 +136,7 @@ workerAuthRouter.post('/register', async (req, res) => {
   // WHY: The predicate and hash replacement consume the enrollment atomically.
   const { count } = await prisma.registeredWorker.updateMany({
     where: {
-      ...pending, id: worker.id, userId: worker.userId, enrollmentHash,
+      ...pending, id: worker.id, userId: worker.userId, managedKey: null, enrollmentHash,
       processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull },
       enrollmentExpiresAt: { gt: now },
     },
@@ -163,7 +160,7 @@ workerAuthRouter.post('/session', async (req, res) => {
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS)
   // WHY: Comparing the previous session hash prevents concurrent exchanges from both winning.
   const { count } = await prisma.registeredWorker.updateMany({
-    where: { ...active, id: worker.id, userId: worker.userId, credentialHash, sessionHash: worker.sessionHash,
+    where: { ...active, id: worker.id, userId: worker.userId, managedKey: null, credentialHash, sessionHash: worker.sessionHash,
       processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     data: { sessionHash: tokenHash(accessToken), sessionExpiresAt: expiresAt },
   })
@@ -195,7 +192,7 @@ workerAuthRouter.post('/heartbeat', requireWorker, async (req, res) => {
   if (sessionHash === null || sessionHash === '') rejectAuthentication(res)
   const now = new Date()
   const { count } = await prisma.registeredWorker.updateMany({
-    where: { ...liveSession(sessionHash, now), id, userId, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
+    where: { ...liveSession(sessionHash, now), id, userId, managedKey: null, processingGrants: { equals: Prisma.DbNull }, compressionGrants: { equals: Prisma.DbNull } },
     data: { lastSeenAt: now, aiResources: heartbeat.data.capabilities.resources ?? Prisma.DbNull },
   })
   if (count !== 1) rejectAuthentication(res)

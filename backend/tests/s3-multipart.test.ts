@@ -2,8 +2,8 @@ import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import {
-  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand,
-  HeadObjectCommand, ListMultipartUploadsCommand, S3Client, UploadPartCommand,
+  AbortMultipartUploadCommand, CreateMultipartUploadCommand,
+  HeadObjectCommand, ListMultipartUploadsCommand, ListPartsCommand, S3Client,
 } from '@aws-sdk/client-s3'
 import type { UploadSession } from '@prisma/client'
 import type { Request } from 'express'
@@ -14,7 +14,7 @@ Object.assign(process.env, {
 })
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { encryptText } = require('../src/utils/crypto.js') as typeof import('../src/utils/crypto.js')
-const { abortS3Multipart, getS3MultipartProgress, initS3Multipart, receiveS3MultipartPart, s3MultipartPartSize } =
+const { abortS3Multipart, getS3MultipartProgress, initS3Multipart, s3MultipartPartSize } =
   require('../src/modules/uploads/s3-multipart.js') as typeof import('../src/modules/uploads/s3-multipart.js')
 const { requestUploadCancellation } = require('../src/modules/uploads/upload-cancellation.js') as typeof import('../src/modules/uploads/upload-cancellation.js')
 
@@ -32,11 +32,6 @@ function request(length: bigint, actual = length) {
   return Object.assign(Readable.from((function* () {
     for (let remaining = Number(actual); remaining > 0; remaining -= block.length) yield block.subarray(0, remaining)
   })(), { objectMode: false }), { headers: { 'content-length': String(length) }, complete: true }) as unknown as Request
-}
-
-function deferred() {
-  let resolve!: () => void
-  return { promise: new Promise<void>(done => { resolve = done }), resolve }
 }
 
 type DBWhere = { id: string; userId?: string; status?: string; s3Offset?: bigint; s3UpdatedAt?: Date | null; cancelRequestedAt?: Date | null }
@@ -60,14 +55,14 @@ function fixture(quotaBytes: bigint | null = null) {
     onTestFinished(() => { Reflect.set(delegate, name, original) })
   }
   mock(prisma.s3StorageConfig, 'findFirstOrThrow', async ({ where }: { where: object }) => {
-    assert.deepEqual(where, { connectedAccountId: 'account', userId: 'owner', status: 'active' })
+    assert.deepEqual(where, { connectedAccountId: 'account', userId: 'owner', status: 'active', connectedAccount: { userId: 'owner', provider: 's3', status: 'connected' } })
     return { ...config, quotaBytes }
   })
   mock(prisma.uploadSession, 'create', async ({ data }: { data: SessionCreateData }) => {
     const row: UploadSession = {
       targetConnectedAccountId: null, folderId: null, expectedSha256: input.expectedSha256, s3Offset: 0n, s3UploadId: null,
       s3PartSize: null, s3Parts: null, cancelRequestedAt: null, s3UpdatedAt: null,
-      googleSessionUri: null, errorMessage: null, createdAt: new Date(), completedAt: null,
+      errorMessage: null, createdAt: new Date(), completedAt: null,
       ...data,
     }
     sessions.set(row.id, row)
@@ -91,7 +86,7 @@ function fixture(quotaBytes: bigint | null = null) {
   })
   mock(prisma.compressionObject, 'aggregate', async () => ({ _sum: { bytes: 0n } }))
   mock(prisma.uploadSession, 'aggregate', async () => ({
-    _sum: { sizeBytes: [...sessions.values()].filter(s => ['s3_multipart', 's3_busy', 's3_form', 's3_sending'].includes(s.status)).reduce((sum, s) => sum + s.sizeBytes, 0n) },
+    _sum: { sizeBytes: [...sessions.values()].filter(s => ['s3_multipart', 's3_busy'].includes(s.status)).reduce((sum, s) => sum + s.sizeBytes, 0n) },
   }))
   mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, accountId: string) => {
     assert.match(sql.join(''), /FOR UPDATE/)
@@ -143,151 +138,6 @@ test('S3 browser parts start at 8 MiB and respect the S3 part-count limit', () =
   assert.ok(largePart <= 5n * 1024n ** 3n)
   assert.throws(() => s3MultipartPartSize(max + 1n), { code: 'UPLOAD_TOO_LARGE' })
 })
-
-test('parts use one S3 upload ID; retries, resumable offsets and concurrent writes are idempotent', async () => {
-  const { sessions, files, state } = fixture()
-  const inFlight = deferred()
-  const unblock = deferred()
-  const calls: number[] = []
-  let key: string | undefined
-  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
-    if (command instanceof CreateMultipartUploadCommand) {
-      key = command.input.Key
-      assert.match(key!, /^drive\/owner\/[^/]+\/test\.bin$/)
-      assert.ok(command.input.Metadata?.['9drive-upload-session'])
-      return { UploadId: 'provider-upload' }
-    }
-    assert.equal(command.input.UploadId, 'provider-upload')
-    assert.equal(command.input.Key, key)
-    if (command instanceof UploadPartCommand) {
-      const ordinal = command.input.PartNumber!
-      calls.push(ordinal)
-      const body = command.input.Body as Readable
-      assert.ok(body instanceof Readable)
-      let length = 0
-      for await (const chunk of body) length += chunk.length
-      assert.equal(length, ordinal === 3 ? 37 : Number(part))
-      assert.equal(command.input.ContentLength, length)
-      if (ordinal === 1) { inFlight.resolve(); await unblock.promise }
-      return { ETag: `"etag${ordinal}"` }
-    }
-    assert.ok(command instanceof CompleteMultipartUploadCommand)
-    assert.deepEqual(command.input.MultipartUpload?.Parts, [1, 2, 3].map(n => ({ PartNumber: n, ETag: `"etag${n}"` })))
-    return {}
-  })
-  const reply = await initS3Multipart(input, 'account')
-  assert.deepEqual(reply, { provider: 's3', sessionId: reply.sessionId, partSize: Number(part), offset: 0 })
-  const row = () => sessions.get(reply.sessionId)!
-  const status = (offset: bigint) => ({ status: 'uploading', offset: String(offset), partSize: Number(part) })
-  assert.deepEqual(await getS3MultipartProgress(row()), status(0n))
-  await assert.rejects(receiveS3MultipartPart(request(part - 1n), { session: row(), start: 0n, end: part - 2n }), { code: 'INVALID_CONTENT_RANGE' })
-  await assert.rejects(receiveS3MultipartPart(request(part - 1n), { session: row(), start: 0n, end: part - 1n }), { code: 'UPLOAD_SIZE_MISMATCH' })
-  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n }), { ...status(0n), code: 'UPLOAD_OFFSET_MISMATCH' })
-  const first = receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
-  await inFlight.promise
-  assert.equal(row().status, 's3_busy')
-  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n }), { ...status(0n), code: 'UPLOAD_SESSION_BUSY' })
-  await assert.rejects(abortS3Multipart(row()), { code: 'UPLOAD_SESSION_BUSY' })
-  unblock.resolve()
-  await first // Pretend the browser never received this reply.
-  assert.deepEqual(await getS3MultipartProgress(row()), status(part))
-  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n }), status(part))
-  assert.deepEqual(await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n }), status(2n * part))
-  assert.deepEqual(await receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n }), { status: 'completed', offset: String(size) })
-  assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
-  assert.deepEqual(calls, [1, 2, 3])
-  assert.equal(send.mock.calls.length, 5)
-  assert.equal(files.get(reply.sessionId)?.providerFileId, key)
-  assert.equal(state.audits, 1)
-  assert.equal(row().s3UploadId, null)
-})
-
-test('recovers an expired write lease and finalizes exactly once after lost completion and DB rollback', async () => {
-  const { files, sessions, state } = fixture()
-  let key: string | undefined
-  let sessionId: string | undefined
-  let completeAttempts = 0
-  let headCalls = 0
-  const parts: number[] = []
-  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand | HeadObjectCommand) => {
-    if (command instanceof CreateMultipartUploadCommand) {
-      key = command.input.Key
-      sessionId = command.input.Metadata?.['9drive-upload-session']
-      return { UploadId: 'recover' }
-    }
-    assert.equal(command.input.Key, key)
-    if (command instanceof UploadPartCommand) {
-      parts.push(command.input.PartNumber!)
-      for await (const _chunk of command.input.Body as Readable) { /* drain */ }
-      return { ETag: 'etag' }
-    }
-    if (command instanceof CompleteMultipartUploadCommand) {
-      completeAttempts++
-      if (completeAttempts === 1) throw new Error('reply lost')
-      throw Object.assign(new Error('upload ID gone'), { name: 'NoSuchUpload' })
-    }
-    assert.ok(command instanceof HeadObjectCommand)
-    headCalls++
-    return { ContentLength: Number(size), Metadata: { '9drive-upload-session': sessionId } }
-  })
-  const id = (await initS3Multipart(input, 'account')).sessionId
-  const row = () => sessions.get(id)!
-  sessions.set(id, { ...row(), status: 's3_busy', s3UpdatedAt: new Date(0) })
-  await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
-  await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n })
-  state.failCommit = true
-  await assert.rejects(receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n }), { code: 'S3_MULTIPART_FAILED' })
-  assert.equal(row().s3Offset, 2n * part)
-  assert.equal(files.size, 0)
-  state.failCommit = false
-  // HEAD confirmed that S3 settled, so DB rollback can be reconciled now.
-  assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
-  assert.deepEqual(await getS3MultipartProgress(row()), { status: 'completed', offset: String(size) })
-  assert.equal(files.size, 1)
-  assert.equal(state.audits, 1)
-  assert.equal(completeAttempts, 2)
-  assert.equal(headCalls, 2)
-  assert.deepEqual(parts, [1, 2, 3])
-})
-
-for (const mismatch of ['session marker', 'object size'] as const) {
-  test(`lost completion cannot publish an object with the wrong ${mismatch}`, async () => {
-    const { files, sessions, state } = fixture()
-    let sessionMarker: string | undefined
-    let key: string | undefined
-    const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: unknown) => {
-      if (command instanceof CreateMultipartUploadCommand) {
-        sessionMarker = command.input.Metadata?.['9drive-upload-session']
-        key = command.input.Key
-        return { UploadId: 'uncertain' }
-      }
-      if (command instanceof CompleteMultipartUploadCommand) {
-        throw Object.assign(new Error('upload ID gone'), { name: 'NoSuchUpload' })
-      }
-      assert.ok(command instanceof HeadObjectCommand)
-      return {
-        ContentLength: Number(mismatch === 'object size' ? size - 1n : size),
-        Metadata: { '9drive-upload-session': mismatch === 'session marker' ? 'other' : sessionMarker },
-      }
-    })
-    const { sessionId } = await initS3Multipart(input, 'account')
-    const session = sessions.get(sessionId)!
-    assert.ok(key)
-    sessions.set(sessionId, {
-      ...session,
-      s3Offset: 2n * part,
-      s3Parts: { key, etags: ['first', 'second', 'final'] },
-    })
-    await assert.rejects(getS3MultipartProgress(sessions.get(sessionId)!), {
-      code: 'UPLOAD_SESSION_EXPIRED',
-    })
-    assert.equal(send.mock.calls.length, 3)
-    assert.equal(sessions.get(sessionId)?.s3Offset, 2n * part)
-    assert.equal(sessions.get(sessionId)?.status, 's3_busy')
-    assert.equal(files.size, 0)
-    assert.equal(state.audits, 0)
-  })
-}
 
 test('capped multipart sessions reserve across requests and abort releases the hold without deleting a file', async () => {
   const { sessions, files, state } = fixture(size)
@@ -359,41 +209,13 @@ test('cancellation reports completed when S3 completion won, even if abort retur
   })
   const { sessionId } = await initS3Multipart(input, 'account')
   const current = sessions.get(sessionId)!
-  sessions.set(sessionId, { ...current, s3Parts: { key, etags: ['a', 'b', 'c'] }, s3Offset: 2n * part })
+  sessions.set(sessionId, { ...current, s3Parts: { key, etags: ['a', 'b', 'c'], checksums: ['one', 'two', 'three'] }, s3Offset: 2n * part })
   assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
   assert.deepEqual(commands, ['abort', 'head'])
   assert.equal(files.size, 1)
   assert.equal(sessions.get(sessionId)?.status, 'completed')
   assert.equal(state.audits, 1)
   assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
-})
-
-test('multipart pending cancellation does not fence a fully received final part from publishing', async () => {
-  const { sessions, files } = fixture()
-  const inFlight = deferred()
-  const finish = deferred()
-  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | UploadPartCommand | CompleteMultipartUploadCommand) => {
-    if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'provider' }
-    if (command instanceof UploadPartCommand) {
-      for await (const _chunk of command.input.Body as Readable) { /* drain */ }
-      if (command.input.PartNumber === 3) { inFlight.resolve(); await finish.promise }
-      return { ETag: 'etag' }
-    }
-    assert.ok(command instanceof CompleteMultipartUploadCommand)
-    return {}
-  })
-  const { sessionId } = await initS3Multipart(input, 'account')
-  const row = () => sessions.get(sessionId)!
-  await receiveS3MultipartPart(request(part), { session: row(), start: 0n, end: part - 1n })
-  await receiveS3MultipartPart(request(part), { session: row(), start: part, end: 2n * part - 1n })
-  const final = receiveS3MultipartPart(request(37n), { session: row(), start: 2n * part, end: size - 1n })
-  await inFlight.promise
-  assert.equal((await requestUploadCancellation(row())).status, 'pending')
-  assert.ok(row().cancelRequestedAt instanceof Date)
-  finish.resolve()
-  assert.equal((await final).status, 'completed')
-  assert.equal(row().cancelRequestedAt, null)
-  assert.equal(files.size, 1)
 })
 
 test('expiry discovers a lost CreateMultipartUpload response without aborting another key', async () => {
@@ -420,7 +242,7 @@ test('expiry discovers a lost CreateMultipartUpload response without aborting an
   assert.equal(sessions.size, 0)
 })
 
-test('status, chunk and abort routes do not act on another owner’s multipart session', async () => {
+test('status and abort routes do not act on another owner’s multipart session', async () => {
   const { sessions } = fixture()
   const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand) => {
     assert.ok(command instanceof CreateMultipartUploadCommand)
@@ -443,10 +265,83 @@ test('status, chunk and abort routes do not act on another owner’s multipart s
     })
   }
   await assert.rejects(call('/resumable/status/:id'), /No session/)
-  await assert.rejects(call('/resumable/chunk/:id'), /No session/)
   assert.deepEqual(await call('/resumable/:id'), { statusCode: 200, body: { status: 'canceled' } })
   assert.equal(send.mock.calls.length, 1)
   assert.equal(sessions.get(sessionId)?.s3UploadId, 'owner-only')
+})
+
+test('multipart progress reports acknowledged metadata without provider calls', async () => {
+  const send = spyOn(S3Client.prototype, 'send')
+  const row = { status: 's3_multipart', sizeBytes: size, s3Offset: part, s3PartSize: Number(part),
+    s3UploadId: 'upload', s3Parts: { key: 'key', etags: ['etag'], checksums: ['one'] } } as Partial<UploadSession> as UploadSession
+  assert.deepEqual(await getS3MultipartProgress(row), { status: 'uploading', offset: String(part), partSize: Number(part) })
+  assert.equal(send.mock.calls.length, 0)
+})
+
+test('direct acknowledgements advance only after matching S3 metadata and replay safely', async () => {
+  const { sessions, mock: mockDb } = fixture()
+  mockDb(prisma.connectedAccount, 'findFirst', async () => ({ id: 'account' }))
+  const checksum = Buffer.from('b'.repeat(64), 'hex').toString('base64')
+  let valid = false
+  let lists = 0
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | ListPartsCommand) => {
+    if (command instanceof CreateMultipartUploadCommand) return { UploadId: 'upload' }
+    assert.ok(command instanceof ListPartsCommand)
+    lists++
+    return { Parts: [{ PartNumber: 1, Size: Number(part), ChecksumSHA256: valid ? checksum : 'wrong', ETag: 'etag' }] }
+  })
+  const { sessionId } = await initS3Multipart(input, 'account')
+  const { acknowledgeUploadPart } = await import('../src/modules/uploads/upload-route-direct.js')
+  const req = { params: { id: sessionId }, user: { id: 'owner' }, body: { offset: 0, bytes: Number(part), sha256: 'b'.repeat(64) } } as unknown as Parameters<typeof acknowledgeUploadPart>[0]
+  let body: unknown
+  const res = { json: (value: unknown) => { body = value; return res } } as unknown as Parameters<typeof acknowledgeUploadPart>[1]
+  await assert.rejects(acknowledgeUploadPart(req, res), { code: 'UPLOAD_PART_MISMATCH' })
+  assert.equal(sessions.get(sessionId)?.s3Offset, 0n)
+  valid = true
+  await acknowledgeUploadPart(req, res)
+  assert.deepEqual(body, { status: 'uploading', offset: String(part), partSize: Number(part) })
+  await acknowledgeUploadPart(req, res)
+  assert.equal(lists, 2, 'a matching replay must not contact S3 again')
+  req.body.sha256 = 'c'.repeat(64)
+  await assert.rejects(acknowledgeUploadPart(req, res), { code: 'UPLOAD_OFFSET_MISMATCH' })
+})
+
+test('retrying an expired part URL rechecks the account before signing again', async () => {
+  const { mock: mockDb } = fixture()
+  let connected = true
+  mockDb(prisma.connectedAccount, 'findFirst', async () => connected ? { id: 'account' } : null)
+  spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({ UploadId: 'upload' }))
+  const { sessionId } = await initS3Multipart(input, 'account')
+  const { signUploadPart } = await import('../src/modules/uploads/upload-route-direct.js')
+  const req = { params: { id: sessionId }, user: { id: 'owner' }, body: { offset: 0, bytes: Number(part), sha256: 'b'.repeat(64) } } as unknown as Parameters<typeof signUploadPart>[0]
+  let body: { url: string } | undefined
+  const res = { json: (value: { url: string }) => { body = value; return res } } as unknown as Parameters<typeof signUploadPart>[1]
+  await signUploadPart(req, res)
+  assert.equal(new URL(body!.url).searchParams.get('X-Amz-Expires'), '300')
+  await signUploadPart(req, res)
+  connected = false
+  await assert.rejects(signUploadPart(req, res), { code: 'ACCOUNT_DISCONNECTED' })
+})
+
+test('legacy Google and single PUT sessions reject status and cancellation', async () => {
+  const { sessions } = fixture()
+  const { uploadRouter } = await import('../src/modules/uploads/upload.routes.js')
+  const call = async (path: string, row: UploadSession) => {
+    sessions.set(row.id, row)
+    const route = uploadRouter.stack.find(layer => layer.route?.path === path)?.route
+    assert.ok(route)
+    const handler = (route as unknown as { stack: Array<{ handle: Function }> }).stack.at(-1)!.handle
+    const req = Object.assign(request(part), { params: { id: row.id }, user: { id: row.userId } })
+    await new Promise((resolve, reject) => {
+      Promise.resolve(handler(req, { json: resolve }, reject)).catch(reject)
+    })
+  }
+  {
+    const row = { id: 'legacy', userId: 'owner', status: 'completed', s3PartSize: null } as UploadSession
+    await assert.rejects(call('/resumable/status/:id', row), { code: 'UPLOAD_PROVIDER_UNSUPPORTED' })
+    await assert.rejects(call('/resumable/:id', row), { code: 'UPLOAD_PROVIDER_UNSUPPORTED' })
+    await assert.rejects(requestUploadCancellation(row), { code: 'UPLOAD_PROVIDER_UNSUPPORTED' })
+  }
 })
 
 afterEach(() => { mock.restore() })

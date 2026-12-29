@@ -1,13 +1,11 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { Prisma, type CompressionJob, type File } from '@prisma/client'
-import { mediaConfig } from '../../config/media.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { sourceVersion } from '../media/version.js'
 import { tokenHash, workerTransaction } from '../workers/runtime.js'
-import { builtinId, builtinStatus, denied, isBuiltinWorker, MAX_COMPRESSION_CONCURRENCY, parseStoredTasks, WORKER_ONLINE_MS, type Worker } from './auth.js'
-import { allowsExecutor } from '../workers/executor-mode.js'
+import { denied, MAX_COMPRESSION_CONCURRENCY, parseStoredTasks, WORKER_ONLINE_MS, type Worker } from './auth.js'
 import { compressionTaskFor } from './queue.js'
 import { higherPriority, workerProfile } from './worker-plan.js'
 import { supportsCompression } from './capabilities.js'
@@ -16,11 +14,10 @@ import type { Source } from './provider.js'
 import {
   type ResolvedRouting,
   type RoutingRule,
-  builtinShouldYield,
+  builtinRoutingId,
   DEFAULT_ROUTING,
-  defersToBuiltin,
   parseRouting,
-  permitsWorker,
+  externalMayClaim,
   resolveRouting,
 } from './routing.js'
 
@@ -44,10 +41,9 @@ type LeaseProof = { id: string; lease: string }
 type LeaseDb = Prisma.TransactionClient | typeof prisma
 type ClaimScope = {
   workerId: string
-  ownerId: string | null
+  ownerId: string
   tasks: string[]
   startedAt: Date
-  capacity: number
   capabilities: unknown
   maxInputBytes?: bigint
   routes: Map<string, ResolvedRouting>
@@ -67,16 +63,15 @@ function isActiveOwner(user: { status: string } | null | undefined): boolean {
   return user?.status === 'active'
 }
 
-function ownerScope(worker: Worker): string | null {
-  if (isBuiltinWorker(worker)) return null
-  if (worker.id === 'builtin' || !isNonemptyString(worker.userId)) denied()
+function ownerScope(worker: Worker): string {
+  if (worker.id === builtinRoutingId || !isNonemptyString(worker.userId)) denied()
   return worker.userId
 }
 
 function matchesSource(job: CompressionJob, file: File): boolean {
   return file.userId === job.userId && file.status === 'active' && file.deletedAt === null &&
-    sourceVersion(file) === job.sourceVersion && compressionTaskFor(file.mimeType) === job.task &&
-    job.mimeType.toLowerCase() === file.mimeType.toLowerCase()
+    sourceVersion(file) === job.sourceVersion && compressionTaskFor(file.mimeType, file.name) === job.task &&
+    job.mimeType.toLowerCase() === file.mimeType.split(';')[0].trim().toLowerCase()
 }
 
 function acceptsJob(job: CompressionJob, { workerId, capabilities }: { workerId: string; capabilities: unknown }) {
@@ -84,10 +79,14 @@ function acceptsJob(job: CompressionJob, { workerId, capabilities }: { workerId:
   return profileId !== null && supportsCompression(capabilities, { ...job, profileId })
 }
 
+function verifiedSource(file: File): boolean {
+  return file.provider === 's3' && file.pendingSha256 === null && file.contentSha256 !== null && /^[a-f0-9]{64}$/.test(file.contentSha256)
+}
+
 function claimableFile(job: CompressionJob & { file: File | null | undefined }, scope: ClaimScope): boolean {
   const { file } = job
   return !!file && (scope.maxInputBytes === undefined || job.originalBytes <= scope.maxInputBytes) && isQueuedForScope(job, scope) && acceptsJob(job, scope) && matchesSource(job, file) &&
-    (file.provider !== 'google_drive' || mediaConfig.driveConditionalWrites) &&
+    verifiedSource(file) &&
     file.compressedVersion !== job.sourceVersion && job.originalBytes === file.sizeBytes
 }
 
@@ -97,10 +96,9 @@ function ruleForJob(scope: ClaimScope, job: CompressionJob): RoutingRule {
 }
 
 function isQueuedForScope(job: CompressionJob, scope: ClaimScope): boolean {
-  const builtin = scope.ownerId === null
   return job.status === 'queued' && job.attempt < MAX_ATTEMPTS && job.availableAt <= scope.startedAt &&
-    scope.tasks.includes(job.task) && (scope.ownerId === null || job.userId === scope.ownerId) &&
-    permitsWorker(ruleForJob(scope, job), { id: scope.workerId, builtin })
+    scope.tasks.includes(job.task) && job.userId === scope.ownerId &&
+    externalMayClaim(ruleForJob(scope, job), scope.workerId)
 }
 
 async function hasCapacity(db: LeaseDb, { workerId, capacity, now }: {
@@ -113,14 +111,12 @@ async function hasCapacity(db: LeaseDb, { workerId, capacity, now }: {
   return active < limit
 }
 
-// WHY: Yield the built-in slot only to an eligible external worker with spare capacity.
 async function externalCanTake(tx: Prisma.TransactionClient, { job, now, ids }: {
-  job: CompressionJob; now: Date; ids?: string[]
+  job: CompressionJob; now: Date; ids: string[]
 }): Promise<boolean> {
-  if (!allowsExecutor(false)) return false
   const workers = await tx.registeredWorker.findMany({
     where: {
-      ...(ids ? { id: { in: ids } } : {}),
+      id: { in: ids.filter(id => id !== builtinRoutingId) },
       userId: job.userId, status: 'active', managedKey: null,
       compressionHeartbeatAt: { gt: new Date(now.getTime() - WORKER_ONLINE_MS) },
       OR: [{ compressionCooldownUntil: null }, { compressionCooldownUntil: { lte: now } }],
@@ -135,15 +131,6 @@ async function externalCanTake(tx: Prisma.TransactionClient, { job, now, ids }: 
     if (await hasCapacity(tx, { workerId: row.id, capacity: row.compressionConcurrency, now })) return true
   }
   return false
-}
-
-async function builtinCanTake(tx: Prisma.TransactionClient, { job, now }: {
-  job: CompressionJob; now: Date
-}): Promise<boolean> {
-  const state = builtinStatus()
-  const runtime = await tx.mediaRuntime.findUnique({ where: { id: 'compression' } })
-  return state.online && !(runtime?.cooldownUntil && runtime.cooldownUntil > now) && state.tasks.includes(job.task) && acceptsJob(job, { workerId: builtinId, capabilities: state.capabilities }) &&
-    await hasCapacity(tx, { workerId: builtinId, capacity: state.capacity, now })
 }
 
 async function routingForPage(tx: Prisma.TransactionClient, page: JobWithFile[]): Promise<Map<string, ResolvedRouting>> {
@@ -178,18 +165,8 @@ async function activeWorker(db: LeaseDb, { workerId, ownerId }: { workerId: stri
 }
 
 async function claimTasks(tx: Prisma.TransactionClient, { worker, ownerId, now }: {
-  worker: Worker; ownerId: string | null; now: Date
+  worker: Worker; ownerId: string; now: Date
 }): Promise<{ tasks: string[]; capacity: number; capabilities?: unknown }> {
-  if (ownerId === null) {
-    // WHY: The built-in slot has no registry row; lock its runtime row so concurrent claims cannot exceed capacity.
-    await tx.$executeRaw`INSERT INTO media_runtime (id, failures) VALUES ('compression', 0) ON DUPLICATE KEY UPDATE id = id`
-    await tx.$queryRaw`SELECT id FROM media_runtime WHERE id = 'compression' FOR UPDATE`
-    const state = builtinStatus()
-    const runtime = await tx.mediaRuntime.findUniqueOrThrow({ where: { id: 'compression' } })
-    return state.online && !(runtime.cooldownUntil && runtime.cooldownUntil > now)
-      ? { tasks: parseStoredTasks(state.tasks), capacity: state.capacity, capabilities: state.capabilities }
-      : { tasks: [], capacity: 0 }
-  }
   const identity = { workerId: worker.id, ownerId }
   await lockWorker(tx, identity)
   const row = await activeWorker(tx, identity)
@@ -222,7 +199,8 @@ async function queuedPage(tx: Prisma.TransactionClient, { scope, after }: { scop
     JOIN users u ON u.id = f.user_id
     WHERE j.status = 'queued' AND j.attempt < ${MAX_ATTEMPTS} AND j.availableAt <= ${startedAt}
       AND j.task IN (${Prisma.join(tasks)})
-      ${ownerId === null ? Prisma.empty : Prisma.sql`AND j.userId = ${ownerId}`}
+      AND j.userId = ${ownerId}
+      AND f.provider = 's3' AND f.content_sha256 IS NOT NULL AND f.pending_sha256 IS NULL
       AND f.status = 'active' AND f.deleted_at IS NULL AND u.status = 'active'
       ${after ? Prisma.sql`AND (${rank} > ${cursorRank} OR (${rank} = ${cursorRank} AND j.id > ${after.id}))` : Prisma.empty}
     ORDER BY ${rank} ASC, j.id ASC LIMIT ${PAGE_SIZE}
@@ -236,11 +214,8 @@ async function queuedPage(tx: Prisma.TransactionClient, { scope, after }: { scop
   })
 }
 
-async function lockCandidate(tx: Prisma.TransactionClient, { id, builtin }: { id: string; builtin: boolean }) {
-  // WHY: Built-in claims wait before rechecking capacity; external workers can skip locked candidates.
-  const [locked] = builtin
-    ? await tx.$queryRaw<Array<{ id: string } | null | undefined>>`SELECT id FROM compression_jobs WHERE id = ${id} AND status = 'queued' FOR UPDATE`
-    : await tx.$queryRaw<Array<{ id: string } | null | undefined>>`SELECT id FROM compression_jobs WHERE id = ${id} AND status = 'queued' FOR UPDATE SKIP LOCKED`
+async function lockCandidate(tx: Prisma.TransactionClient, { id }: { id: string }) {
+  const [locked] = await tx.$queryRaw<Array<{ id: string } | null | undefined>>`SELECT id FROM compression_jobs WHERE id = ${id} AND status = 'queued' FOR UPDATE SKIP LOCKED`
   return locked ? await tx.compressionJob.findUnique({ where: { id }, include: { file: true } }) : null
 }
 
@@ -271,16 +246,14 @@ async function scanQueue(tx: Prisma.TransactionClient, scope: ClaimScope): Promi
   const page = await readQueuePage(tx, scope)
   const routes = await routingForPage(tx, page)
   const scoped: ClaimScope = { ...scope, routes }
-  const builtin = scope.ownerId === null
   for (const candidate of page) {
     if (!claimableFile(candidate, scoped)) continue
     if (await yieldsToPreferred(tx, { scope: scoped, job: candidate })) continue
-    const job = await lockCandidate(tx, { id: candidate.id, builtin })
+    const job = await lockCandidate(tx, { id: candidate.id })
     const now = new Date()
     if (!job || !claimableFile(job, { ...scoped, startedAt: now })) continue
     const current: ClaimScope = { ...scoped, startedAt: now }
     if (await yieldsToPreferred(tx, { scope: current, job })) continue
-    if (builtin && !await hasCapacity(tx, { workerId: scope.workerId, capacity: scope.capacity, now })) return { job: null, next: undefined }
     return { job: await saveClaim(tx, { job, workerId: scope.workerId }), next: null }
   }
   return { job: null, next: pageCursor(page) }
@@ -289,12 +262,8 @@ async function scanQueue(tx: Prisma.TransactionClient, scope: ClaimScope): Promi
 async function yieldsToPreferred(tx: Prisma.TransactionClient, { scope, job }: { scope: ClaimScope; job: CompressionJob }) {
   const rule = ruleForJob(scope, job)
   const now = scope.startedAt
-  if (scope.ownerId !== null) {
-    if (defersToBuiltin(rule) && await builtinCanTake(tx, { job, now })) return true
-    const ids = higherPriority(job, scope.workerId).filter(id => permitsWorker(rule, { id, builtin: false }))
-    return ids.length > 0 && await externalCanTake(tx, { job, now, ids })
-  }
-  return builtinShouldYield(rule) && await externalCanTake(tx, { job, now })
+  const ids = higherPriority(job, scope.workerId).filter(id => externalMayClaim(rule, id))
+  return ids.length > 0 && await externalCanTake(tx, { job, now, ids })
 }
 
 function updateCursor(workerId: string, next: ScanResult['next']) {
@@ -309,7 +278,6 @@ function updateCursor(workerId: string, next: ScanResult['next']) {
 
 export async function claim(worker: Worker | null | undefined, maxInputBytes?: bigint): Promise<ClaimedJob | null> {
   if (!worker || !isNonemptyString(worker.id) || worker.id.length > MAX_WORKER_ID_LENGTH) denied()
-  if (!allowsExecutor(isBuiltinWorker(worker))) denied()
   if (worker.userId !== null && typeof worker.userId !== 'string') denied()
   const ownerId = ownerScope(worker)
   const result = await workerTransaction(async tx => {
@@ -319,7 +287,7 @@ export async function claim(worker: Worker | null | undefined, maxInputBytes?: b
       !await hasCapacity(tx, { workerId: worker.id, capacity: limits.capacity, now: startedAt })) return null
     return await scanQueue(tx, {
       workerId: worker.id, ownerId, tasks: limits.tasks, startedAt,
-      capacity: limits.capacity, capabilities: limits.capabilities, routes: new Map<string, ResolvedRouting>(), maxInputBytes,
+      capabilities: limits.capabilities, routes: new Map<string, ResolvedRouting>(), maxInputBytes,
     })
   })
   if (!result) return null
@@ -350,18 +318,16 @@ function verifySource(job: CompressionJob & { file: (File & { connectedAccount: 
 }
 
 async function readLease(db: LeaseDb, { workerId, ownerId, proof, now }: {
-  workerId: string; ownerId: string | null; proof: LeaseProof; now: Date
+  workerId: string; ownerId: string; proof: LeaseProof; now: Date
 }): Promise<LeaseJob> {
-  if (!allowsExecutor(workerId === builtinId && ownerId === null)) throw stale()
+  if (workerId === builtinRoutingId || !isNonemptyString(ownerId)) throw stale()
   if (!isNonemptyString(proof.id) || !validToken(proof.lease)) throw stale()
   const job = await db.compressionJob.findUnique({ where: { id: proof.id }, include: { file: { include: { connectedAccount: true } } } })
-  if (!job || (ownerId !== null && job.userId !== ownerId)) throw stale()
+  if (!job || job.userId !== ownerId) throw stale()
   verifyLease(job, { workerId, lease: proof.lease, now })
   verifySource(job)
-  if (ownerId !== null) {
-    const row = await activeWorker(db, { workerId, ownerId })
-    if (!parseStoredTasks(row.compressionGrants).includes(job.task)) denied()
-  }
+  const row = await activeWorker(db, { workerId, ownerId })
+  if (!parseStoredTasks(row.compressionGrants).includes(job.task)) denied()
   return job
 }
 
@@ -375,7 +341,7 @@ export async function renew(worker: Worker, proof: LeaseProof & { progress?: { p
   const ownerId = ownerScope(worker)
   await workerTransaction(async tx => {
     // WHY: Renew follows the same worker-first lock order as claim and revocation.
-    if (ownerId !== null) await lockWorker(tx, { workerId: worker.id, ownerId })
+    await lockWorker(tx, { workerId: worker.id, ownerId })
     const now = new Date()
     const job = await readLease(tx, { workerId: worker.id, ownerId, proof, now })
     const changed = await tx.compressionJob.updateMany({

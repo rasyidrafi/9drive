@@ -1,3 +1,4 @@
+import { fixtureReceipt } from './fixture-artifact.js'
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -9,16 +10,18 @@ test('consumer accepts more than 64 HLS files and enforces total byte budget', a
   const directory = await mkdtemp(join(tmpdir(), 'video-artifact-budget-'))
   const previous = process.env.VIDEO_OUTPUT_TOTAL_BYTES
   try {
-    const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\n720p.m3u8\n'
-    const names = Array.from({ length: 70 }, (_, index) => `segment-${index}.m4s`)
-    const playlist = `#EXTM3U\n${names.join('\n')}\n#EXT-X-ENDLIST\n`
-    await writeFile(join(directory, 'master.m3u8'), master)
-    await writeFile(join(directory, '720p.m3u8'), playlist)
-    for (const name of names) await writeFile(join(directory, name), 'x')
+    const names = ['master.m3u8', '720p-playlist.m3u8', '720p-init.mp4',
+      ...Array.from({ length: 70 }, (_, index) => `720p-segment-${String(index).padStart(4, '0')}.m4s`)]
+    let total = 0
+    for (const name of names) {
+      const mime = name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : name.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment'
+      const receipt = fixtureReceipt(name, Buffer.from(name), mime)
+      total += receipt.bytes
+      await writeFile(join(directory, name), JSON.stringify(receipt))
+    }
     const options = { directory, result: { state: 'ready', hls: 'master.m3u8' }, maxBytes: 1_000_000, signal: new AbortController().signal }
-    const total = Buffer.byteLength(master) + Buffer.byteLength(playlist) + names.length
     process.env.VIDEO_OUTPUT_TOTAL_BYTES = String(total)
-    assert.equal((await validateVideoResult(options)).names.length, 72)
+    assert.equal((await validateVideoResult(options)).names.length, names.length)
     process.env.VIDEO_OUTPUT_TOTAL_BYTES = String(total - 1)
     await assert.rejects(validateVideoResult(options), /budget/)
   } finally {

@@ -1,13 +1,16 @@
-import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
+import { z } from 'zod'
+import { processingObjectKey } from '../workers/processing-object.js'
+import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { MediaJob } from '@prisma/client'
 import { profileVersion } from './profile.js'
-import { createHash } from 'node:crypto'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { manualFrameKind } from '../renditions/queue.js'
 import { enqueue, taskFor } from './queue.js'
-import { readOutput } from './storage.js'
+import { randomBytes } from 'node:crypto'
+import { thumbnailArtifact } from './artifact.js'
+import { artifactNeedsRepair, signArtifactGet } from '../s3/direct-artifact.js'
 import {
   activeThumbnailOverride, sourceVersion, thumbnailSourceSelect, thumbnailVersion,
   type QueueSource, type ThumbnailSource,
@@ -21,47 +24,21 @@ export function assertThumbnailVersion(file: ThumbnailSource, version: string): 
   if (thumbnailVersion(file) !== version) throw staleThumbnail()
 }
 
-// WHY: A repair can change bytes without changing the owner-scoped rendition identity.
-export function thumbnailETag(file: ThumbnailSource, data: Buffer): string {
-  const digest = createHash('sha256')
-    .update('9drive-thumbnail-etag-v1\0')
-    .update(thumbnailVersion(file))
-    .update('\0')
-    .update(data)
-    .digest('hex')
-  return `"${digest}"`
-}
-
-// WHY: If-None-Match is weak, If-Match is strong, and quoted tags can contain commas.
-export function matchesThumbnailETag({ header, etag, weak = true }: { header: string | undefined; etag: string; weak?: boolean }): boolean {
-  if (header === undefined) return false
-  if (header.trim() === '*') return true
-  const nextTag = /[ \t,]*((?:W\/)?"[\x21\x23-\x7e\x80-\xff]*")[ \t]*(?:,|(?![\s\S]))/y
-  let matches = false
-  let end = 0
-  for (let match = nextTag.exec(header); match !== null; match = nextTag.exec(header)) {
-    const [, tag] = match
-    if (tag === etag || weak && tag === `W/${etag}`) matches = true
-    end = nextTag.lastIndex
-  }
-  return matches && !/[^ \t,]/.test(header.slice(end))
-}
-
 // WHY: Output reads and queue writes can race trash, transfer, or replacement.
 export async function assertThumbnailCurrent(file: ThumbnailSource): Promise<void> {
   const current = await prisma.file.findUnique({
-    where: { id: file.id, userId: file.userId, status: 'active', deletedAt: null },
+    where: { id: file.id, userId: file.userId, status: 'active', deletedAt: null, pendingSha256: null },
     select: thumbnailSourceSelect,
   })
   if (!current) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
   if (thumbnailVersion(current) !== thumbnailVersion(file)) throw staleThumbnail()
 }
 
-type JobSnapshot = Pick<MediaJob, 'status' | 'outputKey' | 'priority' | 'updatedAt'>
+type JobSnapshot = Pick<MediaJob, 'id' | 'status' | 'outputKey' | 'outputBytes' | 'priority' | 'updatedAt'>
 const INTERACTIVE_THUMBNAIL_PRIORITY = 100
 type Lookup = QueueSource & ThumbnailSource & {
   jobStatus: string | null; jobTask: string | null; jobSource: string | null
-  outputKey: string | null; priority: number | null; updatedAt: Date | null
+  jobId: string | null; outputKey: string | null; outputBytes: number | null; priority: number | null; updatedAt: Date | null
 }
 
 // DESIGN: The joined job is only a hint; fall back to the exact key on identity mismatch.
@@ -72,39 +49,67 @@ export async function lookupThumbnail(userId: string, fileId: string) {
            f.mime_type AS mimeType, f.status, f.deleted_at AS deletedAt,
            f.thumbnailOverrideVersion, f.thumbnailOverrideSource,
            j.task AS jobTask, j.sourceVersion AS jobSource, j.status AS jobStatus,
-           j.outputKey, j.priority, j.updatedAt
+           j.id AS jobId, j.outputKey, j.outputBytes, j.priority, j.updatedAt
     FROM files f LEFT JOIN media_jobs j ON j.fileId = f.id AND j.userId = f.user_id
       AND j.profileVersion = ${profileVersion}
-    WHERE f.id = ${fileId} AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL
+    WHERE f.id = ${fileId} AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL AND f.pending_sha256 IS NULL
     ORDER BY j.updatedAt DESC LIMIT 1`
   const file = files.at(0)
   if (file === undefined) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
   const job = file.jobStatus === null ? null :
     file.jobTask === taskFor(file.mimeType) && file.jobSource === sourceVersion(file) &&
-    file.priority !== null && file.updatedAt !== null
-      ? { status: file.jobStatus, outputKey: file.outputKey, priority: file.priority, updatedAt: file.updatedAt }
+    file.jobId !== null && file.priority !== null && file.updatedAt !== null
+      ? { id: file.jobId, status: file.jobStatus, outputKey: file.outputKey, outputBytes: file.outputBytes, priority: file.priority, updatedAt: file.updatedAt }
       : undefined
   return { file, job }
 }
 
 // DESIGN: Only read stored output for an already-authorized active file.
-async function readOverride(file: ThumbnailSource, kind: 'thumbnail' | 'poster'): Promise<Buffer> {
+const MAX_FRAME_KEY_LENGTH = 512
+const MAX_FRAME_BYTES = 8_388_608
+const frameReceipt = z.strictObject({ key: z.string().max(MAX_FRAME_KEY_LENGTH), mime: z.literal('image/webp'),
+  bytes: z.number().int().positive().max(MAX_FRAME_BYTES), digest: z.string().regex(/^[a-f0-9]{64}$/) })
+
+const frameRequestBytes = 32
+
+async function repairOverride(file: ThumbnailSource, version: string) {
+  const row = await prisma.thumbnailOverride.findUnique({ where: { fileId: file.id, version },
+    select: { timestampMs: true, file: { select: { thumbnailPositionX: true, thumbnailPositionY: true } } } })
+  if (row?.timestampMs == null) return
+  const requestSource = sourceVersion(file)
+  const { thumbnailPositionX, thumbnailPositionY } = row.file
+  await prisma.thumbnailOverride.updateMany({ where: {
+    fileId: file.id, version, requestId: null, requestStatus: null, timestampMs: row.timestampMs,
+    file: { userId: file.userId, status: 'active', deletedAt: null, pendingSha256: null, thumbnailOverrideSource: requestSource,
+      thumbnailOverrideVersion: version, thumbnailPositionX, thumbnailPositionY },
+  }, data: {
+    requestId: randomBytes(frameRequestBytes).toString('hex'), requestSource,
+    requestTimestampMs: row.timestampMs, requestX: thumbnailPositionX, requestY: thumbnailPositionY,
+    requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
+  } })
+}
+
+async function readOverride(file: QueueSource & ThumbnailSource, kind: 'thumbnail' | 'poster'): Promise<string> {
   const version = activeThumbnailOverride(file)
-  if (version === undefined) throw new HttpError(HTTP.NOT_FOUND, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
-  const where = { fileId: file.id, version }
-  const bytes = kind === 'thumbnail'
-    ? (await prisma.thumbnailOverride.findUnique({ where, select: { thumbnail: true } }))?.thumbnail
-    : (await prisma.thumbnailOverride.findUnique({ where, select: { poster: true } }))?.poster
+  if (version === undefined) throw staleThumbnail()
+  const row = await prisma.thumbnailOverride.findUnique({ where: { fileId: file.id, version },
+    select: { thumbnailReceipt: true, posterReceipt: true } })
+  const receipt = frameReceipt.safeParse(kind === 'thumbnail' ? row?.thumbnailReceipt : row?.posterReceipt)
+  if (!receipt.success) throw staleThumbnail()
+  const { key, digest } = receipt.data
+  const id = key.split('/')[2]
+  if (!id || key !== processingObjectKey({ jobId: id, name: `${kind}.webp`, digest })) throw staleThumbnail()
+  const url = await signArtifactGet(file, receipt.data).catch(async (error: unknown) => {
+    if (!artifactNeedsRepair(error)) throw error
+    await repairOverride(file, version)
+    throw staleThumbnail()
+  })
   await assertThumbnailCurrent(file)
-  // WHY: Automatic output must not be cached under a missing manual override's identity.
-  if (bytes === undefined || bytes === null || bytes.length === 0) {
-    throw new HttpError(HTTP.NOT_FOUND, 'MEDIA_UNAVAILABLE', 'Thumbnail unavailable.')
-  }
-  return Buffer.from(bytes)
+  return url
 }
 
 // DESIGN: The caller must authorize both the active file and its preview capability.
-export async function getOverridePoster(file: QueueSource & ThumbnailSource, version: string): Promise<Buffer> {
+export async function getOverridePoster(file: QueueSource & ThumbnailSource, version: string): Promise<string> {
   assertThumbnailVersion(file, version)
   if (manualFrameKind(file) === undefined || activeThumbnailOverride(file) === undefined) {
     throw new HttpError(HTTP.NOT_FOUND, 'MEDIA_UNAVAILABLE', 'Poster unavailable.')
@@ -112,17 +117,21 @@ export async function getOverridePoster(file: QueueSource & ThumbnailSource, ver
   return await readOverride(file, 'poster')
 }
 
-export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<Buffer | null> {
-  await assertLegacyPreviewAllowed(file)
+export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<string | null> {
+  await assertOriginalPreviewAllowed(file)
   // WHY: Manual frames support more containers than automatic thumbnails.
   if (activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
   const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file) }
-  const { data, job } = await thumbnailPublication({ identity, userId: file.userId, snapshot })
-  if (data) {
+  const { artifact, job } = await thumbnailPublication({ identity, userId: file.userId, snapshot })
+  if (artifact) {
+    const url = await signArtifactGet(file, artifact).catch((error: unknown) => {
+      if (!artifactNeedsRepair(error)) throw error
+      return null
+    })
     await assertThumbnailCurrent(file)
-    return data
+    if (url !== null) return url
   }
   if (job?.status === 'failed') {
     await assertThumbnailCurrent(file)
@@ -138,28 +147,26 @@ type ThumbnailPublication = {
   userId: string; snapshot?: JobSnapshot | null
 }
 
-const thumbnailJobSelect = { status: true, outputKey: true, priority: true, updatedAt: true } as const
+const thumbnailJobSelect = { id: true, status: true, outputKey: true, outputBytes: true, priority: true, updatedAt: true } as const
 
-async function thumbnailPublication(lookup: ThumbnailPublication): Promise<{ data: Buffer | null; job: JobSnapshot | null }> {
-  const tried = new Set<string>()
-  const data = await findThumbnailBytes(lookup, tried)
-  if (data) return { data, job: null }
+async function thumbnailPublication(lookup: ThumbnailPublication): Promise<{ artifact: Artifact | null; job: JobSnapshot | null }> {
+  const publication = await findThumbnailArtifact(lookup)
+  if (publication) return publication
   const job = await currentThumbnailJob(lookup)
-  // WHY: Publication may commit after the scan. Repair only a pointer we actually checked.
-  return { data: await readCompletedThumbnail(job, tried), job }
+  return { artifact: completedArtifact(job), job }
 }
 
-async function findThumbnailBytes({ identity, userId, snapshot }: ThumbnailPublication, tried: Set<string>): Promise<Buffer | null> {
-  const current = await readCompletedThumbnail(snapshot ?? null, tried)
-  if (current) return current
+async function findThumbnailArtifact({ identity, userId, snapshot }: ThumbnailPublication) {
+  const current = completedArtifact(snapshot ?? null)
+  if (current && snapshot) return { artifact: current, job: snapshot }
   // WHY: The stable role may have several execution records. A pointer is not proof of bytes.
   const completed = await prisma.mediaJob.findMany({
     where: { ...identity, userId, status: 'completed', outputKey: { not: null } },
     select: thumbnailJobSelect, orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
   })
   for (const job of completed) {
-    const bytes = await readCompletedThumbnail(job, tried)
-    if (bytes) return bytes
+    const artifact = completedArtifact(job)
+    if (artifact) return { artifact, job }
   }
   return null
 }
@@ -171,10 +178,10 @@ async function currentThumbnailJob({ identity, userId, snapshot }: ThumbnailPubl
   })
 }
 
-async function readCompletedThumbnail(job: JobSnapshot | null, tried: Set<string>): Promise<Buffer | null> {
-  if (job?.status !== 'completed' || job.outputKey === null || job.outputKey === '' || tried.has(job.outputKey)) return null
-  tried.add(job.outputKey)
-  return await readOutput(job.outputKey)
+type Artifact = { key: string; bytes: number; digest: string; mime: string }
+
+function completedArtifact(job: JobSnapshot | null): Artifact | null {
+  return job?.status === 'completed' ? thumbnailArtifact(job) : null
 }
 
 type ThumbnailTask = NonNullable<ReturnType<typeof taskFor>>

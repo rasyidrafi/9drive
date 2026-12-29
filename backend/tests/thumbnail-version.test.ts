@@ -26,8 +26,10 @@ test('thumbnail identity matches the durable source and profile without exposing
   assert.equal(fileDto(file).thumbnailVersion, version)
   assert.equal(fileDto(file).sizeBytes, '12')
   const privateFile = { ...file, originalSizeBytes: 19n, originalSha256: 'original', contentSha256: 'content',
-    pendingSha256: 'pending', verifyAfter: new Date() }
+    pendingSha256: 'content', verifyAfter: new Date() }
   assert.deepEqual(fileDto(privateFile), fileDto(file))
+  assert.deepEqual(fileDto({ ...privateFile, provider: 's3', status: 'integrity_failed', pendingSha256: 'expected' }),
+    { ...fileDto({ ...file, provider: 's3', status: 'integrity_failed' }), integrityError: 'UPLOAD_DIGEST_MISMATCH' })
 })
 
 test('metadata changes preserve the version but owner, source and same-size replacement change it', () => {

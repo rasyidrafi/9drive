@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { crc32, deflateSync } from 'node:zlib'
 import { setTimeout as delay } from 'node:timers/promises'
+import { downloadDirect } from './direct-storage.mjs'
 
 function png() {
   const chunk = (tag, body) => {
@@ -46,7 +47,7 @@ export async function checkCompression({ origin, page, upload, owner, other, req
   }
   assert.equal(job?.status, 'review', `compression ${job?.status} ${job?.errorCode}`)
   assert.equal((await request('/compression', other)).jobs.length, 0)
-  const download = () => fetch(`${origin}/api/files/${source.id}/download`, { headers: { Authorization: `Bearer ${owner}` } })
+  const download = () => downloadDirect(`${origin}/api/files/${source.id}/download`, owner)
   assert.deepEqual(Buffer.from(await (await download()).arrayBuffer()), original)
   await page.goto(origin + '/settings#compression-review')
   await page.getByRole('button', { name: 'Review compress.png', exact: true }).click()

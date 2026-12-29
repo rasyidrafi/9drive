@@ -1,17 +1,11 @@
-import { processingBuiltinStatus } from './processing-builtin.js'
-import { mediaConfig } from '../../config/media.js'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import {
-  builtinStatus as compressionBuiltinStatus,
   isCompressionTask,
   WORKER_ONLINE_MS as COMPRESSION_HEARTBEAT_FRESH_MS,
 } from '../compression/auth.js'
 import type { CompressionTask } from '../compression/policy.js'
-import {
-  builtinStatus as mediaBuiltinStatus,
-  MEDIA_HEARTBEAT_FRESH_MS,
-} from '../media/auth.js'
+import { MEDIA_HEARTBEAT_FRESH_MS } from '../media/auth.js'
 import { isMediaTask, type MediaTask } from '../media/types.js'
 
 // WHY: The optional AI module owns its freshness window; core must not import it.
@@ -101,25 +95,7 @@ export type RegistryWorker = {
   processing: ReturnType<typeof processingState>
 }
 
-export type RegistryBuiltins = {
-  processing?: Awaited<ReturnType<typeof processingBuiltinStatus>>
-  media: {
-    online: boolean
-    heartbeatAt: string | null
-    onlineSince: string | null
-    concurrency: number
-    formats: string[]
-  }
-  compression: {
-    online: boolean
-    concurrency: number
-    heartbeatAt: string | null
-    advertisedTasks: CompressionTask[]
-  }
-}
-
 export type WorkerRegistrySnapshot = {
-  builtin: RegistryBuiltins
   workers: RegistryWorker[]
 }
 
@@ -142,12 +118,6 @@ function hasValue(value: unknown): boolean {
 function isoDate(value: unknown): string | null {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) return null
   return value.toISOString()
-}
-
-function isoDateTime(value: string | null | undefined): string | null {
-  if (typeof value !== 'string' || value === '') return null
-  const timestamp = Date.parse(value)
-  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null
 }
 
 function positiveInt(value: number, fallback: number): number {
@@ -325,28 +295,6 @@ export function normalizeRegistryWorker(
   }
 }
 
-export function registryBuiltins(): RegistryBuiltins {
-  const media = mediaBuiltinStatus()
-  const compression = compressionBuiltinStatus()
-  return {
-    media: {
-      ...(media.resources && { resources: media.resources }),
-      online: media.online,
-      heartbeatAt: isoDateTime(media.lastSeenAt),
-      onlineSince: isoDateTime(media.onlineSince),
-      concurrency: nonNegativeInt(media.capacity, 0),
-      formats: uniqueStrings(media.formats),
-    },
-    compression: {
-      ...(compression.resources && { resources: compression.resources }),
-      online: compression.online,
-      concurrency: compression.capacity,
-      heartbeatAt: isoDateTime(compression.lastSeenAt),
-      advertisedTasks: compressionTaskList(compression.tasks),
-    },
-  }
-}
-
 export async function listWorkerRegistry(
   options: { userId: string; now?: Date },
 ): Promise<WorkerRegistrySnapshot> {
@@ -357,7 +305,6 @@ export async function listWorkerRegistry(
   })
   const now = options.now ?? new Date()
   return {
-    builtin: { ...registryBuiltins(), processing: mediaConfig.processingToken != null && mediaConfig.processingToken !== '' ? await processingBuiltinStatus() : null },
     workers: rows.map((row) => normalizeRegistryWorker(row, { now })),
   }
 }

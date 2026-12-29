@@ -334,6 +334,20 @@ async function acquireJobSlot(
   return await acquire({ task: job.task, signal, ...(job.priority === undefined ? {} : { priority: job.priority }) })
 }
 
+function rangeReader(client: ProcessingWorkerClientLike, { job, signal }: {
+  job: ProcessingJob; signal: AbortSignal
+}): { size: number; read: ReadRange } {
+  const size = job.params.sizeBytes
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_RANGE_INPUT_BYTES || client.readRange === undefined) {
+    throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
+  }
+  const readRange = client.readRange.bind(client)
+  return { size, read: request => {
+    if (request.total !== size) throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
+    return readRange(job, { ...request, signal: AbortSignal.any([signal, request.signal]) })
+  } }
+}
+
 async function runJobPhases(
   client: ProcessingWorkerClientLike,
   {
@@ -350,22 +364,15 @@ async function runJobPhases(
 ): Promise<void> {
   let rangeInput: { size: number; read: ReadRange } | undefined
   if (job.task === 'ai.preview' && job.params.inputMode === 'range') {
-    const size = job.params.sizeBytes
-    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > MAX_RANGE_INPUT_BYTES || client.readRange === undefined) {
-      throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
-    }
-    const readRange = client.readRange.bind(client)
-    rangeInput = { size, read: request => {
-      if (request.total !== size) throw new ProcessingWorkerError(PROCESSING_ERROR_CODES.invalidJob)
-      return readRange(job, { ...request, signal: AbortSignal.any([signal, request.signal]) })
-    } }
-  } else {
+    rangeInput = rangeReader(client, { job, signal })
+  } else if (job.task !== 'people.grouping') {
     await client.downloadInput({ job, destination: paths.input, signal })
   }
   assertLease(signal)
   const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
   assertLease(signal)
   const names = await listOutputFiles(paths.output)
+  if (job.task === 'people.grouping' && names.length !== 0) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
   await uploadOutputs(client, { job, outputDir: paths.output, names, signal })
   assertLease(signal)
   await client.complete(job, { result, signal })

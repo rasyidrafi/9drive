@@ -45,6 +45,17 @@ export async function readJson(
   }
 }
 
+export async function readClaimJson(response: Response): Promise<unknown> {
+  try {
+    const body = await boundedBody(response, 64 * 1024 ** 2 + MAX_JSON_BYTES)
+    const value: unknown = JSON.parse(body.toString('utf8'))
+    if (body.length > MAX_JSON_BYTES && (typeof value !== 'object' || value === null || !('job' in value) ||
+      typeof value.job !== 'object' || value.job === null || !('task' in value.job) ||
+      value.job.task !== 'people.grouping')) throw new Error()
+    return value
+  } catch { throw new ProcessingWorkerError('INVALID_JOB', response.status) }
+}
+
 export function jsonBody(value: unknown, code: ProcessingErrorCode): string {
   try {
     const body: unknown = JSON.stringify(value)

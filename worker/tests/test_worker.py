@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import ssl
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -13,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nine_drive_worker import Job, PluginError, siglip
-from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MAX_FRAMES_JSON
+from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MAX_JSON
 from nine_drive_worker.runner import _infer_frames
 from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
@@ -56,7 +58,7 @@ class FrameTests(unittest.TestCase):
 
     def test_limits(self):
         oversized = WEBP + bytes(MAX_IMAGE + 1 - len(WEBP))
-        for mime, body in [('image/webp', oversized), ('application/json', bytes(MAX_FRAMES_JSON + 1)),
+        for mime, body in [('image/webp', oversized), ('application/json', bytes(MAX_JSON + 1)),
                            ('application/json', json.dumps({'frames': [base64.b64encode(x).decode()
                                                                        for x in (WEBP, oversized)]}).encode())]:
             response = Mock()
@@ -134,6 +136,20 @@ class FrameTests(unittest.TestCase):
         self.assertAlmostEqual(result['labels'][0]['score'], .002)
 
 
+class PreviewStorage(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != '/frame?X-Amz-Signature=fixture' or self.headers.get('Authorization') or self.headers.get('X-Worker-Lease'):
+            return self.send_error(403)
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/webp')
+        self.send_header('Content-Length', str(len(WEBP)))
+        self.end_headers()
+        self.wfile.write(WEBP)
+
+
 class MockApi(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -183,7 +199,7 @@ class MockApi(BaseHTTPRequestHandler):
                 self.reply(401, {"error": "sensitive upstream diagnostic"})
             else:
                 self.server.accept = self.headers.get('Accept')
-                self.reply(200, getattr(self.server, 'frames', WEBP))
+                self.reply(200, getattr(self.server, 'frames', {'frames': [self.server.item]}))
         elif path == f"/jobs/{JOB}/complete":
             self.reply(200, {"status": "completed"})
         elif path in (f"/jobs/{JOB}/cancel", f"/jobs/{JOB}/retry", f"/jobs/{JOB}/fail"):
@@ -193,9 +209,34 @@ class MockApi(BaseHTTPRequestHandler):
 
 
 class WorkerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cert, key = (Path(directory.name) / name for name in ('cert.pem', 'key.pem'))
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                        '-keyout', str(key), '-out', str(cert), '-days', '1'],
+                       check=True, capture_output=True)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        storage = ThreadingHTTPServer(('127.0.0.1', 0), PreviewStorage)
+        storage.socket = tls.wrap_socket(storage.socket, server_side=True)
+        thread = Thread(target=storage.serve_forever, daemon=True)
+        thread.start()
+        cls.addClassCleanup(storage.server_close)
+        cls.addClassCleanup(thread.join)
+        cls.addClassCleanup(storage.shutdown)
+        env = patch.dict(os.environ, {'SSL_CERT_FILE': str(cert)})
+        env.start()
+        cls.addClassCleanup(env.stop)
+        cls.item = {'url': f'https://localhost:{storage.server_port}/frame?X-Amz-Signature=fixture',
+                    'bytes': len(WEBP), 'sha256': hashlib.sha256(WEBP).hexdigest(), 'mimeType': 'image/webp'}
+
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), MockApi)
         self.server.calls = []
+        self.server.item = self.item
         self.server.sessions = 0
         self.server.redirect = False
         self.server.task = "image.classification"
@@ -259,12 +300,12 @@ class WorkerTests(unittest.TestCase):
         client = Client(Config(self.url, (Grant('image.classification', 'test-model', 'V1'),)),
                         Credential(WORKER, 'test-credential'))
         lease = client.claim(0)
-        encoded = base64.b64encode(WEBP).decode()
-        for count in (2, 3, 4):
+        encoded = self.item
+        for count in (1, 2, 3, 4):
             self.server.frames = {'frames': [encoded] * count}
             self.assertEqual(client.frames(lease), [WEBP] * count)
-            self.assertEqual(self.server.accept, 'image/webp, application/json')
-        for values in ([], [encoded], [encoded] * 5, [encoded, '!!!'], [encoded, 'AAAA'], [encoded, 1]):
+            self.assertEqual(self.server.accept, 'application/json')
+        for values in ([], [base64.b64encode(WEBP).decode()], [encoded] * 5, [encoded, '!!!'], [encoded, 'AAAA'], [encoded, 1]):
             self.server.frames = {'frames': values}
             with self.assertRaises(InvalidPreview):
                 client.frames(lease)

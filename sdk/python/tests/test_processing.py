@@ -1,4 +1,7 @@
 import json
+import os
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -117,28 +120,27 @@ class MockApi(BaseHTTPRequestHandler):
         if rel.startswith(f"/jobs/{JOB}/"):
             action = rel.removeprefix(f"/jobs/{JOB}/")
             if action == "input":
-                if self.command != "GET":
-                    self._json(405, {"code": "NOT_FOUND", "message": "Resource not found."})
-                elif self.server.input_status != 200:
+                if self.server.input_status != 200:
                     self._error(self.server.input_status, self.server.error_code)
-                elif self.headers.get("Range") and getattr(self.server, "range_enabled", False):
-                    start, end = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
-                    data = self.server.input_data[start:end + 1]
-                    self.send_response(206)
-                    self.send_header("Content-Range", getattr(self.server, "range_header", f"bytes {start}-{end}/{len(self.server.input_data)}"))
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("X-9Drive-Input", "s3")
+                    data = json.dumps({"url": self.server.storage_url + "/input?X-Amz-Signature=test", "etag": '"version"'}).encode()
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
-                else:
-                    self._raw(200, self.server.input_data, "application/octet-stream")
                 return
             if action.startswith("output/"):
-                if self.command != "PUT":
-                    self._json(405, {"code": "NOT_FOUND", "message": "Resource not found."})
-                elif self.server.output_status != 200:
+                if self.server.output_status != 200:
                     self._error(self.server.output_status, self.server.error_code)
-                else:
+                elif parsed.get("action") == "ack":
+                    self.send_response(204)
+                    self.end_headers()
+                elif self.server.output_response:
                     self._json(200, self.server.output_response)
+                else:
+                    self._json(200, {"url": self.server.storage_url + "/" + action + "?X-Amz-Signature=test", "headers": {}})
                 return
             if action == "renew":
                 if self.server.renew_status != 200:
@@ -170,6 +172,37 @@ class MockApi(BaseHTTPRequestHandler):
         self._handle()
 
 
+class StorageApi(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        owner = self.server.owner
+        data = owner.input_data
+        range_header = self.headers.get("Range")
+        if range_header and getattr(owner, "range_enabled", False):
+            start, end = map(int, range_header[6:].split("-"))
+            data = data[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", getattr(owner, "range_header", f"bytes {start}-{end}/{len(owner.input_data)}"))
+        else:
+            self.send_response(200)
+        self.send_header("ETag", '"version"')
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_PUT(self):
+        length = int(self.headers["Content-Length"])
+        body = self.rfile.read(length)
+        self.server.owner.storage_calls.append({"method": "PUT", "path": self.path.split("?")[0],
+            "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body, "transfer_encoding": self.headers.get("Transfer-Encoding")})
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
 def make_lease(input_bytes=6, task="image.rendition", params=None, token=LEASE, job_id=JOB):
     return Lease(
         Job(job_id, task, params if params is not None else {"width": 640}, input_bytes),
@@ -181,6 +214,32 @@ def make_lease(input_bytes=6, task="image.rendition", params=None, token=LEASE, 
 class ProcessingClientTests(unittest.TestCase):
     def setUp(self):
         self.server = MockServer(("127.0.0.1", 0), MockApi)
+        self.temp_tls = tempfile.TemporaryDirectory()
+        key, cert = (str(Path(self.temp_tls.name) / part) for part in ("key.pem", "cert.pem"))
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
+                        "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        old_cert = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = cert
+        def cleanup_cert():
+            if old_cert is None:
+                os.environ.pop("SSL_CERT_FILE", None)
+            else:
+                os.environ["SSL_CERT_FILE"] = old_cert
+            self.temp_tls.cleanup()
+        self.addCleanup(cleanup_cert)
+        storage = MockServer(("127.0.0.1", 0), StorageApi)
+        storage.owner = self.server
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        storage.socket = context.wrap_socket(storage.socket, server_side=True)
+        storage_thread = threading.Thread(target=storage.serve_forever, daemon=True)
+        storage_thread.start()
+        self.addCleanup(storage.server_close)
+        self.addCleanup(storage_thread.join)
+        self.addCleanup(storage.shutdown)
+        self.server.storage_url = f"https://localhost:{storage.server_port}"
+        self.server.storage_calls = []
         self.server.calls = []
         self.server.lock = threading.Lock()
         self.server.redirect = False
@@ -208,6 +267,9 @@ class ProcessingClientTests(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_port}{PREFIX}"
         self.config = Config(self.url, TOKEN, allow_insecure_http=True)
         self.client = Client(self.config)
+
+    def storage_calls(self, path):
+        return [call for call in self.server.storage_calls if call["path"] == path]
 
     def calls(self, method=None, rel=None):
         with self.server.lock:
@@ -450,7 +512,6 @@ class ProcessingClientTests(unittest.TestCase):
         call = self.calls("GET", f"/jobs/{JOB}/input")[-1]
         self.assertEqual(call["headers"]["authorization"], f"Bearer {TOKEN}")
         self.assertEqual(call["headers"]["x-worker-lease"], LEASE)
-        self.assertEqual(call["headers"]["accept-encoding"], "identity")
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "input.bin"
             self.assertEqual(self.client.download_input(lease, destination, chunk_size=8192), len(data))
@@ -483,17 +544,16 @@ class ProcessingClientTests(unittest.TestCase):
                 source_path,
                 content_type="application/octet-stream",
             )
-        call = self.calls("PUT", f"/jobs/{JOB}/output/rendition.bin")[-1]
-        self.assertEqual(call["headers"]["authorization"], f"Bearer {TOKEN}")
-        self.assertEqual(call["headers"]["x-worker-lease"], LEASE)
+        call = self.storage_calls("/output/rendition.bin")[-1]
+        self.assertNotIn("authorization", call["headers"])
+        self.assertNotIn("x-worker-lease", call["headers"])
         self.assertEqual(call["headers"]["content-length"], str(len(payload)))
-        self.assertEqual(call["headers"]["content-type"], "application/octet-stream")
         self.assertIsNone(call["transfer_encoding"])
         self.assertEqual(call["body"], payload)
         self.client.put_output(lease, "chunks.bin", [b"ab", b"cd", b"ef"], content_length=6)
-        self.assertEqual(self.calls("PUT", f"/jobs/{JOB}/output/chunks.bin")[-1]["body"], b"abcdef")
+        self.assertEqual(self.storage_calls("/output/chunks.bin")[-1]["body"], b"abcdef")
         self.client.upload_output(lease, "bytes.bin", b"xyz")
-        self.assertEqual(self.calls("PUT", f"/jobs/{JOB}/output/bytes.bin")[-1]["headers"]["content-length"], "3")
+        self.assertEqual(self.storage_calls("/output/bytes.bin")[-1]["headers"]["content-length"], "3")
         before = len(self.calls())
         for name in ["", "a/b", "../x", ".hidden", "a" * 192, 1]:
             with self.subTest(name=name), self.assertRaises(ValidationError):
@@ -515,8 +575,10 @@ class ProcessingClientTests(unittest.TestCase):
         self.assertNotIn("sensitive", str(caught.exception))
         self.server.output_status = 200
         self.server.output_response = {"status": "ok"}
-        with self.assertRaises(ProtocolError):
+        with self.assertRaises(LeaseLost):
             self.client.upload_output(lease, "bad.bin", b"x")
+        with self.assertRaises(ProtocolError):
+            self.client.upload_output(make_lease(), "bad.bin", b"x")
 
     def test_renew_complete_and_fail_mutations(self):
         lease = make_lease()
@@ -578,34 +640,10 @@ class ProcessingClientTests(unittest.TestCase):
 
 class ProcessingRunnerTests(unittest.TestCase):
     def setUp(self):
-        self.server = MockServer(("127.0.0.1", 0), MockApi)
-        self.server.calls = []
-        self.server.lock = threading.Lock()
-        self.server.redirect = False
-        self.server.heartbeat_status = 200
-        self.server.heartbeat_response = {}
-        self.server.heartbeat_raw = None
-        self.server.claim_status = 200
-        self.server.claim_responses = []
-        self.server.claim_default = {"job": None}
-        self.server.claim_raw = None
-        self.server.input_data = b"abcdef"
-        self.server.input_status = 200
-        self.server.output_status = 200
-        self.server.output_response = {}
-        self.server.renew_status = 200
-        self.server.complete_status = 200
-        self.server.fail_status = 200
-        self.server.mutation_response = {}
-        self.server.error_code = "LEASE_STALE"
-        loop = threading.Thread(target=self.server.serve_forever, daemon=True)
-        loop.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(loop.join)
-        self.addCleanup(self.server.shutdown)
-        self.url = f"http://127.0.0.1:{self.server.server_port}{PREFIX}"
-        self.config = Config(self.url, TOKEN, allow_insecure_http=True)
-        self.client = Client(self.config)
+        ProcessingClientTests.setUp(self)
+
+    def storage_calls(self, path):
+        return [call for call in self.server.storage_calls if call["path"] == path]
 
     def calls(self, method=None, rel=None):
         with self.server.lock:
@@ -651,6 +689,21 @@ class ProcessingRunnerTests(unittest.TestCase):
         worker = ProcessingWorker(self.client, {"ai.preview": handler}, capabilities={"tasks": [{"task": "ai.preview", "rangeInput": True}]})
         self.assertEqual(worker.run_once(), 0)
         self.assertEqual(seen, [b"cde"])
+
+    def test_grouping_large_metadata_without_file_input(self):
+        request = {"scope": {"snapshot": "s"}, "evidence": "x" * 70_000}
+        self.server.claim_responses = [self.job(input_bytes=70_100, task="people.grouping", params={"request": request})]
+        def handler(context):
+            self.assertIsNone(context.input_path)
+            self.assertEqual(context.job.params["request"], request)
+            with self.assertRaises(ValidationError):
+                context.upload_output("proposal.json", b"{}")
+            return {"scope": request["scope"], "joins": []}
+        worker = ProcessingWorker(self.client, {"people.grouping": handler})
+        self.assertEqual(worker.run_once(), 0)
+        self.assertEqual(self.calls("GET", f"/jobs/{JOB}/input"), [])
+        self.assertEqual(self.server.storage_calls, [])
+        self.assertEqual(self.calls("POST", f"/jobs/{JOB}/complete")[0]["json"]["result"]["scope"], request["scope"])
 
     def test_worker_processes_job_with_heartbeat_renewal_output_and_shutdown(self):
         self.server.claim_responses = [self.job()]
@@ -709,10 +762,10 @@ class ProcessingRunnerTests(unittest.TestCase):
         renew_payloads = [call["json"] for call in self.calls("POST", f"/jobs/{JOB}/renew")]
         self.assertIn({"progressPercent": 25, "etaSeconds": 10}, renew_payloads)
         self.assertIn({"progressPercent": 75, "etaSeconds": 3}, renew_payloads)
-        output = self.calls("PUT", f"/jobs/{JOB}/output/out.bin")[0]
+        output = self.storage_calls("/output/out.bin")[0]
         self.assertEqual(output["body"], b"result-bytes")
         self.assertEqual(output["headers"]["content-length"], "12")
-        self.assertEqual(output["headers"]["x-worker-lease"], LEASE)
+        self.assertNotIn("x-worker-lease", output["headers"])
         complete = self.calls("POST", f"/jobs/{JOB}/complete")[0]
         self.assertEqual(complete["json"], {"result": {"output": "out.bin"}})
         self.assertEqual(self.calls("POST", f"/jobs/{JOB}/fail"), [])
@@ -737,7 +790,7 @@ class ProcessingRunnerTests(unittest.TestCase):
         self.assertEqual(fail["json"], {})
         self.assertEqual(fail["headers"]["x-worker-lease"], LEASE)
         self.assertEqual(self.calls("POST", f"/jobs/{JOB}/complete"), [])
-        self.assertEqual(self.calls("PUT", f"/jobs/{JOB}/output/out.bin"), [])
+        self.assertEqual(self.storage_calls("/output/out.bin"), [])
 
     def test_lost_lease_discards_result_without_complete_or_fail(self):
         self.server.claim_responses = [self.job()]

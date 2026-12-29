@@ -7,6 +7,7 @@ test('replacement requires a matching, conclusively normal recovery result when 
   const normal = { status: 'READY', outcome: 'NORMAL', sourceSha256: file.contentSha256, sourceBytes: 10n }
   assert.equal(recoveryAllowsReplacement(file, undefined), true)
   assert.equal(recoveryAllowsReplacement(file, normal), true)
+  assert.equal(recoveryAllowsReplacement(file, { ...normal, previewRestricted: 1n }), false)
   assert.equal(recoveryAllowsReplacement(file, { ...normal, status: 'NOT_MEDIA', outcome: 'NOT_MEDIA' }), true)
   for (const status of ['WAITING_SOURCE', 'QUEUED', 'LEASED', 'RETRY_WAIT', 'UNAVAILABLE', 'SUPERSEDED']) {
     assert.equal(recoveryAllowsReplacement(file, { ...normal, status }), false)

@@ -1,15 +1,7 @@
-import { profileId } from './profiles.js'
-import { z } from 'zod'
-import { grantSchema, isModelAgnostic, tasks, type Grant, type Task } from './tasks.js'
+import { tasks, type Task } from './tasks.js'
 
-export const routingModes = [
-  'automatic',
-  'prefer-builtin',
-  'prefer-external',
-  'builtin-only',
-  'external-only',
-  'specific',
-] as const
+const externalMode = 'external-only' as const
+export const routingModes = [externalMode, 'specific'] as const
 
 export type RoutingMode = (typeof routingModes)[number]
 export type RoutingRule = { mode: RoutingMode; workerId?: string }
@@ -21,14 +13,13 @@ const specificMode = 'specific' as const
 const canonicalTasks: readonly Task[] = tasks
 const canonicalTaskSet = new Set<string>(canonicalTasks)
 
-// WHY: Existing AI claims prefer neither worker class, so missing rules stay automatic.
 export const DEFAULT_ROUTING: ResolvedRouting = {
-  'image.classification': { mode: 'automatic' },
-  'image.embedding': { mode: 'automatic' },
-  'face.analysis': { mode: 'automatic' },
-  'image.object_detection': { mode: 'automatic' },
-  'image.ocr': { mode: 'automatic' },
-  'image.caption': { mode: 'automatic' },
+  'image.classification': { mode: externalMode },
+  'image.embedding': { mode: externalMode },
+  'face.analysis': { mode: externalMode },
+  'image.object_detection': { mode: externalMode },
+  'image.ocr': { mode: externalMode },
+  'image.caption': { mode: externalMode },
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,58 +80,12 @@ export function resolveRouting(map: RoutingMap): ResolvedRouting {
 }
 
 export function routeForTask(routing: ResolvedRouting, task: string): RoutingRule {
-  if (!canonicalTaskSet.has(task)) return { mode: 'automatic' }
+  if (!canonicalTaskSet.has(task)) return { mode: externalMode }
   return routing[task as Task]
 }
 
-export function isBuiltinAiWorker(worker: { managedKey?: string | null }): boolean {
-  return worker.managedKey === 'cloud' || isLocalAiWorker(worker)
-}
-
-export function isLocalAiWorker(worker: { managedKey?: string | null }): boolean {
-  return worker.managedKey?.startsWith('local:') === true
-}
-
-export function localWorkerKey(grant: Grant): string {
-  return `local:${isModelAgnostic(grant.task) ? grant.task : profileId(grant)}`
-}
-
-const localGrantSchema = z.tuple([grantSchema])
-export function managedLocalGrant(worker: { managedKey: string | null; grants: unknown }) {
-  if (!isLocalAiWorker(worker)) return undefined
-  const parsed = localGrantSchema.safeParse(worker.grants)
-  if (!parsed.success) return undefined
-  const [grant] = parsed.data
-  return localWorkerKey(grant) === worker.managedKey ? grant : undefined
-}
-
-export function builtinMayClaim(rule: RoutingRule, builtinId?: string): boolean {
-  if (rule.mode === 'external-only') return false
-  if (rule.mode === specificMode) return builtinId !== undefined && rule.workerId === builtinId
-  return true
-}
-
 export function externalMayClaim(rule: RoutingRule, workerId: string): boolean {
-  if (rule.mode === 'builtin-only') return false
-  if (rule.mode === specificMode) return rule.workerId === workerId
-  return true
-}
-
-export function permitsWorker(
-  rule: RoutingRule,
-  worker: { id: string; builtin: boolean },
-): boolean {
-  return worker.builtin
-    ? builtinMayClaim(rule, worker.id)
-    : externalMayClaim(rule, worker.id)
-}
-
-export function builtinShouldYield(rule: RoutingRule): boolean {
-  return rule.mode === 'prefer-external' || rule.mode === 'external-only'
-}
-
-export function defersToBuiltin(rule: RoutingRule): boolean {
-  return rule.mode === 'prefer-builtin'
+  return rule.mode !== 'specific' || rule.workerId === workerId
 }
 
 export function mergeRoutingRecord({

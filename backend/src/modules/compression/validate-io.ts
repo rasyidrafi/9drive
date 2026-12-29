@@ -1,3 +1,4 @@
+import { capacityFailure } from '../workers/capacity.js'
 import { maxMovieHeaderBytes } from './video-policy.js'
 import { createHash, type Hash } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
@@ -34,8 +35,8 @@ export function open(asset: Asset, { start, end, signal }: ReadRange): Promise<R
           return reject(new Error('Invalid asset stream'))
         }
         resolve(stream as Readable)
-      } catch {
-        reject(new Error('Asset unavailable'))
+      } catch (error) {
+        reject(capacityFailure(error) ?? new Error('Asset unavailable'))
       } finally {
         signal.removeEventListener('abort', abort)
       }
@@ -65,7 +66,7 @@ export async function transfer(asset: Asset, { dest, signal }: { dest: Writable;
         yield chunk
       }
     }, dest, { signal })
-  } catch { unsafe() }
+  } catch (error) { throw capacityFailure(error) ?? unsafe() }
   check(signal)
   return hash.digest('hex')
 }
@@ -82,7 +83,7 @@ async function collectRange(asset: Asset, options: ReadRange & { hash?: Hash }):
         chunks.push(chunk)
       }
     }, { signal })
-  } catch { unsafe() }
+  } catch (error) { throw capacityFailure(error) ?? unsafe() }
   check(signal)
   return Buffer.concat(chunks, Number(expected))
 }

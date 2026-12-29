@@ -16,4 +16,4 @@ export const videoFormats = ['video/mp4', 'video/quicktime', 'video/webm'] as co
 export const renditionVideoFormats = [...videoFormats, 'video/x-matroska', 'video/x-msvideo',
   'video/avi', 'video/mpeg', 'video/mp2t', 'video/ogg', 'video/x-flv', 'video/x-ms-wmv', 'video/x-m4v'] as const
 export const supportedFormats = [...imageFormats, ...videoFormats] as const
-export { builtinSlotConfig, builtinSlots, builtinCapacity } from '../../config/worker-execution.js'
+export { mediaSlotConfig, mediaSlots, mediaCapacity } from '../../config/worker-execution.js'

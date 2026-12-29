@@ -1,8 +1,9 @@
+import { assertUploadIntegrity } from './integrity.js'
 import type { UploadSession } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { cancelGoogleUpload } from './google-session.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 import { abortS3Multipart } from './s3-multipart.js'
-import { recoverS3Session } from './s3-session.js'
 import { UPLOAD_LEASE_MS } from './upload-state.js'
 
 /* DESIGN: Persist intent independently of the lease token/status: an in-flight writer
@@ -14,7 +15,7 @@ const CANCEL_RETRY_SECONDS = 30
 const MILLISECONDS_PER_SECOND = 1000
 
 function retryAfter(session: UploadSession) {
-  if (['google_busy', 's3_busy', 's3_sending'].includes(session.status)) {
+  if (session.status === 's3_busy') {
     const remaining = (session.s3UpdatedAt?.getTime() ?? 0) + UPLOAD_LEASE_MS - Date.now()
     return Math.max(1, Math.ceil(remaining / MILLISECONDS_PER_SECOND))
   }
@@ -25,6 +26,7 @@ async function persistPending(session: UploadSession | null): Promise<CancelResu
   let current = session
   for (let attempt = 0; attempt < CANCEL_WRITE_ATTEMPTS; attempt++) {
     if (!current) return { status: 'canceled' }
+    assertUploadIntegrity(current)
     if (current.status === 'completed') return { status: 'completed' }
     if (current.cancelRequestedAt) return { status: 'pending', retryAfter: retryAfter(current) }
     const saved = await prisma.uploadSession.updateMany({
@@ -41,12 +43,12 @@ async function persistPending(session: UploadSession | null): Promise<CancelResu
 /* DESIGN: Safe to call from both HTTP DELETE and the recovery worker. Once a provider
    result is ambiguous, persist the request and report pending, never canceled. */
 export async function requestUploadCancellation(session: UploadSession): Promise<CancelResult> {
+  assertUploadIntegrity(session)
+  if (session.s3PartSize == null)
+    throw new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_PROVIDER_UNSUPPORTED', 'Legacy upload sessions are not supported.')
   if (session.status === 'completed') return { status: 'completed' }
   try {
-    if (session.s3PartSize != null) return { status: await abortS3Multipart(session) }
-    if (Boolean(session.googleSessionUri)) return { status: await cancelGoogleUpload(session) }
-    const result = await recoverS3Session(session, true)
-    if (result !== 'uploading') return { status: result }
+    return { status: await abortS3Multipart(session) }
   } catch {
     /* WHY: The provider may still be processing the operation, or be temporarily
        unreachable. Retain recovery information and retry in the sweep. */

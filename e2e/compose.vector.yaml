@@ -1,5 +1,33 @@
 # Layer on compose.yaml and compose.ai.yaml. All vector data and credentials are disposable.
 services:
+  # A second owner has independent grants, secrets and a loopback coordinator.
+  second-seed:
+    extends: { file: compose.yaml, service: worker-seed }
+    environment:
+      FIXTURE_OWNER: second
+      FIXTURE_THUMBNAIL_ID: ${SECOND_THUMBNAIL_ID:?missing secondary fixture ID}
+      FIXTURE_PROCESSING_ID: ${SECOND_PROCESSING_ID:?missing secondary fixture ID}
+      FIXTURE_RECOVERY_ID: ${SECOND_RECOVERY_ID:?missing secondary fixture ID}
+    volumes:
+      - second_thumbnail:/tokens/thumbnail
+      - second_processing:/tokens/processing
+      - second_recovery:/tokens/recovery
+      - second_unused:/tokens/compression
+      - second_ready:/fixture-ready
+  second-thumbnail:
+    extends: { file: compose.yaml, service: media-worker }
+    volumes: ['second_thumbnail:/token:ro']
+  second-coordinator:
+    extends: { file: compose.yaml, service: recovery-coordinator }
+    environment:
+      MEDIA_RECOVERY_COORDINATOR_PORT: '9418'
+      MEDIA_RECOVERY_REMOTE_WORKER_ID: ${SECOND_RECOVERY_ID:?missing secondary fixture ID}
+    volumes: ['second_ready:/fixture-ready:ro']
+  second-recovery:
+    extends: { file: compose.yaml, service: recovery-worker }
+    environment:
+      MEDIA_RECOVERY_REMOTE_URL: https://127.0.0.1:9418
+    volumes: ['second_recovery:/token:ro']
   qdrant:
     image: qdrant/qdrant:v1.15.5
     networks: [vector-internal]
@@ -28,3 +56,7 @@ networks:
 
 volumes:
   vector_test_data:
+  second_thumbnail:
+  second_recovery:
+  second_ready:
+  second_unused:

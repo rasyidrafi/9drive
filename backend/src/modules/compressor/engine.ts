@@ -6,6 +6,7 @@ export type CompressionEngineResult = 'encoded' | { normalized: OutputMime } | '
 export type CompressionEngineOptions = {
   output: string; signal: AbortSignal; onSkip?: (detail: SkipDetail) => void
   onProgress?: (value: EncodeProgress | undefined) => void
+  higherQuality?: boolean
   onRemux?: (bytes: number) => void
 }
 export type CompressionEngine = (

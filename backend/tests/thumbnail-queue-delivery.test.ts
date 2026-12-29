@@ -14,7 +14,7 @@ const file: QueueSource = {
   providerFileId: 'object', checksum: 'original', sizeBytes: 12n, mimeType: 'image/jpeg',
   status: 'active', deletedAt: null,
 }
-const queued = { status: 'queued', outputKey: null, priority: 100, updatedAt: new Date(0) }
+const queued = { id: 'job', status: 'queued', outputKey: null, outputBytes: null, priority: 100, updatedAt: new Date(0) }
 
 function mockPrismaMethod<Result>(
   { target, key, run }: { target: object; key: string; run: (query: unknown) => Result },

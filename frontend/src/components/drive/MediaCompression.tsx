@@ -6,6 +6,7 @@ import { CompressionDialog } from './CompressionDialog'
 import {
   formatCompressionQueueResult,
   canCompressFile,
+  compressionMediaHint,
   type CompressionTarget,
 } from './compression'
 
@@ -54,13 +55,13 @@ export function CompressShortcut() {
   )
 }
 
-export function CompressDetailsAction({ mimeType }: { mimeType?: string }) {
+export function CompressDetailsAction({ mimeType, name }: { mimeType?: string; name?: string }) {
   const open = useContext(CompressionAction)
   if (!open) return null
   return (
     <Button type="button" variant="outline" size="sm" className="mt-2" aria-haspopup="dialog" onClick={open}>
       <Minimize2 size={15} aria-hidden="true" />
-      {mimeType?.trim().toLowerCase().startsWith('video/') ? 'Compress video' : 'Compress image'}
+      {compressionMediaHint({ mimeType, name }) === 'video' ? 'Compress video' : 'Compress image'}
     </Button>
   )
 }

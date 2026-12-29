@@ -1,7 +1,6 @@
 import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { Readable } from 'node:stream'
-import { PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
+import { S3Client, S3ServiceException } from '@aws-sdk/client-s3'
 
 // The AWS operations below are mocked; no services are used.
 Object.assign(process.env, {
@@ -222,38 +221,6 @@ test('idle clients expire after the idle TTL', async () => {
   } finally {
     Date.now = realNow
   }
-})
-
-test('uploadS3Object and the other service operations reuse (and retire) pooled clients', async () => {
-  const { uploadS3Object, testS3Connection, measureS3Quota } = await loadServices()
-  const { destroyed, seen, state } = fixture()
-  const connection = await poolConfig()
-  const config = {
-    ...connection, bucket: 'test-bucket', prefix: '9drive', quotaBytes: null,
-  } as Parameters<typeof uploadS3Object>[0]
-
-  await testS3Connection({ ...connection, bucket: 'test-bucket' })
-  await measureS3Quota({ ...connection, bucket: 'test-bucket', quotaBytes: 10n })
-  await uploadS3Object(config, { key: 'key-one', body: Readable.from([Buffer.from('one')]), mimeType: 'text/plain' })
-  await uploadS3Object(config, { key: 'key-two', body: Readable.from([Buffer.from('two')]), mimeType: 'text/plain' })
-  assert.equal(seen.size, 1, 'every service operation shared one pooled client')
-  assert.equal(destroyed.size, 0)
-
-  state.mode = 'transport'
-  await assert.rejects(uploadS3Object(config, { key: 'key-three', body: Readable.from([Buffer.from('three')]), mimeType: 'text/plain' }))
-  assert.equal(seen.size, 1)
-  assert.equal(destroyed.size, 1, 'the client behind a failed upload is retired, not reused')
-
-  state.mode = 'ok'
-  await uploadS3Object(config, { key: 'key-four', body: Readable.from([Buffer.from('four')]), mimeType: 'text/plain' })
-  assert.equal(seen.size, 2, 'the next upload uses a fresh client')
-  assert.equal(destroyed.size, 1)
-  assert.ok([...seen].every(client => client instanceof S3Client))
-  assert.ok([...seen].some(client => {
-    void client
-    return true
-  }))
-  void PutObjectCommand
 })
 
 afterEach(() => { mock.restore() })

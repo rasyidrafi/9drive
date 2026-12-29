@@ -82,7 +82,7 @@ function hasAvailableS3Object(file: Partial<File>): boolean {
     isNonemptyString(file.connectedAccountId) &&
     isNonemptyString(file.providerFileId) &&
     (file.status === undefined || file.status === 'active') &&
-    file.deletedAt == null
+    file.pendingSha256 == null && file.deletedAt == null
   )
 }
 
@@ -107,7 +107,7 @@ async function signPlaybackUrl(key: string, { config, expiresIn, trust }: Signin
   try {
     const signed = await getSignedUrl(
       client,
-      new GetObjectCommand({ Bucket: config.bucket, Key: key }),
+      new GetObjectCommand({ Bucket: config.bucket, Key: key, ResponseCacheControl: 'private, no-store' }),
       { expiresIn },
     )
     const url = parseHttpsUrl(signed)
@@ -128,11 +128,10 @@ function registeredEndpoint(value: string | null | undefined) {
   return endpoint && [{ hostname: normalizeHostname(endpoint.hostname), port: endpoint.port }]
 }
 
-// DESIGN: Only for already-authorized private videos. Signed URLs cannot be revoked;
-// DESIGN: callers must use the authenticated proxy when signing fails or is disabled.
+// DESIGN: Only for already-authorized private videos. The preview route can issue a fresh signed redirect.
 export async function directPlaybackUrl(file: File): Promise<string | undefined> {
   try {
-    if (!mediaConfig.directPlayback || !isEligibleVideo(file)) return undefined
+    if (!isEligibleVideo(file)) return undefined
 
     const expiresIn = parseExpiry(mediaConfig.playbackTtlSeconds)
     if (expiresIn === undefined) return undefined

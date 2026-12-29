@@ -7,12 +7,10 @@ import type { Feedback } from '@/modules/storage/storage-feedback'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import {
   formatMediaFormats,
-  mediaTasks,
   mediaWorkerActionLabel,
   mediaWorkerActions,
   routingChoices,
   routingDescription,
-  type MediaBuiltin,
   type MediaPolicy,
   type MediaWorker,
   type MediaWorkerStatus,
@@ -56,29 +54,6 @@ export function MediaRoutingSection({ editor, policy, title, workers }: { worker
       </SettingsFormActions>}
     </form>
   </details>
-}
-
-export function MediaBuiltinSection({ builtin }: { builtin: MediaBuiltin }) {
-  return <div className="settings-media-section" aria-labelledby="media-builtin-title">
-    <div className="storage-row">
-      <div className="settings-media-heading">
-        <SettingsSectionTitle id="media-builtin-title">Built-in worker</SettingsSectionTitle>
-        <p className="storage-meta">Runs image and video thumbnail jobs on this server.</p>
-      </div>
-      <span className="settings-media-status" data-online={builtin.online}>
-        <span className="settings-media-dot" data-online={builtin.online} aria-hidden="true" />
-        {builtin.online ? 'Online' : 'Offline'}
-      </span>
-    </div>
-    <details className="mt-3"><summary className="cursor-pointer text-[13px] font-medium text-accent">Health &amp; capabilities</summary>
-      <dl className="settings-media-facts mt-3" aria-label="Built-in worker health">
-        <div><dt>Last seen</dt><dd><TimeText value={builtin.lastSeenAt} fallback="Never" /></dd></div>
-        <div><dt>Capacity</dt><dd>{builtin.capacity} {builtin.capacity === 1 ? 'job' : 'jobs'}</dd></div>
-        <div><dt>Formats</dt><dd>{formatMediaFormats(builtin.formats)}</dd></div>
-        <div><dt>Tasks</dt><dd>{mediaTasks.map((task) => mediaTaskLabel(task)).join(', ')}</dd></div>
-      </dl>
-    </details>
-  </div>
 }
 
 function ExternalWorkerRow({ worker, disabled, changingWorker, onStatus, onRevoke }: {

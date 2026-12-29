@@ -62,9 +62,42 @@ test('compression details explain current and legacy skips without guessing a re
   await renderDetails('VIDEO_DURATION')
   assert.match(container.textContent, /three hours/)
   await renderDetails('INSUFFICIENT_SAVINGS')
-  assert.match(container.textContent, /less than 5%/)
+  assert.match(container.textContent, /original is unchanged/i)
   await renderDetails('UNSUPPORTED')
   assert.match(container.textContent, /did not report/)
+})
+
+test('history distinguishes retained partial output, failure, no savings, and waiting for capacity', async () => {
+  await render('#compression-history')
+  jobs = [
+    { ...item('partial', 'completed'), retainedCopy: true, partialFrames: 12 },
+    { ...item('recovery', 'failed'), errorCode: 'RECOVERY_EXHAUSTED' },
+    { ...item('savings', 'skipped'), errorCode: 'INSUFFICIENT_SAVINGS' },
+    { ...item('capacity', 'waiting'), errorCode: null },
+  ]
+  await act(async () => button('Refresh').click())
+  assert.match(container.textContent, /Recovery failed/)
+  assert.match(container.textContent, /Original kept/)
+  assert.match(container.textContent, /Partial recovery: 12 verified frames/)
+  assert.match(container.textContent, /Waiting for a matching worker/)
+  assert.match(container.textContent, /Original preserved/)
+  const download = button('Download compressed copy')
+  assert.ok(download)
+  await act(async () => download.click())
+  assert.ok(calls.some(call => call.path === '/compression/jobs/partial/derivative' && call.method === 'POST'))
+  assert.match(container.textContent, /Download unavailable/)
+})
+
+test('partial review results cannot be submitted for bulk replacement', async () => {
+  await render('#compression-review')
+  jobs = [{ ...item('partial'), partialFrames: 8 }]
+  await act(async () => container.querySelector('nav[aria-label="Compression"] a[aria-current]').click())
+  assert.match(container.textContent, /Partial recovery · 8 verified frames/)
+  await act(async () => container.querySelector('input[aria-label="Select partial.jpg"]').click())
+  await act(async () => button('Replace selected').click())
+  await act(async () => button('Replace originals').click())
+  assert.ok(!calls.some(call => call.method === 'POST' && call.path.endsWith('/replace')))
+  assert.match(container.textContent, /Partial recovery cannot replace the original/)
 })
 
 test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {
@@ -307,7 +340,7 @@ test('compression settings stage changes until save and reset to the last saved 
   })
   assert.ok(save.disabled && reset.disabled)
   await changeMode('replace')
-  assert.match(container.querySelector('.policy-mode').textContent, /cannot be undone/)
+  assert.match(container.querySelector('.policy-mode').textContent, /Originals are retained/)
   assert.match(container.textContent, /Changes apply to future jobs only/)
   assert.ok(!save.disabled && !reset.disabled)
   await changeMode('review')
@@ -356,15 +389,15 @@ test('owner retains last known policy after a refresh error and pauses writes', 
   assert.equal(automatic.matches(':disabled'), true)
 })
 
-async function renderMedia(component, empty = false) {
+async function renderMedia(component, empty = false, workers = []) {
   calls = []
-  const data = { policy: { imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external', videoRouting: 'prefer-external', backfillActive: false },
-    builtin: { online: true, lastSeenAt: null, capacity: 1, formats: ['image/jpeg'] }, workers: [],
+  const data = { policy: { imageEnabled: true, videoEnabled: true, imageRouting: 'external-only', videoRouting: 'external-only', backfillActive: false },
+    workers,
     counts: empty ? {} : { failed: 1 }, outputBytes: 0,
-    jobs: empty ? [] : [{ id: 'job', fileId: 'file', fileName: 'Garden.jpg', task: 'image.thumbnail', status: 'failed', attempt: 2, workerId: 'builtin', errorCode: 'TEMPORARY', updatedAt: '2026-01-01T00:00:00Z' }] }
+    jobs: empty ? [] : [{ id: 'job', fileId: 'file', fileName: 'Garden.jpg', task: 'image.thumbnail', status: 'failed', attempt: 2, workerId: 'worker-1', errorCode: 'TEMPORARY', updatedAt: '2026-01-01T00:00:00Z' }] }
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
-    calls.push({ path: url.pathname, method: options.method || 'GET' })
+    calls.push({ path: url.pathname, method: options.method || 'GET', ...(options.body ? { body: JSON.parse(options.body) } : {}) })
     return Response.json(url.pathname.endsWith('/overview') ? data : {})
   }
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
@@ -390,7 +423,19 @@ test('empty thumbnail workers use the shared illustration and retain routing and
   assert.ok(button('Register worker'))
 })
 
-test('compression workers remain separated with lifecycle and registration controls', async () => {
+test('thumbnail routing offers only external workers and saves the selected worker', async () => {
+  await renderMedia(MediaWorkers, true, [{ id: 'thumbnail-box', name: 'Thumbnail box', status: 'active', online: true,
+    grants: [{ task: 'image.thumbnail' }], lastSeenAt: null, capacity: 1, formats: ['image/jpeg'] }])
+  const mode = container.querySelector('#media-image-routing')
+  assert.deepEqual([...mode.options].map(option => option.value), ['external-only', 'worker:thumbnail-box'])
+  await act(async () => { mode.value = 'worker:thumbnail-box'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => button('Save routing').click())
+  const patch = calls.find(call => call.path === '/system/media/policy' && call.method === 'PATCH')
+  assert.deepEqual(patch.body, { imageRouting: 'worker:thumbnail-box' })
+  assert.doesNotMatch(container.textContent, /Built-in worker/)
+})
+
+test('compression shows only external workers with lifecycle and registration controls', async () => {
   calls = []
   const workers = [
     { id: 'builtin', name: 'Local', tasks: ['image.compress'], online: true, paused: false },
@@ -406,8 +451,8 @@ test('compression workers remain separated with lifecycle and registration contr
   await act(async () => {})
   const local = container.querySelector('ul[aria-label="Built-in compression worker"]')
   const external = container.querySelector('ul[aria-label="External compression workers"]')
-  assert.match(local.textContent, /Local/)
-  assert.ok(local.querySelector('button') === null)
+  assert.ok(local === null)
+  assert.doesNotMatch(container.textContent, /Local/)
   assert.match(external.textContent, /Remote/)
   assert.ok(button('Register worker'))
   await act(async () => external.querySelector('button[aria-label="Pause Remote"]').click())

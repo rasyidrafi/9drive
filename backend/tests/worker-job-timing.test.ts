@@ -22,7 +22,6 @@ test.skipIf(!url)('processing job timing follows lease, completion and retry tra
     expiresAt: new Date(Date.now() + 60_000),
   } })
   assert.equal(job.executionMode, 'external-only')
-  assert.ok(job.fallbackAt instanceof Date)
   assert.ok(job.queuedAt instanceof Date)
   await prisma.processingJob.update({ where: { id: job.id }, data: { status: 'leased' } })
   let row = await prisma.processingJob.findUniqueOrThrow({ where: { id: job.id } })

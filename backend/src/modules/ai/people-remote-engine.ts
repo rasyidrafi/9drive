@@ -1,8 +1,8 @@
+import { MAX_GROUPING_BYTES } from '../workers/processing-limits.js'
 import { linkage, parseLinkage } from './people/linkage.js'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import sharp from 'sharp'
-import { MAX_PREVIEW_BYTES } from './input-rendition.js'
+import { frameDigest, MAX_PREVIEW_BYTES } from './input-rendition.js'
 import { proposeMerge } from './people/auto-merge.js'
 import { cropRect, EDGE, parseBox, type FaceBox } from './people-crop.js'
 import { parseGroupingRequest } from './people-remote-contract.js'
@@ -17,9 +17,7 @@ const MAX_INPUT_PIXELS = 40_000_000
 const SHARP_TIMEOUT_SECONDS = 5
 const WEBP_QUALITY = 75
 const PRIVATE_FILE = 0o600
-const MAX_GROUPING_BYTES = 67_108_864
 export const THUMBNAIL_FILE = 'thumbnail.webp'
-export const PROPOSAL_FILE = 'proposal.json'
 
 export type ExecuteOptions = {
   task: string
@@ -52,7 +50,9 @@ async function executeThumbnail(
 ): Promise<Record<string, unknown>> {
   const box = parseThumbnailParams(params)
   const preview = await readStaged(input, MAX_PREVIEW_BYTES)
+  if (frameDigest(preview) !== params.digest) throw new Error('Mismatched People preview.')
   signal.throwIfAborted()
+  const { default: sharp } = await import('sharp')
   const pipeline = () => sharp(preview, { limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
   const metadata = await pipeline().metadata()
   if (!metadata.width || !metadata.height) throw new Error('Invalid People preview.')
@@ -69,15 +69,16 @@ async function executeThumbnail(
 }
 
 async function executeGrouping(
-  { input, outputDir, signal }: { input: string; outputDir: string; signal: AbortSignal },
+  { params, signal }: { params: Record<string, unknown>; signal: AbortSignal },
 ): Promise<Record<string, unknown>> {
   await loadProfileCatalog()
-  const data: unknown = JSON.parse((await readStaged(input, MAX_GROUPING_BYTES)).toString('utf8'))
+  const data: unknown = params.request
+  const encoded = JSON.stringify(data)
+  if (typeof encoded !== 'string' || Buffer.byteLength(encoded) > MAX_GROUPING_BYTES) throw new Error('Invalid People grouping evidence.')
   if (typeof data === 'object' && data !== null && 'nodes' in data) {
     const request = parseLinkage(data)
     const joins = linkage(request, signal)
-    await writeFile(join(outputDir, PROPOSAL_FILE), JSON.stringify({ scope: request.scope, joins }), { mode: PRIVATE_FILE })
-    return { file: PROPOSAL_FILE }
+    return { scope: request.scope, joins }
   }
   const request = parseGroupingRequest(data)
   signal.throwIfAborted()
@@ -98,16 +99,17 @@ async function executeGrouping(
   // WHY: Names stay in the backend; the worker only returns the album pairing.
   const pairing = proposal ? { personId: proposal.personId, sourceId: proposal.sourceId } : null
   signal.throwIfAborted()
-  await writeFile(join(outputDir, PROPOSAL_FILE), JSON.stringify({ scope: request.scope, pairing }), { mode: PRIVATE_FILE })
-  return { file: PROPOSAL_FILE, pairing }
+  return { scope: request.scope, pairing }
 }
 
 export async function execute(options: ExecuteOptions): Promise<Record<string, unknown>> {
   const { task, input, outputDir, params, signal } = options
   signal.throwIfAborted()
-  assertStaged(input, 'input')
-  assertStaged(outputDir, 'output')
-  if (task === 'people.thumbnail') return await executeThumbnail({ input, outputDir, params, signal })
-  if (task === 'people.grouping') return await executeGrouping({ input, outputDir, signal })
+  if (task === 'people.grouping') return await executeGrouping({ params, signal })
+  if (task === 'people.thumbnail') {
+    assertStaged(input, 'input')
+    assertStaged(outputDir, 'output')
+    return await executeThumbnail({ input, outputDir, params, signal })
+  }
   throw new Error('Unsupported People remote task.')
 }

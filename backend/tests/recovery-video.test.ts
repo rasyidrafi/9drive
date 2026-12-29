@@ -59,6 +59,12 @@ describe('recovery video profiles', () => {
     })).rejects.toThrow()
   })
 
+  test('classifies a truncated ftyp box as unavailable', async () => {
+    const bytes = Buffer.concat([Buffer.from([0, 0, 0, 32]), Buffer.from('ftypisom')])
+    expect(await renderPresentation(asset(bytes), { output: '/nonexistent/output', signal: new AbortController().signal }))
+      .toEqual({ kind: 'UNAVAILABLE', reason: 'INCOMPLETE_STRUCTURE' })
+  })
+
   test('rejects a truncated synthetic movie before writing output', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'recovery-video-'))
     try {
@@ -152,6 +158,11 @@ describe('recovery video profiles', () => {
         const output = join(dir, `${name}-output.mp4`)
         await expect(renderRecoveryVideo(asset(bytes), { format: 'mp4', output, signal: new AbortController().signal })).rejects.toThrow()
         await expect(stat(output)).rejects.toThrow()
+        if (name === 'trimmed') {
+          expect(await renderPresentation(asset(bytes), { output, signal: new AbortController().signal }))
+            .toEqual({ kind: 'UNAVAILABLE', reason: 'AMBIGUOUS_PRESENTATION' })
+          await expect(stat(output)).rejects.toThrow()
+        }
       }
     } finally { await rm(dir, { recursive: true, force: true }) }
   })

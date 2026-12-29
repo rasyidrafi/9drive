@@ -2,11 +2,11 @@ import type { ReactNode } from 'react'
 import { ChevronDown, Image as ImageIcon, Layers, Scan, ScanFace, ScanText, Server, Tags } from 'lucide-react'
 import {
   faceDisclosure, grantsMatch, isModelAgnosticTask, profileCanRun, registeredForTask, taskNames,
-  type AiPolicyTask, type AiProfile, type Builtins, type ImageWorker,
+  type AiPolicyTask, type AiProfile, type ImageWorker,
 } from './machine-learning'
 import { groupFeatureWorkers } from './settings-ml-feature-model-groups'
 import { FeatureModelList, FeatureModelSummary } from './settings-ml-feature-model-workers'
-import { BuiltinBadge, ProfileSelect } from './settings-ml-embedding-profile-select'
+import { ProfileSelect } from './settings-ml-embedding-profile-select'
 import { videoNotice } from './settings-ml-notices'
 import type { PolicyEditor } from './settings-ml-policy-state'
 import './settings-ml-features.css'
@@ -24,7 +24,6 @@ type TaskProps = {
   editor: PolicyEditor
   row: AiPolicyTask
   workers: ImageWorker[] | null
-  builtins: Builtins | null
   profiles: readonly AiProfile[]
 }
 
@@ -38,15 +37,14 @@ function TaskSwitch({ editor, row, id }: SwitchProps & { id?: string }) {
   }} />
 }
 
-function featureWorkers({ row, workers, builtins }: Pick<TaskProps, 'row' | 'workers' | 'builtins'>, profile?: AiProfile) {
+function featureWorkers({ row, workers }: Pick<TaskProps, 'row' | 'workers'>, profile?: AiProfile) {
   if (workers === null) return null
   const registered = registeredForTask(row.task, workers)
   const matching = profile ? registered.filter(worker => worker.grants.some(grant => grantsMatch(grant, profile))) : registered
   return matching.map(worker => {
-    const local = builtins?.local.find(entry => entry.workerId === worker.id)
-    const online = local ? local.enabled && local.online : worker.online
+    const online = worker.online
     const status = worker.status === 'paused' ? 'Paused' : online ? 'Online' : 'Offline'
-    return { worker, status, builtin: Boolean(local) }
+    return { worker, status }
   })
 }
 
@@ -65,15 +63,14 @@ function Availability({ entries }: { entries: FeatureWorkers }) {
 
 function FeatureWorkersList({ entries, task }: { entries: FeatureWorkers; task: AiPolicyTask['task'] }) {
   if (!entries) return <p>Worker availability unknown.</p>
-  if (!entries.length) return <p>Enable a built-in worker or register an external worker in Workers.</p>
+  if (!entries.length) return <p>Register an external worker in Workers.</p>
   return <>
     {entries.length > 1 && <p>{entries.length} workers registered</p>}
     <ul className="grid gap-2">
-      {entries.map(({ worker, status, builtin }) => <li key={worker.id}>
+      {entries.map(({ worker, status }) => <li key={worker.id}>
         <div className="flex flex-wrap items-center gap-2">
           <Server size={14} aria-hidden="true" className="text-accent" />
           <span className="font-medium text-ink">{worker.name}</span>
-          {builtin && entries.length > 1 && <BuiltinBadge />}
           {entries.length === 1 && <span>· 1 worker registered</span>}
           <span className="ai-feature-status" data-online={status === 'Online'}>{status}</span>
         </div>
@@ -123,9 +120,9 @@ function FeatureHeader(props: DisclosureProps) {
 }
 
 function FeatureRow(props: RowProps) {
-  const { row, builtins, expanded } = props
+  const { row, expanded } = props
   const entries = featureWorkers(props)
-  const models = entries !== null && isModelAgnosticTask(row.task) ? groupFeatureWorkers({ entries, builtins, task: row.task }) : null
+  const models = entries !== null && isModelAgnosticTask(row.task) ? groupFeatureWorkers({ entries, task: row.task }) : null
   const summary = models && entries && <FeatureModelSummary entries={entries} modelCount={models.modelCount} />
   return <li className="min-w-0">
     <FeatureHeader {...props} entries={entries} summary={summary} />
@@ -138,7 +135,7 @@ function FeatureRow(props: RowProps) {
   </li>
 }
 
-function ProfilePicker({ editor, row, workers, builtins, profiles, profile, selectedId }: TaskProps & {
+function ProfilePicker({ editor, row, workers, profiles, profile, selectedId }: TaskProps & {
   profile: AiProfile | undefined; selectedId: string | null
 }) {
   const available = profiles.filter(profileCanRun)
@@ -147,8 +144,8 @@ function ProfilePicker({ editor, row, workers, builtins, profiles, profile, sele
   if (showSingleProfile({ available, row, selectedId, only })) return <p>Profile: <strong>{only.label}</strong></p>
   return <ProfileSelect
     options={available.map(entry => {
-      const matches = featureWorkers({ row, workers, builtins }, entry)
-      return { profile: entry, count: matches?.length ?? null, builtin: matches?.some(worker => worker.builtin) ?? false }
+      const matches = featureWorkers({ row, workers }, entry)
+      return { profile: entry, count: matches?.length ?? null }
     })}
     selectedId={selectedId}
     blockedLabel={blockedProfileLabel({ selectedId, profile })}

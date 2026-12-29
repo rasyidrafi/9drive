@@ -16,7 +16,7 @@ export function FileTable({ mode = 'default', onCopy, ...collection }: FileColle
   return (
     <FileGrid {...collection} listMeta={metadata} shortcuts={onCopy && ((file) => (
       <span className="folio-shortcuts">
-        <Button size="icon" variant="ghost" title="Copy link" aria-label={`Copy link to ${file.name}`} onClick={() => onCopy(file)}><Copy /></Button>
+        <Button size="icon" variant="ghost" disabled={file.integrityError !== undefined || file.verificationPending} title="Copy link" aria-label={`Copy link to ${file.name}`} onClick={() => onCopy(file)}><Copy /></Button>
         <Button size="icon" variant="ghost" title="Move file" aria-label={`Move ${file.name}`} onClick={() => window.dispatchEvent(new CustomEvent('9drive:open-move-modal', { detail: file }))}><FolderInput /></Button>
       </span>
     ))} />

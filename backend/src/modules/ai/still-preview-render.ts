@@ -1,26 +1,14 @@
 import { type ChildProcess, fork } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mediaConfig } from '../../config/media.js'
-import { HttpError } from '../../utils/http-error.js'
-import { HTTP } from '../../utils/http-status.js'
 import { sampleAnimation, sampleVideo } from '../media-frames/sample.js'
 import { decodeFirstFramePng } from '../media-frames/still.js'
 import { selectFrames, type SelectedFrame } from './frame-selection.js'
 import type { ReadRange } from '../media-frames/types.js'
 
-export const COMPACT_EDGE = 384
-export const DETAILED_EDGE = 1536
-export type PreviewEdge = typeof COMPACT_EDGE | typeof DETAILED_EDGE
-export const MAX_STILL_BYTES = 16_777_216
-export const sharpMimeTypes = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-  'image/avif',
-])
-export const heicMimeTypes = new Set(['image/heic', 'image/heif'])
-export const videoMimeType = (mimeType: string): boolean => mimeType.toLowerCase().startsWith('video/')
+import { type PreviewEdge, unsupported, heicMimeTypes, DETAILED_EDGE } from './preview-policy.js'
+
+export { COMPACT_EDGE, DETAILED_EDGE, heicMimeTypes, MAX_STILL_BYTES, type PreviewEdge, sharpMimeTypes } from './preview-policy.js'
 
 const FORMAT_BOX_TYPE_START = 4
 const FORMAT_BOX_BRAND_START = 8
@@ -28,26 +16,6 @@ const FORMAT_BOX_BRAND_END = 12
 const HEIC_BRANDS = new Set(['heic', 'heix', 'mif1'])
 const VIPS_CONCURRENCY = '1'
 const THREADPOOL_SIZE = '2'
-
-export function tooLarge() {
-  return new HttpError(
-    HTTP.CONTENT_TOO_LARGE,
-    'THUMBNAIL_TOO_LARGE',
-    'Image exceeds the thumbnail size limit.',
-  )
-}
-
-export function unavailable() {
-  return new HttpError(HTTP.BAD_GATEWAY, 'THUMBNAIL_UNAVAILABLE', 'Could not retrieve image.')
-}
-
-export function unsupported() {
-  return new HttpError(
-    HTTP.UNSUPPORTED_MEDIA_TYPE,
-    'THUMBNAIL_UNSUPPORTED',
-    'Cannot generate a thumbnail for this media.',
-  )
-}
 
 type DecoderRequest = {
   input: Buffer | Uint8Array

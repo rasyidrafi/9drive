@@ -72,9 +72,11 @@ type SelectionBarProps = {
   allVisibleSelected: boolean
   selectedCount: number
   loading: boolean
+  batchDownloading: boolean
   compressButton: ReactNode
   onToggleAll: () => void
   onDownloadZip: () => void
+  onCancelDownload: () => void
   onMoveSelected: () => void
   onDeleteSelected: () => void
   onClear: () => void
@@ -87,9 +89,11 @@ export function SelectionBar({
   allVisibleSelected,
   selectedCount,
   loading,
+  batchDownloading,
   compressButton,
   onToggleAll,
   onDownloadZip,
+  onCancelDownload,
   onMoveSelected,
   onDeleteSelected,
   onClear,
@@ -122,11 +126,12 @@ export function SelectionBar({
             <Trash2 size={16} />
             Delete
           </Button>
-          <Button size="sm" variant="ghost" onClick={onClear}>
+          <Button size="sm" variant="ghost" disabled={batchDownloading} onClick={onClear}>
             Clear
           </Button>
         </>
       ) : null}
+      {batchDownloading ? <Button size="sm" variant="outline" onClick={onCancelDownload}>Cancel download</Button> : null}
     </div>
   )
 }

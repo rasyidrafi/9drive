@@ -1,9 +1,5 @@
-import { animationDelaysMs } from '../media-frames/animation-timing.js'
 import type { File } from '@prisma/client'
-import { extractCaptureDate } from '../media-frames/capture-date.js'
 import { prisma } from '../../config/prisma.js'
-
-export { captureDateFromTags, extractCaptureDate } from '../media-frames/capture-date.js'
 
 function canIndexCaptureDate(file: Partial<File> | null | undefined): boolean {
   return typeof file?.id === 'string' && file.id !== ''
@@ -13,16 +9,6 @@ function canIndexCaptureDate(file: Partial<File> | null | undefined): boolean {
 
 function validCreationDate(date: Date): Date | null {
   return date instanceof Date && !Number.isNaN(date.getTime()) ? date : null
-}
-
-export async function recordCaptureDate(file: File, input: Buffer): Promise<void> {
-  try {
-    if (!canIndexCaptureDate(file)) return
-
-    await recordCaptureMetadata(file, { capturedAt: await extractCaptureDate(input), delays: await animationDelaysMs(file.mimeType, input) })
-  } catch {
-    // WHY: Capture date enrichment is optional.
-  }
 }
 
 export async function recordCaptureMetadata(file: File, { capturedAt, delays }: { capturedAt: Date | null; delays?: number[] }) {

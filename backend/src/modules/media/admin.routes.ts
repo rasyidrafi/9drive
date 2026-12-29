@@ -9,7 +9,7 @@ import { prisma } from '../../config/prisma.js'
 import { authenticatedUser, type AuthRequest } from '../../middleware/auth.middleware.js'
 import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
-import { builtinStatus, MEDIA_HEARTBEAT_FRESH_MS } from './auth.js'
+import { MEDIA_HEARTBEAT_FRESH_MS } from './auth.js'
 import { leaseDigest, mediaGrants, mediaTasks, routingModes, type MediaTask } from './types.js'
 import { faceThumbnailsEnabled, generateMissingFaces } from './people-thumbnails.js'
 
@@ -125,7 +125,7 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
       SELECT
         CAST(COALESCE(SUM(CASE WHEN task = 'image.thumbnail' THEN outputBytes ELSE 0 END), 0) AS CHAR) AS images,
         CAST(COALESCE(SUM(CASE WHEN task = 'video.thumbnail' THEN outputBytes ELSE 0 END), 0) AS CHAR) AS videos,
-        (SELECT CAST(COALESCE(SUM(OCTET_LENGTH(image)), 0) AS CHAR) FROM ai_people_thumbnails WHERE user_id = ${userId}) AS faces
+        (SELECT CAST(COALESCE(SUM(size_bytes), 0) AS CHAR) FROM ai_people_thumbnails WHERE user_id = ${userId}) AS faces
       FROM media_jobs WHERE userId = ${userId}
     `,
     faceThumbnailsEnabled(userId),
@@ -133,7 +133,7 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
 
   const policy = policyRow ?? {
     imageEnabled: true, videoEnabled: true,
-    imageRouting: 'prefer-external', videoRouting: 'prefer-external',
+    imageRouting: 'external-only', videoRouting: 'external-only',
     backfillActive: false,
   }
   const counts: Record<string, number> = {}
@@ -142,7 +142,6 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
     counts[row.status] = row._count._all
     outputBytes += row._sum.outputBytes ?? 0
   }
-  const builtin = builtinStatus()
   const { images, videos, faces } = bytes[0]
   res.json({
     policy: {
@@ -151,12 +150,6 @@ ownerMediaRouter.get('/overview', async (req: AuthRequest, res) => {
       imageRouting: policy.imageRouting,
       videoRouting: policy.videoRouting,
       backfillActive: policy.backfillActive,
-    },
-    builtin: {
-      online: builtin.online,
-      lastSeenAt: builtin.lastSeenAt,
-      capacity: builtin.capacity,
-      formats: builtin.formats,
     },
     workers: workers
       .filter(worker => worker.mediaFormats !== null && mediaGrants(worker.grants).length > 0)

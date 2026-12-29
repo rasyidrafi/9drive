@@ -1,3 +1,4 @@
+import { fetchStorageRedirect } from './direct-storage.mjs'
 import assert from 'node:assert/strict'
 
 function thumbnailPath(fileId, version) {
@@ -18,42 +19,27 @@ export async function checkThumbnailDelivery({ page, origin, owner, other, file 
   const versioned = thumbnailPath(file.id, version)
   const unversioned = thumbnailPath(file.id)
   const get = (path, token, headers = {}) => fetch(`${origin}/api${path}`, {
+    redirect: 'manual',
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
   })
 
-  // Versioned delivery through the nginx proxy is privately revalidatable.
-  const first = await get(versioned, owner)
-  assert.equal(first.status, 200)
+  const first = await fetchStorageRedirect(await get(versioned, owner))
   const bytes = Buffer.from(await first.arrayBuffer())
   assertWebp(bytes)
   const etag = first.headers.get('etag')
   assert.match(etag ?? '', /^"[^"]+"$/)
-  const cache = first.headers.get('cache-control') ?? ''
-  assert.match(cache, /private/i)
-  assert.match(cache, /no-cache|must-revalidate|max-age=0/i)
-  assert.doesNotMatch(cache, /public|no-store/i)
-  assert.match(first.headers.get('vary') ?? '', /Authorization/i)
-
-  const revalidated = await get(versioned, owner, { 'If-None-Match': etag })
-  assert.equal(revalidated.status, 304)
-  assert.equal((await revalidated.arrayBuffer()).byteLength, 0)
-
-  // Authorization precedes conditional handling: denied callers never get 304.
+  for (const path of [versioned, unversioned]) {
+    const response = await get(path, owner, { 'If-None-Match': etag })
+    const object = await fetchStorageRedirect(response)
+    assert.ok(bytes.equals(Buffer.from(await object.arrayBuffer())))
+  }
   for (const [token, expected] of [[null, 401], [other, 404]]) {
     const denied = await get(versioned, token, { 'If-None-Match': etag })
     assert.equal(denied.status, expected)
+    assert.equal(denied.headers.get('location'), null)
     assert.match(denied.headers.get('cache-control') ?? '', /no-store/i)
     await denied.arrayBuffer()
   }
-
-  // Unversioned delivery stays no-store and never revalidates.
-  const plain = await get(unversioned, owner, { 'If-None-Match': etag })
-  assert.equal(plain.status, 200)
-  assert.ok(bytes.equals(Buffer.from(await plain.arrayBuffer())))
-  const plainCache = plain.headers.get('cache-control') ?? ''
-  assert.match(plainCache, /private/i)
-  assert.match(plainCache, /no-store/i)
-  assert.doesNotMatch(plainCache, /public/i)
 
   const stale = await get(thumbnailPath(file.id, 'stale'), owner, { 'If-None-Match': etag })
   assert.equal(stale.status, 409)
@@ -88,28 +74,21 @@ export async function checkThumbnailDelivery({ page, origin, owner, other, file 
   } finally {
     page.off('request', onRequest)
   }
-  // Multipart interception has ended. Start with a cold HTTP cache and the
-  // original authenticated session. Reload resets the app's resident cache.
-  // CDP exposes the wire 304 even though fetch resolves with a merged 200.
-  const cdp = await page.context().newCDPSession(page)
-  try {
-    await cdp.send('Network.enable')
-    await cdp.send('Network.clearBrowserCache')
-    const ids = new Set()
-    const statuses = new Map()
-    cdp.on('Network.requestWillBeSent', ({ requestId, request }) => {
-      if (request.url === `${origin}/api${versioned}`) ids.add(requestId)
-    })
-    cdp.on('Network.responseReceivedExtraInfo', ({ requestId, statusCode }) => statuses.set(requestId, statusCode))
-    const img = page.locator(`article[data-gallery-item="${file.id}"] .private-thumbnail[data-ready="true"] img`)
-    await page.reload()
-    await img.waitFor()
-    await page.reload()
-    await img.waitFor()
-    assert.deepEqual([...ids].map(id => statuses.get(id)), [200, 304], 'Chromium must privately revalidate on reload')
-    assert.ok(await img.evaluate(node => node.complete && node.naturalWidth > 0))
-  } finally {
-    await cdp.detach()
+  // A fresh app session must renew authorization before another direct GET.
+  const statuses = []
+  const observe = response => {
+    if (response.url() === `${origin}/api${versioned}`) statuses.push(response.status())
   }
-  console.log('OK: proxied 200/304 auth, no-store fallback and resident thumbnail remount reuse')
+  page.on('response', observe)
+  try {
+    for (let i = 0; i < 2; i++) {
+      await page.reload()
+      await tileImage.waitFor()
+      assert.ok(await tileImage.evaluate(node => node.complete && node.naturalWidth > 0))
+    }
+    assert.deepEqual(statuses, [302, 302])
+  } finally {
+    page.off('response', observe)
+  }
+  console.log('OK: thumbnail redirects require authorization, browser reuses resident images')
 }

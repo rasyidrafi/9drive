@@ -29,6 +29,7 @@ RUN if [ "$AI_ENABLED" = true ]; then bun run --bun vite build --mode ai; \
     chmod -R u=rwX,go=rX dist
 
 FROM nginx:1.27-alpine
+LABEL io.9drive.control-plane="direct-s3-v1"
 
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf

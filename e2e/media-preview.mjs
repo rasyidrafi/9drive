@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'bun:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { crc32, deflateSync } from 'node:zlib'
+import { fetchStorageRedirect } from './direct-storage.mjs'
 import mysql from 'mysql2/promise'
 import { chromium } from 'playwright-core'
 
@@ -73,7 +74,10 @@ function childResource(preview, parent, value, label) {
 
 async function get(url, headers = {}) {
   assert.equal(new URL(url).origin, origin, 'refusing to send a request outside the fixture network')
-  return fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(30_000) })
+  const response = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(30_000) })
+  if (response.status === 302) return fetchStorageRedirect(response, headers)
+  if (response.ok) assert.equal(mediaType(response), 'application/json', 'control returned file bytes')
+  return response
 }
 
 async function waitFor(fn, label, timeout = waitMs) {
@@ -370,12 +374,12 @@ async function inspectHls(preview) {
 beforeAll(async () => {
   state.fixtures = await makeFixtures()
   const bucket = 'media-e2e-' + randomUUID()
-  assert.equal((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
+  assert.equal((await fetch(`https://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
   const register = address => json('/auth/register', null, 'POST', { email: address, name: 'Media fixture', password }, 201)
   state.owner = (await register(ownerEmail)).accessToken
   state.other = (await register(`${randomUUID()}@example.invalid`)).accessToken
   await json('/connected-accounts/s3', state.owner, 'POST', {
-    name: 'Isolated media fixture', endpoint: 'http://s3:5000', bucket, region: 'us-east-1',
+    name: 'Isolated media fixture', endpoint: 'https://s3:5000', bucket, region: 'us-east-1',
     forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
   }, 201)
   state.db = await mysql.createConnection({ host: 'mysql', user: 'root', password: 'disposable-test-only', database: 'isolated' })

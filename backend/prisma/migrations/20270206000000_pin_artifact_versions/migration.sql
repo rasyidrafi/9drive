@@ -1,0 +1,6 @@
+ALTER TABLE media_jobs MODIFY COLUMN outputKey VARCHAR(256) NULL;
+ALTER TABLE private_artifacts
+    ADD COLUMN verified_version VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL;
+ALTER TABLE archive_jobs
+    ADD COLUMN verifiedEtag VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL,
+    ADD COLUMN verifiedVersion VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL;

@@ -1,8 +1,6 @@
-import { enqueueRecoveryInTransaction, recoveryEnabled, RECOVERY_BACKFILL_PRIORITY } from '../recovery/job.js'
 import { type File, Prisma } from '@prisma/client'
 import { type drive_v3, google } from './google-sdk.js'
 import { prisma } from '../../config/prisma.js'
-import { enqueueInTransaction } from '../media/queue.js'
 import { sourceVersion } from '../media/version.js'
 import { driveSearchQueryParameter, ensureGoogleAppFolder, getAuthedGoogleClient, googleDriveFolderMimeType, hasText, syncGoogleQuota } from './google-client.js'
 
@@ -28,7 +26,6 @@ type DriveListing = { appFolderId: string; parentIds: string[] }
 type LocatedFile = DriveFileMetadata & { folderId: string | null }
 
 const drivePageSize = 1000
-const syncMediaPriority = 50
 
 function metadata(file: drive_v3.Schema$File, appFolderId: string): DriveFileMetadata | null {
   if (!hasText(file.id) || !hasText(file.name) || !hasText(file.mimeType)) return null
@@ -64,14 +61,12 @@ function fileProperties(file: DriveFileMetadata) {
 
 async function importFile(owner: SyncOwner, remote: LocatedFile) {
   await prisma.$transaction(async tx => {
-    const file = await tx.file.create({
+    await tx.file.create({
       data: {
         userId: owner.userId, connectedAccountId: owner.accountId, provider: 'google_drive',
-        providerFileId: remote.id, ...fileProperties(remote), status: 'active', folderId: remote.folderId, verifyAfter: remote.checksum === null ? null : new Date(),
+        providerFileId: remote.id, ...fileProperties(remote), status: 'active', folderId: remote.folderId, verifyAfter: null,
       },
     })
-    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
-    await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
   })
 }
 
@@ -99,7 +94,6 @@ type FileChange = { remote: LocatedFile; moved: boolean; replaced: boolean; redi
 
 function buildUpdate(existing: File, { remote, moved, replaced, rediscovered }: FileChange) {
   return {
-    rediscovered,
     where: {
       id: existing.id, providerFileId: existing.providerFileId, userId: existing.userId,
       status: existing.status, providerMissing: existing.providerMissing, updatedAt: existing.updatedAt,
@@ -111,7 +105,7 @@ function buildUpdate(existing: File, { remote, moved, replaced, rediscovered }: 
       ...(moved ? { folderId: remote.folderId } : {}),
       ...(replaced ? {
         originalSha256: null, originalSizeBytes: null, contentSha256: null, pendingSha256: null,
-        compressedVersion: null, verifyAfter: remote.checksum === null ? null : new Date(),
+        compressedVersion: null, verifyAfter: null,
         mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, capturedAt: null, galleryAt: existing.createdAt,
         mediaWidth: null, mediaHeight: null } : {}),
     },
@@ -135,8 +129,6 @@ async function updateFile(existing: File, remote: LocatedFile) {
       await tx.mediaJob.deleteMany({ where: { fileId: file.id, userId: existing.userId, sourceVersion: { not: version } } })
       await tx.aiCanonicalPreview.deleteMany({ where: { fileId: file.id, userId: existing.userId } })
     }
-    if (sourceChanged || plan.rediscovered) await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
-    if (sourceChanged || plan.rediscovered) await enqueueInTransaction(tx, { file, priority: syncMediaPriority })
     return { sourceChanged }
   })
 }

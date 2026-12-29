@@ -16,6 +16,9 @@ test('first paint reserves a thumbnail without showing file artwork for previewa
   const { FileCover } = await vite.ssrLoadModule('/src/components/drive/FileCover.tsx')
   const render = (file) => renderToStaticMarkup(createElement(FileCover, { file }))
   const photo = { id: 'photo', thumbnailVersion: 'revision', name: 'photo.jpg', mimeType: 'image/jpeg' }
+  for (const status of [{ integrityError: 'UPLOAD_DIGEST_MISMATCH' }, { verificationPending: true }]) {
+    assert.doesNotMatch(render({ ...photo, ...status }), /skeleton-thumbnail/)
+  }
   const initial = render(photo)
   assert.match(initial, /skeleton-thumbnail/)
   assert.doesNotMatch(initial, /<svg|JPG/)

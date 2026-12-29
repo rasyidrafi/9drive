@@ -1,10 +1,6 @@
 import type { CompressionTask } from './policy.js'
 
 export const routingModes = [
-  'automatic',
-  'prefer-builtin',
-  'prefer-external',
-  'builtin-only',
   'external-only',
   'specific',
 ] as const
@@ -18,14 +14,17 @@ export const builtinRoutingId = 'builtin'
 export const MAX_ROUTING_WORKER_ID_LENGTH = 48
 const specificMode = 'specific' as const
 
-// WHY: Keep the historical external preference with built-in fallback when no per-task rule is saved.
 export const DEFAULT_ROUTING: ResolvedRouting = {
-  'image.compress': { mode: 'prefer-external' },
-  'video.compress': { mode: 'prefer-external' },
+  'image.compress': { mode: 'external-only' },
+  'video.compress': { mode: 'external-only' },
 }
 
 function isRoutingMode(value: unknown): value is RoutingMode {
   return routingModes.some(mode => mode === value)
+}
+
+function validWorkerId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ROUTING_WORKER_ID_LENGTH && value !== builtinRoutingId
 }
 
 function parseRule(value: unknown): RoutingRule | null {
@@ -33,7 +32,7 @@ function parseRule(value: unknown): RoutingRule | null {
   const { mode, workerId } = value as Record<string, unknown>
   if (!isRoutingMode(mode)) return null
   if (mode === specificMode) {
-    if (typeof workerId !== 'string' || workerId.length === 0 || workerId.length > MAX_ROUTING_WORKER_ID_LENGTH)
+    if (!validWorkerId(workerId))
       return null
     return { mode, workerId }
   }
@@ -69,29 +68,7 @@ export function resolveRouting(map: RoutingMap): ResolvedRouting {
   }
 }
 
-export function permitsWorker(rule: RoutingRule, worker: { id: string; builtin: boolean }): boolean {
-  return worker.builtin ? builtinMayClaim(rule) : externalMayClaim(rule, worker.id)
-}
-
-export function builtinMayClaim(rule: RoutingRule): boolean {
-  if (rule.mode === 'external-only') return false
-  if (rule.mode === specificMode) return rule.workerId === builtinRoutingId
-  return true
-}
-
 export function externalMayClaim(rule: RoutingRule, workerId: string): boolean {
-  if (rule.mode === 'builtin-only') return false
-  if (rule.mode === specificMode) return rule.workerId === workerId
-  return true
-}
-
-export function builtinShouldYield(rule: RoutingRule): boolean {
-  if (rule.mode === 'prefer-external' || rule.mode === 'external-only') return true
-  if (rule.mode === specificMode) return rule.workerId !== builtinRoutingId
-  // WHY: Automatic has no worker preference; both eligible workers may claim.
-  return false
-}
-
-export function defersToBuiltin(rule: RoutingRule): boolean {
-  return rule.mode === 'prefer-builtin'
+  if (!validWorkerId(workerId) || workerId === '00000000-0000-4000-8000-000000000002') return false
+  return rule.mode === 'external-only' || rule.workerId === workerId
 }

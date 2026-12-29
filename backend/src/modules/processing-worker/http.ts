@@ -1,6 +1,6 @@
+import { MAX_GROUPING_BYTES, PROCESSING_ENVELOPE_BYTES } from '../workers/processing-limits.js'
 import { ProcessingWorkerError, type ProcessingErrorCode } from './protocol.js'
 
-const MAX_JSON_BYTES = 65_536
 const ZERO_BYTES = 0
 
 export async function discard(response: Response): Promise<void> {
@@ -35,12 +35,26 @@ export async function readJson(
 ): Promise<unknown> {
   let body: Buffer
   try {
-    body = await boundedBody(response, MAX_JSON_BYTES)
+    body = await boundedBody(response, PROCESSING_ENVELOPE_BYTES)
   } catch {
     throw new ProcessingWorkerError(code, response.status)
   }
   try {
     return JSON.parse(body.toString('utf8')) as unknown
+  } catch {
+    throw new ProcessingWorkerError(code, response.status)
+  }
+}
+
+// WHY: Only a grouping claim may carry large structured People evidence.
+export async function readClaimJson(response: Response, code: ProcessingErrorCode): Promise<unknown> {
+  try {
+    const body = await boundedBody(response, MAX_GROUPING_BYTES + PROCESSING_ENVELOPE_BYTES)
+    const value: unknown = JSON.parse(body.toString('utf8'))
+    if (body.length > PROCESSING_ENVELOPE_BYTES && (typeof value !== 'object' || value === null || !('job' in value) ||
+          typeof value.job !== 'object' || value.job === null || !('task' in value.job) ||
+          value.job.task !== 'people.grouping')) throw new Error('Oversized non-grouping claim')
+    return value
   } catch {
     throw new ProcessingWorkerError(code, response.status)
   }

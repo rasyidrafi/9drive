@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, MemoryRouter, AdminExtension, SettingsAdministration
-let root, container, calls, builtins, policy
+let root, container, calls, policy
 let stopWatchingThumbnailSession, originalBroadcastChannel, hadBroadcastChannel
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
@@ -57,11 +57,6 @@ test('AI results reserve a row per visible section and announce loading without 
 async function render(panel, jobs = [], options = {}) {
   calls = []
   const local = tasks.map((task, i) => ({ task, modelName: modelNames[i], ...(task === 'face.analysis' ? faceModel : { modelId: `model/${i}`, modelRevision: 'v1' }), enabled: true, online: true, workerId: `worker-${i}` }))
-  builtins = { local, cloud: null, cloudModels: [
-    { provider: 'google', modelId: 'one', modelName: 'Cloud one', fields: [] },
-    { provider: 'cloudflare', modelId: 'two', modelName: 'Cloud two', fields: ['accountId'] },
-    { provider: 'custom', modelId: 'custom', modelName: 'Custom endpoint', fields: ['baseUrl', 'modelId', 'modelName'] },
-  ] }
   policy = { policyVersion: 8, consent: true, faceConsent: false, videoFaceEnabled: false, videoFaceConsent: false,
     tasks: local.map((worker, i) => ({ task: worker.task, enabled: i !== 5,
       ...(i === 1 ? { profileId: 'embedding-a' } : i === 5 ? { profileId: null } : {}) })) }
@@ -74,12 +69,8 @@ async function render(panel, jobs = [], options = {}) {
     if (options.beforeRead && !request.method && url.pathname.startsWith('/system/ai/')) await options.beforeRead()
     const indexResponse = options.indexFetch?.(url.pathname, request.method || 'GET', body)
     if (indexResponse) return indexResponse
-    if (url.pathname.endsWith('/system/ai/builtins') && request.method === 'PATCH') {
-      builtins.local = builtins.local.map(worker => !body.workerId || worker.workerId === body.workerId ? { ...worker, enabled: body.enabled } : worker)
-      return Response.json({})
-    }
-    if (url.pathname.endsWith('/system/ai/builtins')) return Response.json(builtins)
-    if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? [] : (options.workers || []) })
+    if (url.pathname.endsWith('/system/ai/routing') && options.routing) return Response.json({ routing: request.method === 'PATCH' ? body.routing : options.routing })
+    if (url.pathname.endsWith('/system/ai/workers')) return Response.json({ workers: url.searchParams.has('external') ? (options.externalWorkers || []) : (options.workers || []) })
     if (url.pathname.endsWith('/system/ai/policy')) {
       if (request.method === 'PUT') {
         if (options.beforePolicySave) await options.beforePolicySave()
@@ -162,47 +153,27 @@ test('pagehide scrubs a revealed worker token before the dialog close commits', 
   assert.ok(container.querySelector('dialog') === null)
 })
 
-test('Cloud schedule restores a saved model by provider as well as model ID', async () => {
-  const { cloudFieldsFor, initialCloudForm } = await vite.ssrLoadModule('/src/modules/ai/cloud-schedule-form.ts')
-  const models = [
-    { provider: 'custom', modelId: 'shared', modelName: 'Custom', fields: ['modelId', 'accountId'] },
-    { provider: 'cloudflare', modelId: 'shared', modelName: 'Cloudflare', fields: ['accountId'] },
-  ]
-  const cloud = { provider: 'Cloudflare', modelId: 'shared', accountId: 'saved-account', cron: '15 * * * *' }
-  assert.deepEqual(initialCloudForm(models, cloud), {
-    selection: 'cloudflare:shared', apiKey: '', fields: { accountId: 'saved-account' }, cron: '15 * * * *',
-  })
-  assert.deepEqual(cloudFieldsFor(models[0], cloud), { modelId: '', accountId: '', baseUrl: '', modelName: '' })
+test('AI worker settings use external workers without built-in endpoints', async () => {
+  await render('workers-ai')
+  assert.ok(container.querySelector('#builtin-workers-title') === null)
+  assert.doesNotMatch(container.textContent, /Built-in workers|Cloud models & schedule/)
+  assert.ok(calls.every(call => !call.path.includes('/builtins')))
+  assert.match(container.textContent, /External AI workers/)
 })
 
-test('AI built-ins keep classification and initially collapsed cloud controls together, including when filtered', async () => {
-  await render('workers-ai')
-  const section = container.querySelector('#builtin-workers-title').closest('section')
-  const classification = section.querySelector('input[aria-label="Image classification"]').closest('label')
-  assert.match(classification.textContent, /Classifier/)
-  const cloud = classification.nextElementSibling
-  assert.match(cloud.textContent, /Cloud models & schedule/)
-  const toggle = cloud.querySelector('button')
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-  await act(async () => toggle.click())
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-  const cloudSelect = [...cloud.querySelectorAll('select')].find(select => [...select.options].some(option => option.text === 'Custom endpoint'))
-  assert.deepEqual([...cloudSelect.querySelectorAll('optgroup')].map(group => group.label), ['Google', 'Cloudflare', 'Custom'])
-  await choose(cloudSelect, 'custom:custom')
-  assert.match(cloud.textContent, /Base URL/)
-  assert.match(cloud.textContent, /Model ID/)
-  const filter = [...section.querySelectorAll('select')].find(select => [...select.options].some(option => option.text === 'All job types'))
-  await choose(filter, 'image.ocr')
-  assert.equal(cloud.parentElement.hidden, true)
-  assert.equal(section.querySelectorAll('.ai-builtin-grid > label').length, 1)
-  assert.match(section.querySelector('.ai-builtin-grid').textContent, /OCR/)
-  await choose(filter, 'all')
-  assert.equal(cloud.parentElement.hidden, false)
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-  assert.equal(cloudSelect.value, 'custom:custom')
-  const switchInput = section.querySelector('input[aria-label="Image classification"]')
-  await act(async () => switchInput.click())
-  assert.ok(calls.some(call => call.path === '/system/ai/builtins' && call.method === 'PATCH' && call.body.workerId === 'worker-0' && call.body.enabled === false))
+test('AI routing offers only external routes and saves a selected registered worker', async () => {
+  const routing = Object.fromEntries(tasks.map(task => [task, { mode: 'external-only' }]))
+  const external = { id: 'ocr-box', name: 'OCR worker', status: 'active', online: true, lastSeenAt: null, enrollmentExpiresAt: null, maxConcurrency: 1, grants: [{ task: 'image.ocr' }] }
+  await render('workers-ai', [], { routing, externalWorkers: [external] })
+  const mode = container.querySelector('#ai-image-ocr-routing')
+  assert.ok(mode)
+  assert.deepEqual([...mode.options].map(option => option.value), ['external-only', 'specific'])
+  await choose(mode, 'specific')
+  await choose(container.querySelector('#ai-image-ocr-worker'), 'ocr-box')
+  await act(async () => button('Save routing').click())
+  const patch = calls.find(call => call.path === '/system/ai/routing' && call.method === 'PATCH')
+  assert.deepEqual(patch.body.routing['image.ocr'], { mode: 'specific', workerId: 'ocr-box' })
+  assert.ok(calls.every(call => !call.path.includes('/builtins')))
 })
 
 test('video retries require deployment, a face task and explicit biometric authorization', async () => {
@@ -245,11 +216,11 @@ test('AI job diagnostics and face reprocessing preserve both explicit consents',
 })
 
 test('AI feature rows disclose model and worker details independently of switches', async () => {
-  const worker = { id: 'worker-0', name: 'Local classifier', status: 'active', online: false,
+  const worker = { id: 'worker-0', name: 'External classifier', status: 'active', online: true,
     grants: [{ task: 'image.classification', modelId: 'model/0', modelRevision: 'v1' }] }
   await render('processing-ai', [], { workers: [worker,
     { ...worker, id: 'paused', status: 'paused', name: 'Paused worker', online: true },
-    { ...worker, id: 'external', name: 'External detector', grants: [{ task: 'image.object_detection' }] },
+    { ...worker, id: 'external', name: 'External detector', online: false, grants: [{ task: 'image.object_detection' }] },
   ] })
   const grid = container.querySelector('.ai-policy-grid')
   assert.doesNotMatch(container.textContent, /Task details & worker availability/)
@@ -263,9 +234,9 @@ test('AI feature rows disclose model and worker details independently of switche
   assert.ok(details.hidden)
   await act(async () => classification.click())
   assert.ok(!details.hidden && toggle.checked)
-  assert.match(details.textContent, /Classifier/)
+  assert.match(details.textContent, /model\/0/)
   assert.match(details.textContent, /2 workers/)
-  assert.match(details.textContent, /Local classifier.*Built-in/)
+  assert.match(details.textContent, /External classifier.*Online/)
   assert.match(details.textContent, /Paused/)
   assert.doesNotMatch(details.textContent, /External detector/)
   assert.equal(button('Save automatic processing').disabled, true)
@@ -362,7 +333,7 @@ for (const videoEnabled of [false, true]) test(`automatic face analysis uses the
   assert.ok(button('Queue one file'))
 })
 
-test('face profile dropdown distinguishes the built-in from an analysis-only profile without workers', async () => {
+test('face profile dropdown distinguishes an external profile from an analysis-only profile without workers', async () => {
   const alternative = profile('SFace', 'face.analysis', { modelId: 'opencv-zoo/yunet-sface', modelRevision: 'v1' })
   await render('processing-ai', [], {
     profiles: [...catalog, { ...alternative, peoplePolicy: null, video: false }],
@@ -372,7 +343,7 @@ test('face profile dropdown distinguishes the built-in from an analysis-only pro
   await act(async () => row.querySelector('button[aria-expanded]').click())
   const trigger = embeddingPicker(row)
   await act(async () => trigger.click())
-  assert.match(embeddingOption(trigger, 'face-a').textContent, /Built-in/)
+  assert.match(embeddingOption(trigger, 'face-a').textContent, /1 worker registered/)
   assert.match(embeddingOption(trigger, 'SFace').textContent, /Analysis only.*No workers/)
   await chooseEmbedding(row, 'SFace')
   assert.match(trigger.textContent, /SFace/)
@@ -399,7 +370,7 @@ test('embedding disclosure matches exact catalog grants when switching default',
   const modelCard = details.querySelector('[role="region"][aria-label="Image embedding models and workers"]')
   assert.ok(modelCard)
   assert.match(modelCard.textContent, /1 worker/)
-  assert.match(modelCard.textContent, /Local encoderBuilt-inOnline/)
+  assert.match(modelCard.textContent, /Local encoderOnline/)
   assert.doesNotMatch(modelCard.textContent, /Other revision/)
   assert.match(modelCard.textContent, /model\/1 · v1/)
   const trigger = embeddingPicker(row)
@@ -407,7 +378,7 @@ test('embedding disclosure matches exact catalog grants when switching default',
   assert.ok(options.hidden)
   await act(async () => trigger.click())
   assert.ok(!options.hidden)
-  assert.match(embeddingOption(trigger, 'embedding-a').textContent, /Built-in.*1 worker registered/)
+  assert.match(embeddingOption(trigger, 'embedding-a').textContent, /1 worker registered/)
   assert.match(embeddingOption(trigger, 'embedding-b').textContent, /2 workers registered/)
   assert.doesNotMatch(embeddingOption(trigger, 'embedding-b').textContent, /Built-in/)
   assert.match(embeddingOption(trigger, 'embedding-c').textContent, /No workers/)
@@ -729,10 +700,10 @@ test('each active admin tab has one title Refresh bound only to its own panel', 
   await act(async () => root.unmount()); root = undefined; container.remove()
   const cases = [
     ['processing', '#processing-thumbnails', ['/system/media/overview']],
-    ['processing', '#processing-ai', ['/system/ai/builtins', '/system/ai/policy', '/system/ai/profiles', '/system/ai/workers', '/system/ai/workers?external=true']],
+    ['processing', '#processing-ai', ['/system/ai/policy', '/system/ai/profiles', '/system/ai/workers', '/system/ai/workers?external=true']],
     ['workers', '#workers-thumbnails', ['/system/media/overview']],
     ['workers', '#workers-compression', ['/compression']],
-    ['workers', '#workers-ai', ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true']],
+    ['workers', '#workers-ai', ['/system/ai/workers', '/system/ai/workers?external=true']],
     ['jobs', '#jobs-thumbnails', ['/system/media/overview']],
     ['jobs', '#jobs-compression', ['/compression']],
     ['jobs', '#jobs-ai', ['/system/ai/jobs']],
@@ -1023,7 +994,7 @@ test('switching tabs detaches hidden Refresh handlers and keeps in-flight disabl
   assert.ok(refresh && !refresh.disabled)
   calls.length = 0
   await act(async () => refresh.click())
-  assert.deepEqual(calls.map(call => call.path).sort(), ['/system/ai/builtins', '/system/ai/workers', '/system/ai/workers?external=true'])
+  assert.deepEqual(calls.map(call => call.path).sort(), ['/system/ai/workers', '/system/ai/workers?external=true'])
   await act(async () => { finish(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })); await Promise.resolve() })
   assert.equal(container.querySelectorAll('.processing-view .settings-detail-header button').length, 1)
   await act(async () => tab('Compression').click())

@@ -8,11 +8,8 @@ export type DisplayTime = {
 
 export const maxSamples = 8
 export const previewEdge = 384
-export const maxAnimationFrames = 240
+export { maxAnimationFrames, maxImageBytes } from './limits.js'
 export const maxDecodedPixels = 160_000_000
-const BYTES_PER_MIB = 1_048_576
-const MAX_IMAGE_MIB = 16
-export const maxImageBytes = MAX_IMAGE_MIB * BYTES_PER_MIB
 
 export const adaptiveFaceMaxCandidates = 12
 

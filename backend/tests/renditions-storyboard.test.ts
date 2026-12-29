@@ -61,10 +61,11 @@ function parseVtt(vtt: string): Cue[] {
   })
 }
 
-test.skipIf(!ffmpeg)('renders a real FFmpeg WebP sprite and relative WebVTT cue map', async () => {
+test.skipIf(!ffmpeg)('renders a WebP sprite and relative WebVTT cue map for video with AAC audio', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'sample.mp4', 'testsrc2=s=320x180:r=10:d=12', [
+    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=12', '-c:a', 'aac',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'nested', 'output')
@@ -177,6 +178,7 @@ test.skipIf(!ffmpeg)('aborting rejects with AbortError and never publishes parti
   const dir = await mkdtemp(join(tmpdir(), 'storyboard-abort-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const video = await makeVideo(dir, 'sample.mp4', 'testsrc2=s=320x180:r=10:d=12', [
+    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=12', '-c:a', 'aac',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
   ])
   const out = join(dir, 'out')

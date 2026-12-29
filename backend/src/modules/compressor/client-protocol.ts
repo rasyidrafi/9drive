@@ -1,3 +1,4 @@
+import { workerCapacityCode } from '../workers/capacity.js'
 import { isProfileId } from '../compression/profile-id.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
@@ -21,7 +22,7 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([STATUS_REQUEST_TIMEOUT, STATUS_CONFLI
 export type CompressionTask = 'image.compress' | 'video.compress'
 export type CompressionSkipReason = 'unsupported' | 'insufficient'
 export type CompressionOutputMime = OutputMime
-export type CompressionJob = { profileId?: string; id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true; clips?: true }
+export type CompressionJob = { profileId?: string; id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true }
 export type CompressionOutputDeclaration = { sizeBytes: string; mimeType: CompressionOutputMime; sha256: string }
 export type CompressionOutputSession = { offset: number; chunkSize: number }
 
@@ -31,7 +32,7 @@ export type SkipOptions = JobRequest & { reason: CompressionSkipReason; detail?:
 export type OpenOutputOptions = JobRequest & { declaration: CompressionOutputDeclaration }
 export type PutOutputOptions = JobRequest & { chunk: Buffer; start: number; total: number; mimeType: CompressionOutputMime }
 export type UploadOutputOptions = OpenOutputOptions & { filePath: string; onBytes?: (bytes: number) => void }
-export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED' | 'INSUFFICIENT_DISK_SPACE'
+export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED' | 'INSUFFICIENT_DISK_SPACE' | 'WORKER_CAPACITY'
 
 export class CompressionWorkerError extends Error {
   constructor(public readonly code: CompressionWorkerErrorCode, public readonly status?: number) {
@@ -41,8 +42,7 @@ export class CompressionWorkerError extends Error {
 }
 
 export function isInsufficientDiskSpace(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error &&
-    (error.code === 'ENOSPC' || error.code === 'EDQUOT' || error.code === 'INSUFFICIENT_DISK_SPACE')
+  return workerCapacityCode(error) === 'INSUFFICIENT_DISK_SPACE'
 }
 
 const JOB_ID = /^[A-Za-z0-9_-]{1,128}$/

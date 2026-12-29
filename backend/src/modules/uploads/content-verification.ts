@@ -1,14 +1,14 @@
+import { integrityFailed, rejectUploadPublication } from './integrity.js'
+import type { VerifiedType } from '../recovery/verified-type.js'
+import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
+import { compressionTaskFor, enqueueAutomaticInTransaction } from '../compression/queue.js'
+import { enqueueInTransaction } from '../media/queue.js'
+import { sourceVersion } from '../media/version.js'
+import { UPLOAD_MEDIA_PRIORITY } from './publication.js'
 import { recoveryEnabled, sourceVerifiedInTransaction } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
-import { createHash } from 'node:crypto'
-import { addAbortSignal, type Readable } from 'node:stream'
 import { prisma } from '../../config/prisma.js'
-import type { ObjectInfo, Source } from '../compression/provider.js'
-import { abortable } from '../renditions/source-provider.js'
-import { hasUsableEtag, inspectContent, invalidContent, openContent, requireSameVersion } from './content-verification-source.js'
-
-type HashOptions = { file: Source; version: ObjectInfo; signal: AbortSignal }
-const ZERO_BYTES = 0n
+import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from '../recovery/remote-auth.js'
 
 function currentVersion(file: File): Prisma.FileWhereInput {
   const { id, userId, connectedAccountId, provider, providerFileId, sizeBytes, checksum, mimeType,
@@ -20,77 +20,73 @@ function currentVersion(file: File): Prisma.FileWhereInput {
   }
 }
 
-async function hashBody(body: Readable, { file, version, signal }: HashOptions) {
-  const sha256 = createHash('sha256')
-  const driveMd5 = file.provider === 'google_drive' ? createHash('md5') : undefined
-  let received = ZERO_BYTES
-  for await (const value of addAbortSignal(signal, body)) {
-    signal.throwIfAborted()
-    if (!(value instanceof Uint8Array)) throw invalidContent()
-    received += BigInt(value.byteLength)
-    if (received > version.size) throw invalidContent()
-    sha256.update(value)
-    driveMd5?.update(value)
+type Proof = { digest: string; pinned: PinnedRecoveryWorker; detectedType?: VerifiedType }
+
+function correctedType(file: File, type: VerifiedType | undefined) {
+  if (!type || file.compressedVersion !== null || file.mimeType.toLowerCase() === type) return undefined
+  // WHY: Do not relabel documents that use ZIP containers or audio that already has a specific type.
+  if (!compressionTaskFor(type) && !compressionTaskFor(file.mimeType, file.name)) return undefined
+  return type
+}
+
+async function updateQueues(tx: Prisma.TransactionClient, { previous, file }: { previous: File; file: File }) {
+  const identity = { userId: file.userId, fileId: file.id, sourceVersion: sourceVersion(previous) }
+  const task = compressionTaskFor(file.mimeType)
+  // WHY: The queue cannot lease unverified uploads. Keep priority, user-selected worker and policy intact.
+  await tx.compressionJob.updateMany({ where: { ...identity, status: 'queued', leaseHash: null, objectId: null },
+    data: task ? { sourceVersion: sourceVersion(file), task, mimeType: file.mimeType }
+      : { status: 'failed', errorCode: 'NOT_VISUAL_MEDIA', completedAt: new Date() } })
+  if (task) await tx.mediaRecoveryJob.updateMany({ where: { ...identity, status: 'WAITING_SOURCE' }, data: { status: 'SUPERSEDED' } })
+  await tx.mediaJob.updateMany({ where: { ...identity, status: { in: ['queued', 'leased'] } },
+    data: { status: 'cancelled', leaseHash: null, leaseExpiresAt: null, completedAt: new Date() } })
+  if (task) {
+    await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
+    await enqueueAutomaticInTransaction(tx, file)
   }
-  if (received !== version.size || (driveMd5 && driveMd5.digest('hex') !== version.checksum)) throw invalidContent()
-  return sha256.digest('hex')
 }
 
-function expectedUploadDigest(file: Source, version: ObjectInfo): string | undefined {
-  const claim = file.pendingSha256
-  if (file.provider !== 's3' || hasUsableEtag(version.etag) || claim === null || !/^[a-f\d]{64}$/i.test(claim)) return
-  return claim.toLowerCase()
-}
-
-function assertVerifiedVersion({ before, after, expectedDigest, result }: {
-  before: ObjectInfo; after: ObjectInfo; expectedDigest?: string; result: string
+async function quarantine(tx: Prisma.TransactionClient, { where, file, digest }: {
+  where: Prisma.FileWhereInput; file: File; digest: string
 }) {
-  if (expectedDigest === undefined) return requireSameVersion(before, after)
-  // WHY: An empty ETag is not a validator. Only the expected bytes can prove this upload.
-  requireSameVersion(before, after)
-  if (result !== expectedDigest || after.id !== before.id || after.size !== before.size ||
-      after.modifiedMs !== before.modifiedMs || after.versionId !== before.versionId) throw invalidContent()
+  // WHY: Accept the worker's evidence once while retaining the object and both hashes for reconciliation.
+  const saved = await tx.file.updateMany({ where, data: {
+    status: integrityFailed, contentSha256: digest, verifyAfter: null,
+  } })
+  if (saved.count !== 1) return false
+  await rejectUploadPublication(tx, file)
+  return true
 }
 
-async function readVerifiedContent(options: { file: Source; signal: AbortSignal }) {
-  const { signal } = options
-  try {
-    const version = await inspectContent(options)
-    const expectedDigest = expectedUploadDigest(options.file, version)
-    const download = await openContent({ ...options, version, expectedDigest })
-    let result: string
-    try {
-      result = await hashBody(download.body, { ...options, version })
-    } finally {
-      download.close()
-    }
-    assertVerifiedVersion({ before: version, after: await inspectContent(options), expectedDigest, result })
-    return result
-  } catch {
-    signal.throwIfAborted()
-    // WHY: Provider errors may contain request details that must not reach worker logs.
-    throw invalidContent()
+async function scheduleRecovery(tx: Prisma.TransactionClient, { previous, verified, detectedType }: {
+  previous: File; verified: File; detectedType?: VerifiedType
+}) {
+  if (detectedType === undefined || compressionTaskFor(detectedType)) {
+    await sourceVerifiedInTransaction(tx, { file: verified, enabled: recoveryEnabled() })
+    return
   }
+  await tx.mediaRecoveryJob.updateMany({ where: { userId: previous.userId, fileId: previous.id,
+    sourceVersion: sourceVersion(previous), status: 'WAITING_SOURCE' },
+    data: { status: 'NOT_MEDIA', outcome: 'NOT_MEDIA', reasonCode: 'NOT_VISUAL_MEDIA' } })
 }
 
-export async function verifyFileContent(file: File, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted()
-  if (file.status !== 'active' || file.deletedAt !== null || file.sizeBytes < ZERO_BYTES) return
-  const where = currentVersion(file)
-  const current = await abortable(signal, {
-    work: () => prisma.file.findFirst({ where, include: { connectedAccount: true } }),
-  })
-  if (current === null) return
-
-  const contentSha256 = await readVerifiedContent({ file: current, signal })
-  signal.throwIfAborted()
-  await prisma.$transaction(async tx => {
+export async function acceptVerifiedDigest(file: File, { digest, pinned, detectedType }: Proof) {
+  if (file.provider !== 's3' || !/^[a-f0-9]{64}$/.test(digest)) return false
+  return await prisma.$transaction(async tx => {
+    if (!await authorizeRecoveryPublication(tx, { pinned, ownerId: file.userId })) return false
+    const where = { ...currentVersion(file), verifyAfter: file.verifyAfter }
+    if (file.pendingSha256 !== null && file.pendingSha256 !== digest) return await quarantine(tx, { where, file, digest })
+    const mimeType = correctedType(file, detectedType)
     const updated = await tx.file.updateMany({ where, data: {
-      contentSha256, pendingSha256: null, verifyAfter: null,
-      ...(file.compressedVersion === null ? { originalSha256: contentSha256, originalSizeBytes: file.sizeBytes } : {}),
+      contentSha256: digest, pendingSha256: null, verifyAfter: null,
+      ...(mimeType && { mimeType, storageMimeType: file.storageMimeType ?? file.mimeType }),
+      ...(file.compressedVersion === null ? { originalSha256: digest, originalSizeBytes: file.sizeBytes } : {}),
     } })
-    if (updated.count !== 1) return
-    const verified = await tx.file.findFirst({ where: { id: file.id, userId: file.userId } })
-    if (verified) await sourceVerifiedInTransaction(tx, { file: verified, enabled: recoveryEnabled() })
+    if (updated.count !== 1) return false
+    await tx.connectedAccount.updateMany({ where: { id: file.connectedAccountId, userId: file.userId,
+      lastError: new DirectStorageUnsupported().message }, data: { lastError: null } })
+    const verified = await tx.file.findUniqueOrThrow({ where: { id: file.id } })
+    if (mimeType) await updateQueues(tx, { previous: file, file: verified })
+    await scheduleRecovery(tx, { previous: file, verified, detectedType })
+    return true
   })
 }

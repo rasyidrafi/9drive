@@ -38,8 +38,8 @@ const { installPeopleThumbnails } = require('../src/modules/media/people-thumbna
 let wakeCount = 0
 
 const policyDefaults = {
-  imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external',
-  videoRouting: 'prefer-external', backfillActive: false, backfillCursor: null,
+  imageEnabled: true, videoEnabled: true, imageRouting: 'external-only',
+  videoRouting: 'external-only', backfillActive: false, backfillCursor: null,
 }
 
 function addWorker(over: Row = {}): Row {
@@ -294,17 +294,14 @@ test('owner media routes isolate member settings and workers and exclude admin a
 })
 
 test('overview returns policy defaults and managed metadata with scoped workers and jobs', async () => {
-  await heartbeat({ worker: { id: 'builtin', userId: null }, capacity: 3, formats: ['image/png', 'video/mp4'] })
+  await assert.rejects(heartbeat({ worker: { id: 'builtin', userId: null }, capacity: 3, formats: ['image/png', 'video/mp4'] }), { code: 'MEDIA_AUTH_INVALID' })
   const empty = await call('GET', '/overview')
   assert.equal(empty.status, 200)
   assert.deepEqual(empty.body.policy, {
-    imageEnabled: true, videoEnabled: true, imageRouting: 'prefer-external',
-    videoRouting: 'prefer-external', backfillActive: false,
+    imageEnabled: true, videoEnabled: true, imageRouting: 'external-only',
+    videoRouting: 'external-only', backfillActive: false,
   })
-  assert.equal(empty.body.builtin.online, true)
-  assert.equal(empty.body.builtin.capacity, 3)
-  assert.deepEqual(empty.body.builtin.formats, ['image/png', 'video/mp4'])
-  assert.ok(empty.body.builtin.lastSeenAt)
+  assert.equal(Object.hasOwn(empty.body, 'builtin'), false)
   assert.deepEqual(empty.body.workers, [])
   assert.deepEqual(empty.body.counts, {})
   assert.equal(empty.body.outputBytes, 0)
@@ -314,7 +311,7 @@ test('overview returns policy defaults and managed metadata with scoped workers 
 
   policies.set(owner, {
     userId: owner, imageEnabled: false, videoEnabled: true,
-    imageRouting: 'any', videoRouting: 'built-in-only', backfillActive: true, backfillCursor: 'cursor',
+    imageRouting: 'external-only', videoRouting: 'external-only', backfillActive: true, backfillCursor: 'cursor',
   })
   policies.set(other, { ...policyDefaults, userId: other, imageEnabled: false, imageRouting: 'external-only' })
   const fresh = new Date(Date.now() - 1_000)
@@ -344,8 +341,8 @@ test('overview returns policy defaults and managed metadata with scoped workers 
   assert.equal(status, 200)
   assert.equal(cache, 'private, no-store')
   assert.deepEqual(body.policy, {
-    imageEnabled: false, videoEnabled: true, imageRouting: 'any',
-    videoRouting: 'built-in-only', backfillActive: true,
+    imageEnabled: false, videoEnabled: true, imageRouting: 'external-only',
+    videoRouting: 'external-only', backfillActive: true,
   })
   const byId = new Map<string, Row>(body.workers.map((worker: Row) => [worker.id, worker]))
   assert.deepEqual([...byId.keys()].sort(), [online.id, paused.id, staleWorker.id].sort())
@@ -406,16 +403,19 @@ test('PATCH policy validates only the four non-backfill fields and merges partia
   const row = policies.get(owner)!
   assert.equal(row.imageEnabled, false)
   assert.equal(row.videoEnabled, true)
-  assert.equal(row.imageRouting, 'prefer-external')
+  assert.equal(row.imageRouting, 'external-only')
   assert.equal(row.videoRouting, 'external-only')
   assert.equal(row.backfillActive, false)
   assert.equal(row.backfillCursor, null)
 
   row.backfillActive = true
   row.backfillCursor = 'keep-me'
-  const patched = await call('PATCH', '/policy', { imageRouting: 'any', videoEnabled: false })
+  for (const imageRouting of ['any', 'prefer-external', 'built-in-only']) {
+    assert.equal((await call('PATCH', '/policy', { imageRouting })).status, 400)
+  }
+  const patched = await call('PATCH', '/policy', { imageRouting: 'external-only', videoEnabled: false })
   assert.equal(patched.status, 204)
-  assert.deepEqual(policies.get(owner), { ...row, imageRouting: 'any', videoEnabled: false })
+  assert.deepEqual(policies.get(owner), { ...row, imageRouting: 'external-only', videoEnabled: false })
   assert.equal(policies.get(owner)!.backfillActive, true)
   assert.equal(policies.get(owner)!.backfillCursor, 'keep-me')
   assert.equal(policies.has(other), false)
@@ -423,7 +423,7 @@ test('PATCH policy validates only the four non-backfill fields and merges partia
 
 test('POST backfill starts a fresh owner checkpoint and rejects extra fields', async () => {
   policies.set(owner, {
-    ...policyDefaults, userId: owner, imageRouting: 'any',
+    ...policyDefaults, userId: owner, imageRouting: 'external-only',
     backfillActive: false, backfillCursor: 'old-cursor',
   })
   const invalid = await call('POST', '/backfill', { cursor: 'old-cursor' })
@@ -438,7 +438,7 @@ test('POST backfill starts a fresh owner checkpoint and rejects extra fields', a
   assert.equal(started.body, null)
   assert.equal(policies.get(owner)!.backfillActive, true)
   assert.equal(policies.get(owner)!.backfillCursor, null)
-  assert.equal(policies.get(owner)!.imageRouting, 'any')
+  assert.equal(policies.get(owner)!.imageRouting, 'external-only')
 
   policies.delete(owner)
   const fresh = await call('POST', '/backfill')

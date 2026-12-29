@@ -3,7 +3,8 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
-import { builtinId, lockWorker, parseStoredTasks, validationError } from './auth.js'
+import { lockWorker, parseStoredTasks, validationError } from './auth.js'
+import { builtinRoutingId } from './routing.js'
 
 const MAX_WORKER_ID_LENGTH = 64
 const MAX_ATTEMPTS = 3
@@ -69,7 +70,7 @@ export async function manage({
 }): Promise<void> {
   if (!isWorkerAction(action)) validationError()
   if (typeof id !== 'string' || !id || id.length > MAX_WORKER_ID_LENGTH) workerNotFound()
-  if (id === builtinId) workerNotFound()
+  if (id === builtinRoutingId) workerNotFound()
 
   await workerTransaction(async (tx) => {
     if (!(await lockWorker(tx, { id, userId }))) workerNotFound()

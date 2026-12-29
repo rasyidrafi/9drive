@@ -1,7 +1,7 @@
 import { beforeAll, test } from 'bun:test'
-import sharp from 'sharp'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Dispatch, DispatchOptions } from '../../src/modules/ai/people-remote.js'
 import type { Book, Face, Person } from '../../src/modules/ai/people/types.js'
@@ -14,7 +14,7 @@ process.env.FRONTEND_URL = 'http://localhost:3000'
 process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/people_remote_test'
 process.env.JWT_ACCESS_SECRET = 'a'.repeat(64)
 process.env.TOKEN_ENCRYPTION_KEY = 'b'.repeat(64)
-const { externalMergeProposal, externalThumbnail, GroupingDispatchError, samePairing } =
+const { externalMergeProposal, GroupingDispatchError, samePairing } =
   await import('../../src/modules/ai/people-remote.js')
 const { gatherAvailable } = await import('../../src/modules/ai/people/grouping-deferral.js')
 
@@ -61,40 +61,24 @@ function recordingDispatch(
   }
 }
 
-test('external thumbnail stages the bounded preview and returns the worker crop', async () => {
-  const crop = await sharp({ create: { width: 64, height: 64, channels: 3, background: 'red' } }).webp().toBuffer()
-  const fake = recordingDispatch(async ({ outputDir }) => {
-    await writeFile(join(outputDir, 'thumbnail.webp'), crop)
-    return { file: 'thumbnail.webp' }
-  })
-  const image = await externalThumbnail({
-    userId: OWNER, preview: Buffer.from('preview'), box: [0, 0, 0.5, 0.5],
-    signal: new AbortController().signal, dispatch: fake.dispatch,
-  })
-  assert.deepEqual(image, crop)
-  const call = fake.calls[0]
-  assert.ok(call)
-  assert.equal(call.task, 'people.thumbnail')
-  assert.deepEqual(call.params, { box: [0, 0, 0.5, 0.5] })
-  assert.equal(call.priority, 3)
-  await assert.rejects(readFile(call.input))
+test('thumbnail worker rejects a missing staged preview without producing an artifact', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'people-missing-preview-'))
+  try {
+    await assert.rejects(executePeopleTask({ task: 'people.thumbnail', input: join(dir, 'missing.webp'), outputDir: dir,
+      params: { box: [0, 0, 0.5, 0.5], digest: 'a'.repeat(64) }, signal: new AbortController().signal }))
+    assert.deepEqual(await readdir(dir), [])
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('thumbnail dispatch failure does not fall back to local rendering', async () => {
-  const fake = recordingDispatch(async () => { throw new Error('worker unavailable') })
-  await assert.rejects(externalThumbnail({
-    userId: OWNER, preview: Buffer.from('preview'), box: [0, 0, 0.5, 0.5],
-    signal: new AbortController().signal, dispatch: fake.dispatch,
-  }), /worker unavailable/)
-})
-
-test('external grouping stages bounded evidence and returns the worker pairing', async () => {
+test('external grouping dispatches bounded evidence and returns the worker pairing', async () => {
   const { book, active, vectors } = album()
   let staged: GroupingRequest | undefined
-  const fake = recordingDispatch(async ({ input, outputDir }) => {
-    staged = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
-    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope: staged.scope, pairing: { personId: LEFT, sourceId: RIGHT } }))
-    return { file: 'proposal.json' }
+  const fake = recordingDispatch(async options => {
+    const { params, outputDir } = options
+    assert.equal('input' in options, false)
+    assert.equal(outputDir, undefined)
+    staged = parseGroupingRequest(params.request)
+    return { scope: staged.scope, pairing: { personId: LEFT, sourceId: RIGHT } }
   })
   const result = await externalMergeProposal({
     userId: OWNER, book,
@@ -123,11 +107,11 @@ test('remote proposals omit manual vector references but retain assigned samples
     active.add(face.id)
   }
   const fake = recordingDispatch(async options => {
-    const staged = parseGroupingRequest(JSON.parse(await readFile(options.input, 'utf8')))
+    const staged = parseGroupingRequest(options.params.request)
     assert.ok(Object.hasOwn(staged.book.faces, confirmed.id))
     assert.ok(!staged.input.active.includes(confirmed.id))
     assert.ok(!staged.input.active.includes(rejected.id))
-    return await executePeopleTask(options)
+    return await executePeopleTask({ ...options, input: '', outputDir: '' })
   })
   const run = () => externalMergeProposal({ userId: OWNER, book,
     input: { target: RIGHT, vectors, active, complete: true },
@@ -147,13 +131,13 @@ test('ignored assigned and rejected faces are omitted from external grouping pay
     vectors.set(face.id, faceVector(1))
   }
   const fake = recordingDispatch(async options => {
-    const staged = parseGroupingRequest(JSON.parse(await readFile(options.input, 'utf8')))
+    const staged = parseGroupingRequest(options.params.request)
     for (const face of [ignoredAssigned, ignoredRejected]) {
       assert.ok(!Object.hasOwn(staged.book.faces, face.id))
       assert.ok(!staged.input.active.includes(face.id))
       assert.ok(!staged.input.vectors.some(([id]) => id === face.id))
     }
-    return await executePeopleTask(options)
+    return await executePeopleTask({ ...options, input: '', outputDir: '' })
   })
   const result = await externalMergeProposal({ userId: OWNER, book,
     input: { target: RIGHT, vectors, active, complete: true },
@@ -173,10 +157,9 @@ test('grouping dispatch failure does not fall back to local computation', async 
 
 test('a worker null proposal is a successful decision', async () => {
   const { book, active, vectors } = album()
-  const fake = recordingDispatch(async ({ input, outputDir }) => {
-    const { scope } = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
-    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope, pairing: null }))
-    return { file: 'proposal.json' }
+  const fake = recordingDispatch(async ({ params }) => {
+    const { scope } = parseGroupingRequest(params.request)
+    return { scope, pairing: null }
   })
   assert.deepEqual(await externalMergeProposal({
     userId: OWNER, book,
@@ -202,13 +185,12 @@ test('remote grouping rejects a stale snapshot, an unrelated pairing, or revoked
   const { book, active, vectors } = album()
   for (const variant of ['snapshot', 'pair', 'revoke']) {
     let allowed = true
-    const fake = recordingDispatch(async ({ input, outputDir }) => {
-      const { scope } = parseGroupingRequest(JSON.parse(await readFile(input, 'utf8')))
+    const fake = recordingDispatch(async ({ params }) => {
+      const { scope } = parseGroupingRequest(params.request)
       if (variant === 'snapshot') scope.snapshot = OWNER
       if (variant === 'revoke') allowed = false
       const pairing = { personId: variant === 'pair' ? OWNER : LEFT, sourceId: RIGHT }
-      await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope, pairing }))
-      return {}
+      return { scope, pairing }
     })
     await assert.rejects(externalMergeProposal({ userId: OWNER, book,
       input: { target: RIGHT, vectors, active, complete: true },
@@ -218,11 +200,8 @@ test('remote grouping rejects a stale snapshot, an unrelated pairing, or revoked
 
 test('missing and malformed proposals defer only the affected target', async () => {
   const { book, active, vectors } = album()
-  for (const content of [undefined, '', '{', JSON.stringify({ personId: LEFT })]) {
-    const fake = recordingDispatch(async ({ outputDir }) => {
-      if (content !== undefined) await writeFile(join(outputDir, 'proposal.json'), content)
-      return { file: 'proposal.json' }
-    })
+  for (const content of [{}, { scope: null }, { personId: LEFT }]) {
+    const fake = recordingDispatch(async () => content)
     const result = await gatherAvailable(['assigned', 'unassigned'], async target => {
       if (target === 'assigned') await externalMergeProposal({
         userId: OWNER, book,

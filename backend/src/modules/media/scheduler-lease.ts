@@ -25,12 +25,8 @@ const MAX_CONSECUTIVE_FAILURES = 100
 const LEASE_TOKEN_BYTES = 32
 const MAX_LEASE_TOKEN_LENGTH = 512
 
-/* WHY: A runtime row serializes built-in capacity and cooldown across API processes without inventing a user. */
-const BUILTIN_LOCK = 'builtin'
-
 function stale() { return new HttpError(HTTP.CONFLICT, 'LEASE_STALE', 'Lease is no longer valid.') }
 export function denied() { return new HttpError(HTTP.UNAUTHORIZED, 'MEDIA_AUTH_INVALID', 'Media worker authentication failed.') }
-export function isBuiltin(worker: WorkerIdentity) { return worker.id === BUILTIN_LOCK && worker.userId === null }
 export function addMs(date: Date, ms: number) { return new Date(date.getTime() + ms) }
 function leaseMs(task: MediaTask) { return task === 'image.thumbnail' ? IMAGE_LEASE_MS : VIDEO_LEASE_MS }
 
@@ -39,20 +35,8 @@ export async function databaseTime(db: Pick<Tx, '$queryRaw'>): Promise<Date> {
   return row.ts
 }
 
-async function builtinLock(tx: Tx) {
-  await tx.$executeRaw`
-    INSERT INTO media_runtime (id, failures) VALUES (${BUILTIN_LOCK}, 0)
-    ON DUPLICATE KEY UPDATE id = VALUES(id)
-  `
-  return await tx.mediaRuntime.findUniqueOrThrow({ where: { id: BUILTIN_LOCK } })
-}
-
 export async function lockWorker(tx: Tx, worker: WorkerIdentity): Promise<void> {
-  if (isBuiltin(worker)) {
-    await builtinLock(tx)
-    return
-  }
-  if (typeof worker.userId !== 'string' || worker.userId === '' || worker.id === BUILTIN_LOCK) throw denied()
+  if (typeof worker.userId !== 'string' || worker.userId === '' || worker.id === 'builtin') throw denied()
   const rows = await tx.$queryRaw<Id[]>`SELECT id FROM workers WHERE id = ${worker.id} FOR UPDATE`
   if (rows.length === 0) throw denied()
   /* WHY: Pin the owner's status and role as well as the worker's grants and status. */
@@ -67,15 +51,6 @@ function cooldownState({ until, failures }: { until: Date | null; failures: numb
 
 async function coolWorker(tx: Tx, { workerId, at }: { workerId: string | null; at: Date }) {
   if (workerId === null || workerId === '') return
-  if (workerId === BUILTIN_LOCK) {
-    /* WHY: The built-in row is already locked, including during recovery. */
-    const previous = await tx.mediaRuntime.findUniqueOrThrow({ where: { id: BUILTIN_LOCK } })
-    const next = cooldownState({ until: previous.cooldownUntil, failures: previous.failures }, at)
-    if (!previous.cooldownUntil || next.until > previous.cooldownUntil) {
-      await tx.mediaRuntime.update({ where: { id: BUILTIN_LOCK }, data: { cooldownUntil: next.until, failures: next.failures } })
-    }
-    return
-  }
   const worker = await tx.registeredWorker.findUnique({ where: { id: workerId }, select: { mediaCooldownUntil: true, mediaFailures: true } })
   if (!worker) return
   const next = cooldownState({ until: worker.mediaCooldownUntil, failures: worker.mediaFailures }, at)
@@ -97,13 +72,6 @@ let recoveryCursor: RecoveryCursor | null = null
 
 async function lockExpiredWorker(tx: Tx, workerId: string | null): Promise<boolean> {
   /* WHY: Lock worker before job, but an absent worker must not strand an expired lease. */
-  if (workerId === BUILTIN_LOCK) {
-    const locked = await tx.$queryRaw<Id[]>`SELECT id FROM media_runtime WHERE id = ${BUILTIN_LOCK} FOR UPDATE SKIP LOCKED`
-    if (locked.length !== 0) return true
-    if (await tx.mediaRuntime.findUnique({ where: { id: BUILTIN_LOCK } }) !== null) return false
-    await builtinLock(tx)
-    return true
-  }
   if (workerId === null || workerId === '') return true
   const locked = await tx.$queryRaw<Id[]>`SELECT id FROM workers WHERE id = ${workerId} FOR UPDATE SKIP LOCKED`
   return locked.length !== 0 || await tx.registeredWorker.findUnique({ where: { id: workerId }, select: { id: true } }) === null
@@ -144,7 +112,7 @@ export async function grantLease(tx: Tx, { worker, job }: { worker: WorkerIdenti
   await tx.mediaJob.update({ where: { id: job.id }, data: {
     status: 'leased', attempt: { increment: 1 }, workerId: worker.id,
     startedAt, completedAt: null, progressPercent: null, etaAt: null,
-    leaseHash: leaseDigest(lease), leaseExpiresAt: expiresAt, errorCode: null,
+    leaseHash: leaseDigest(lease), leaseExpiresAt: expiresAt, sourceEtag: null, errorCode: null,
   } })
   return { id: job.id, task: job.task, lease, expiresAt: expiresAt.toISOString(), mimeType: job.file.mimeType,
     sizeBytes: job.file.sizeBytes.toString(), profileVersion: job.profileVersion }
@@ -158,7 +126,7 @@ function matchesLeaseHash(stored: string | null, lease: string): boolean {
 }
 
 export function isCurrentJobSource(job: JobWithFile): boolean {
-  return job.file.userId === job.userId && job.file.status === 'active' && job.file.deletedAt === null &&
+  return job.file.userId === job.userId && job.file.status === 'active' && job.file.pendingSha256 == null && job.file.deletedAt === null &&
     taskFor(job.file.mimeType) === job.task && sourceVersion(job.file) === job.sourceVersion
 }
 
@@ -180,7 +148,7 @@ async function validateLease(tx: Tx, { worker, id, lease }: LeaseAccess): Promis
   if (typeof lease !== 'string' || lease.length === 0 || lease.length > MAX_LEASE_TOKEN_LENGTH) throw stale()
   await lockWorker(tx, worker)
   const before = await tx.mediaJob.findUnique({ where: { id }, select: { fileId: true, userId: true } })
-  if (!before || (!isBuiltin(worker) && before.userId !== worker.userId)) throw stale()
+  if (!before || before.userId !== worker.userId) throw stale()
   const files = await tx.$queryRaw<Id[]>`
     SELECT id FROM files WHERE id = ${before.fileId} AND user_id = ${before.userId} FOR SHARE
   `
@@ -218,9 +186,5 @@ export async function fail({ worker, id, lease, code }: LeaseAccess & { code: st
 /* WHY: Publication resets failures in the same transaction as lease validation and completion. */
 export async function resetFailures(tx: Tx, worker: WorkerIdentity): Promise<void> {
   await lockWorker(tx, worker)
-  if (isBuiltin(worker)) {
-    await tx.mediaRuntime.update({ where: { id: BUILTIN_LOCK }, data: { cooldownUntil: null, failures: 0 } })
-  } else {
-    await tx.registeredWorker.update({ where: { id: worker.id }, data: { mediaCooldownUntil: null, mediaFailures: 0 } })
-  }
+  await tx.registeredWorker.update({ where: { id: worker.id }, data: { mediaCooldownUntil: null, mediaFailures: 0 } })
 }

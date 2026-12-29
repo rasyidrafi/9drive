@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { chromium } from 'playwright-core'
 import { checkThumbnailDelivery } from './thumbnail-delivery.mjs'
+import { downloadDirect } from './direct-storage.mjs'
 
 // Test-only Compose service names. There is deliberately no configurable base URL.
 const origin = 'http://frontend'
@@ -17,11 +18,18 @@ async function request(path, token, method = 'GET', data, status = 200) {
   assert.equal(response.status, status, `${method} ${path.split('/')[1]}: HTTP ${response.status}`)
   return status === 204 ? null : response.json()
 }
-assert.equal((await fetch(`http://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
+assert.equal((await fetch(`https://s3:5000/${bucket}`, { method: 'PUT' })).ok, true)
+const preflight = await fetch(`https://s3:5000/${bucket}/cors-probe`, {
+  method: 'OPTIONS',
+  headers: { Origin: origin, 'Access-Control-Request-Method': 'PUT', 'Access-Control-Request-Headers': 'content-type,x-amz-checksum-sha256' },
+})
+assert.ok(preflight.ok, 'storage preflight must succeed')
+assert.equal(preflight.headers.get('access-control-allow-origin'), origin)
+assert.ok(preflight.headers.get('access-control-allow-methods')?.includes('PUT'))
 const { accessToken: owner } = await register(email)
 const { accessToken: other } = await register(`${randomUUID()}@example.invalid`)
 await request('/connected-accounts/s3', owner, 'POST', {
-  name: 'Isolated fixture', endpoint: 'http://s3:5000', bucket, region: 'us-east-1',
+  name: 'Isolated fixture', endpoint: 'https://s3:5000', bucket, region: 'us-east-1',
   forcePathStyle: true, accessKeyId: 'test', secretAccessKey: 'test',
 }, 201)
 await request('/system/health', other, 'GET', null, 403)
@@ -103,25 +111,29 @@ try {
   // not resend part one. Different bytes per part detect assembly mistakes.
   const mib = 1024 * 1024
   const bytes = Buffer.concat([Buffer.alloc(8*mib, 17), Buffer.alloc(8*mib, 31), Buffer.alloc(mib, 42)])
-  const ranges = []
+  const parts = []
   let offline = true
-  await page.route('**/uploads/resumable/chunk/*', async route => {
-    ranges.push(route.request().headers()['content-range'])
-    if (offline && ranges.length > 1) return route.abort('connectionreset')
+  const storageRoute = url => url.origin === 'https://s3:5000' && url.searchParams.has('X-Amz-Signature')
+  await page.route(storageRoute, async route => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    const headers = await route.request().allHeaders()
+    assert.ok(!headers.authorization && !headers.cookie)
+    parts.push(Number(new URL(route.request().url()).searchParams.get('partNumber')))
+    if (offline && parts.at(-1) === 2) return route.abort('connectionreset')
     await route.continue()
   })
   await upload('resume.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Retry resume.bin', exact: true }).waitFor()
   // The initial PUT and three automatic retries all lose part two.
-  assert.equal(ranges.length, 5)
+  assert.equal(parts.length, 5)
   offline = false
   await page.reload()
   await upload('resume.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Open resume.bin menu' }).waitFor()
-  assert.deepEqual(ranges.map(range => Number(range.match(/^bytes (\d+)/)[1])), [0, 8*mib, 8*mib, 8*mib, 8*mib, 8*mib, 16*mib])
+  assert.deepEqual(parts, [1, 2, 2, 2, 2, 2, 3])
   const { files } = await request('/files', owner)
   assert.equal(files.length, 1)
-  const result = await fetch(`${origin}/api/files/${files[0].id}/download`, { headers: { Authorization: `Bearer ${owner}` } })
+  const result = await downloadDirect(`${origin}/api/files/${files[0].id}/download`, owner)
   assert.equal(result.status, 200)
   assert.ok(bytes.equals(Buffer.from(await result.arrayBuffer())))
   console.log('OK: browser login, interrupted S3 multipart, resume after reload, byte-identical download')
@@ -139,9 +151,9 @@ try {
   assert.equal((await lookup(owner)).matches[0].fileId, files[0].id)
   await upload('renamed.bin', 'application/octet-stream', bytes)
   await page.getByRole('button', { name: 'Finish without uploading' }).click()
-  assert.equal(ranges.length, 7)
+  assert.equal(parts.length, 7)
   // Chromium disables the HTTP cache while request interception is active.
-  await page.unroute('**/uploads/resumable/chunk/*')
+  await page.unroute(storageRoute)
   console.log('OK: server-verified matching after rename, private to owner, no duplicate PUT')
 
   const { folder } = await request('/folders', owner, 'POST', { name: 'Archive' }, 201)
@@ -175,8 +187,8 @@ try {
   const photo = page.getByRole('button', { name: 'Preview photo: sample.png' })
   await photo.locator('.private-thumbnail[data-ready="true"] img').waitFor()
   const overview = await request('/system/media/overview', owner)
-  assert.ok(overview.builtin.online)
-  assert.ok(overview.jobs.some(j => j.task === 'image.thumbnail' && j.status === 'completed' && j.workerId === 'builtin'))
+  assert.ok(overview.jobs.some(j => j.task === 'image.thumbnail' && j.status === 'completed' && j.workerId && j.workerId !== 'builtin'),
+    'thumbnail must be produced by a registered external worker')
   assert.ok(overview.outputBytes > 0)
   await photo.click()
   await page.getByRole('dialog').locator('.media-stage[data-ready=true] img').waitFor()
@@ -202,7 +214,7 @@ try {
   await page.getByText('Thumbnail routing', { exact: true }).waitFor()
   await page.getByRole('link', { name: 'Processing', exact: true }).click()
   await page.getByRole('switch', { name: 'Image thumbnails' }).waitFor()
-  console.log('OK: built-in thumbnail published, decoded and visible in media settings')
+  console.log('OK: external thumbnail published, decoded and visible in media settings')
   if (ai) {
     const { checkWorkerSettings } = await import('./worker-settings.mjs')
     await checkWorkerSettings(page, request, owner, fileIds)
@@ -223,7 +235,7 @@ try {
       ctx.drawImage(img, 0, 0)
       return ctx.getImageData(0, 0, 1, 1).data[0]
     })
-    assert.ok(red > 200, 'built-in poster should show the later red frame')
+    assert.ok(red > 200, 'worker poster should show the later red frame')
     console.log('OK: animated GIF delivered as a static poster beyond its black opening')
   }
   if (!ai) {

@@ -1,102 +1,1011 @@
 {
-  "openapi": "3.0.3",
+  "openapi": "3.1.0",
   "info": {
-    "title": "Internal pinned external recovery coordinator",
-    "version": "1",
-    "description": "Separate from public worker v2 discovery and SDKs. The configured base URL may have a proxy prefix. See PROTOCOL.md for trust, transport, verification and operational requirements."
+    "title": "Pinned external direct recovery coordinator",
+    "version": "2.0.0",
+    "description": "Separate loopback TLS coordinator for recovery, content verification and ZIP jobs. JSON control only; signed URLs transfer bytes directly between trusted worker and S3. Credentials, leases and URLs are secrets."
   },
-  "security": [{ "workerBearer": [] }],
   "paths": {
     "/claim": {
       "post": {
-        "description": "Advertise supported recovery capabilities; claim the single matching pending render if available. JSON body limit is 16 KiB.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Capabilities" } } } },
+        "summary": "Claim direct recovery",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
         "responses": {
-          "200": { "description": "Claimed lease", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Claim" } } } },
-          "204": { "description": "No matching work" },
-          "400": { "$ref": "#/components/responses/Error" },
-          "401": { "$ref": "#/components/responses/Error" }
-        }
-      }
-    },
-    "/input": {
-      "get": {
-        "description": "Stream the exact leased source. Verify byte count and SHA-256 against the claim.",
-        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
-        "responses": {
-          "200": { "description": "Source bytes", "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
-          "401": { "$ref": "#/components/responses/Error" },
-          "409": { "$ref": "#/components/responses/Error" }
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lease": {
+                      "type": "string"
+                    },
+                    "inputBytes": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "inputDigest": {
+                      "type": "string",
+                      "pattern": "^[a-fA-F0-9]{64}$"
+                    },
+                    "mimeType": {
+                      "type": "string"
+                    },
+                    "input": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "etag": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url",
+                        "etag"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lease",
+                    "inputBytes",
+                    "inputDigest",
+                    "mimeType",
+                    "input"
+                  ]
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "recoveryVersion": {
+                    "const": 2
+                  },
+                  "profiles": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "png",
+                        "bmff",
+                        "jpeg",
+                        "webp",
+                        "gif"
+                      ]
+                    },
+                    "minItems": 5,
+                    "maxItems": 5,
+                    "uniqueItems": true
+                  },
+                  "maxInputBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "recoveryVersion",
+                  "profiles",
+                  "maxInputBytes"
+                ]
+              }
+            }
+          }
         }
       }
     },
     "/renew": {
       "post": {
-        "description": "Extend a live lease by 60 seconds.",
-        "parameters": [{ "$ref": "#/components/parameters/Lease" }],
-        "responses": { "204": { "description": "Renewed" }, "401": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" } }
+        "summary": "Renew recovery lease",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ]
+      }
+    },
+    "/fail": {
+      "post": {
+        "summary": "Retry failed recovery",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ]
+      }
+    },
+    "/capacity": {
+      "post": {
+        "summary": "Defer recovery for insufficient capacity",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ]
+      }
+    },
+    "/part": {
+      "post": {
+        "summary": "Obtain a signed recovery multipart PUT",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "headers"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "number": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "total": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "mime": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "outputDigest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "number",
+                  "bytes",
+                  "digest",
+                  "total",
+                  "mime",
+                  "outputDigest"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/complete": {
       "post": {
-        "description": "Stream output or an empty body. Metadata is base64url-encoded JSON in X-Recovery-Result, not the request body. Completion is subject to independent verification and publication authorization.",
-        "parameters": [
-          { "$ref": "#/components/parameters/Lease" },
-          { "name": "X-Recovery-Result", "in": "header", "required": true, "description": "Unpadded base64url JSON matching CompletionMetadata; at most 16384 encoded characters.", "schema": { "type": "string", "maxLength": 16384, "pattern": "^[A-Za-z0-9_-]+$" } }
+        "summary": "Complete recovery with verified metadata",
+        "security": [
+          {
+            "workerBearer": []
+          }
         ],
-        "requestBody": { "required": true, "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
-        "responses": { "204": { "description": "Accepted after verification" }, "400": { "$ref": "#/components/responses/Error" }, "401": { "$ref": "#/components/responses/Error" }, "409": { "$ref": "#/components/responses/Error" }, "413": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "format": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]{1,32}$"
+                  },
+                  "detectedKind": {
+                    "enum": [
+                      "image",
+                      "probe",
+                      "video",
+                      "unknown",
+                      "not_media"
+                    ]
+                  },
+                  "result": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "const": "UNCHANGED"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "UNAVAILABLE",
+                              "NOT_MEDIA"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "pattern": "^[A-Z0-9_]{1,64}$"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "reason"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "NORMAL",
+                              "REPAIRED"
+                            ]
+                          },
+                          "mime": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "mime"
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "const": "PARTIAL"
+                          },
+                          "mime": {
+                            "const": "image/gif"
+                          },
+                          "coverage": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                              "frames": {
+                                "type": "integer",
+                                "minimum": 2,
+                                "maximum": 4096
+                              },
+                              "totalFrames": {
+                                "type": "null"
+                              },
+                              "missingTail": {
+                                "const": true
+                              }
+                            },
+                            "required": [
+                              "frames",
+                              "totalFrames",
+                              "missingTail"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "mime",
+                          "coverage"
+                        ]
+                      }
+                    ]
+                  },
+                  "proof": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      "digest": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "bytes",
+                      "digest"
+                    ]
+                  }
+                },
+                "required": [
+                  "format",
+                  "detectedKind",
+                  "result"
+                ],
+                "description": "NORMAL, REPAIRED and PARTIAL require proof; other kinds must omit it. MIME must match format and detectedKind. PARTIAL requires verified GIF coverage."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/verification/claim": {
+      "post": {
+        "summary": "Claim verification source",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lease": {
+                      "type": "string"
+                    },
+                    "inputBytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "input": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "etag": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url",
+                        "etag"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lease",
+                    "inputBytes",
+                    "input"
+                  ]
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        }
+      }
+    },
+    "/verification/complete": {
+      "post": {
+        "summary": "Complete verification",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "detectedType": {
+                    "enum": [
+                      "image/png",
+                      "image/jpeg",
+                      "image/gif",
+                      "image/webp",
+                      "image/bmp",
+                      "image/tiff",
+                      "image/avif",
+                      "image/heic",
+                      "image/heif",
+                      "video/mp4",
+                      "video/quicktime",
+                      "video/x-msvideo",
+                      "video/x-matroska",
+                      "video/webm",
+                      "audio/mp4",
+                      "audio/mpeg",
+                      "audio/flac",
+                      "audio/wav",
+                      "application/pdf",
+                      "application/zip"
+                    ]
+                  }
+                },
+                "required": [
+                  "digest"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/verification/release": {
+      "post": {
+        "summary": "Release verification lease",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ]
+      }
+    },
+    "/archive/claim": {
+      "post": {
+        "summary": "Claim ZIP archive work",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lease": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "totalBytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "lease",
+                    "count",
+                    "totalBytes"
+                  ]
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        }
+      }
+    },
+    "/archive/input": {
+      "post": {
+        "summary": "Get a direct ZIP source ticket",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "etag": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "digest",
+                    "bytes",
+                    "url",
+                    "etag"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "index"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/sign": {
+      "post": {
+        "summary": "Sign a direct ZIP upload",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "headers"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveDeclaration"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/complete": {
+      "post": {
+        "summary": "Publish a directly uploaded ZIP",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveDeclaration"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/release": {
+      "post": {
+        "summary": "Release ZIP work",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Recovery-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "capacity": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        }
       }
     }
   },
   "components": {
-    "securitySchemes": { "workerBearer": { "type": "http", "scheme": "bearer" } },
-    "parameters": { "Lease": { "name": "X-Recovery-Lease", "in": "header", "required": true, "schema": { "type": "string", "minLength": 1 } } },
-    "responses": { "Error": { "description": "Request rejected; discard work on lease or authorization loss.", "content": { "application/json": { "schema": { "type": "object", "required": ["code", "message"], "properties": { "code": { "type": "string" }, "message": { "type": "string" } } } } } } },
+    "securitySchemes": {
+      "workerBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
     "schemas": {
-      "Capabilities": {
-        "type": "object", "additionalProperties": false, "required": ["tasks"],
-        "properties": { "tasks": { "type": "array", "minItems": 1, "maxItems": 2, "description": "Task names must be unique.", "items": { "$ref": "#/components/schemas/Capability" } } }
-      },
-      "Capability": {
-        "type": "object", "additionalProperties": false, "required": ["task", "recoveryVersion", "profiles", "maxInputBytes", "maxOutputBytes"],
+      "ArchiveDeclaration": {
+        "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "task": { "type": "string", "enum": ["image.recovery", "video.recovery"] },
-          "recoveryVersion": { "type": "integer", "enum": [1] },
-          "profiles": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
-          "maxInputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
-          "maxOutputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" }
-        }
-      },
-      "PositiveSafeInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-      "Digest": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "SHA-256 lowercase hexadecimal" },
-      "Claim": {
-        "type": "object", "additionalProperties": false, "required": ["lease", "task", "profile", "recoveryVersion", "inputBytes", "inputDigest", "maxOutputBytes"],
-        "properties": {
-          "lease": { "type": "string" }, "task": { "type": "string", "enum": ["image.recovery", "video.recovery"] },
-          "profile": { "type": "string", "enum": ["gif", "png", "jpeg", "webp", "bmff"] },
-          "recoveryVersion": { "type": "integer", "enum": [1] }, "inputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
-          "inputDigest": { "$ref": "#/components/schemas/Digest" }, "maxOutputBytes": { "$ref": "#/components/schemas/PositiveSafeInteger" },
-          "mimeType": { "type": "string", "maxLength": 255 }
-        }
-      },
-      "CompletionMetadata": {
-        "type": "object", "required": ["result"],
-        "description": "Proof required exactly when result carries output; body length and digest must match. Output MIME must match the claimed profile. Remote PARTIAL is presently rejected by independent verification.",
-        "properties": { "result": { "$ref": "#/components/schemas/Result" }, "proof": { "$ref": "#/components/schemas/Proof" } }
-      },
-      "Proof": {
-        "type": "object", "required": ["bytes", "digest"], "properties": {
-          "bytes": { "oneOf": [{ "$ref": "#/components/schemas/PositiveSafeInteger" }, { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" }] },
-          "digest": { "$ref": "#/components/schemas/Digest" }
-        }
-      },
-      "Result": {
-        "oneOf": [
-          { "type": "object", "required": ["kind"], "properties": { "kind": { "type": "string", "enum": ["UNCHANGED"] } } },
-          { "type": "object", "required": ["kind", "reason"], "properties": { "kind": { "type": "string", "enum": ["UNAVAILABLE", "NOT_MEDIA"] }, "reason": { "type": "string", "pattern": "^[A-Z0-9_]{1,64}$" } } },
-          { "type": "object", "required": ["kind", "mime"], "properties": { "kind": { "type": "string", "enum": ["NORMAL", "REPAIRED"] }, "mime": { "type": "string", "pattern": "^(image|video)/[a-z0-9.+-]{1,64}$" } } },
-          { "type": "object", "required": ["kind", "mime", "coverage"], "properties": { "kind": { "type": "string", "enum": ["PARTIAL"] }, "mime": { "type": "string", "enum": ["image/gif"] }, "coverage": { "type": "object", "required": ["frames", "totalFrames", "missingTail"], "properties": { "frames": { "type": "integer", "minimum": 2, "maximum": 4096 }, "totalFrames": { "type": "integer", "nullable": true, "enum": [null] }, "missingTail": { "type": "boolean", "enum": [true] } } } } }
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "bytes",
+          "digest"
         ]
       }
     }

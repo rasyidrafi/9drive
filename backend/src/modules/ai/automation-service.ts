@@ -241,7 +241,7 @@ export function reconcileUploads(userId: string) {
 
     const files = await tx.$queryRaw<PendingUpload[]>`
       SELECT id, mime_type AS mimeType, uploaded_at AS uploadedAt FROM files
-      WHERE user_id = ${userId} AND status = 'active' AND ai_automation_processed_at IS NULL
+      WHERE user_id = ${userId} AND status = 'active' AND ai_automation_processed_at IS NULL AND provider = 's3' AND pending_sha256 IS NULL
         AND uploaded_at > ${start.effectiveAfter}
       ORDER BY uploaded_at, id LIMIT ${FILE_BATCH} FOR UPDATE SKIP LOCKED
     `

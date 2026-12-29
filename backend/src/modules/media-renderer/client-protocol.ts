@@ -2,8 +2,8 @@ import { isIPv4 } from 'node:net'
 import { HTTP } from '../../utils/http-status.js'
 import { MediaWorkerError, type MediaClaim } from './types.js'
 
-export const BUILTIN_MEDIA_API = 'http://backend:4000/worker/v2/media'
-const BUILTIN_MEDIA_ENDPOINT = new URL(BUILTIN_MEDIA_API)
+export const DEFAULT_MEDIA_API = 'http://backend:4000/worker/v2/media'
+const DEFAULT_MEDIA_ENDPOINT = new URL(DEFAULT_MEDIA_API)
 const LEASE_REJECTION_STATUSES = new Set<number>([
   HTTP.UNAUTHORIZED,
   HTTP.FORBIDDEN,
@@ -18,7 +18,7 @@ function isAllowedCleartext(url: URL) {
   if (url.protocol !== 'http:') return false
   // WHY: Preserve the default private Compose link; only loopback may use other cleartext endpoints.
   return (
-    url.href.replace(/\/+$/, '') === BUILTIN_MEDIA_ENDPOINT.href ||
+    url.href.replace(/\/+$/, '') === DEFAULT_MEDIA_ENDPOINT.href ||
     url.hostname === 'localhost' ||
     url.hostname === '[::1]' ||
     (isIPv4(url.hostname) && url.hostname.startsWith('127.'))

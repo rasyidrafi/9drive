@@ -16,8 +16,7 @@ type RemoteRenderOptions = {
   dispatch: RemoteDispatcher
   userId: string
   task: RemoteTask
-  input: string
-  sourceRef?: import('../workers/processing-source.js').SourceRef
+  sourceRef: import('../workers/processing-source.js').SourceRef
   scratch: string
   outputDir: string
   params: Record<string, unknown>
@@ -44,8 +43,7 @@ async function dispatch(options: RemoteDirectory): Promise<Record<string, unknow
     userId: options.userId,
     task: options.task,
     signal: options.signal,
-    input: options.input,
-    ...(options.sourceRef && { sourceRef: options.sourceRef }),
+    sourceRef: options.sourceRef,
     outputDir: options.remote,
     params: options.params,
     ...(options.priority === undefined ? {} : { priority: options.priority }),
@@ -94,7 +92,7 @@ export async function renderRemoteVideo(options: RemoteRenderOptions): Promise<R
 
 export async function renderRemoteFrame(
   options: RemoteRenderOptions,
-): Promise<{ thumbnail: Buffer; poster: Buffer }> {
+): Promise<import('./remote-artifacts.js').FrameReceipts> {
   const context = await createRemote(options)
   try {
     const result = await dispatch(context)

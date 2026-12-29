@@ -347,13 +347,13 @@ async function call(method: string, path: string, data?: unknown, token: string 
   }
 }
 
-test('overview is admin-scoped, defaults to built-in routing, and never exposes job internals', async () => {
+test('overview is admin-scoped, defaults to external routing, and never exposes job internals', async () => {
   assert.equal((await call('GET', '', undefined, null)).status, 401)
   assert.equal((await call('GET', '', undefined, memberToken)).status, 403)
   assert.equal((await call('GET', '', undefined, disabledAdminToken)).status, 403)
 
   addPolicy(ownerId, {
-    'video.rendition': { mode: 'automatic' },
+    'video.rendition': { mode: 'external-only' },
     'ai.preview': { mode: 'external-only' },
     'image.classification': { mode: 'specific', workerId: 'ai-box' },
   })
@@ -426,9 +426,9 @@ test('overview is admin-scoped, defaults to built-in routing, and never exposes 
     'video.rendition',
     'video.frame',
   ])
-  assert.deepEqual(response.body.routing['image.rendition'], { mode: 'builtin-only' })
-  assert.deepEqual(response.body.routing['video.rendition'], { mode: 'automatic' })
-  assert.deepEqual(response.body.routing['video.frame'], { mode: 'builtin-only' })
+  assert.deepEqual(response.body.routing['image.rendition'], { mode: 'external-only' })
+  assert.deepEqual(response.body.routing['video.rendition'], { mode: 'external-only' })
+  assert.deepEqual(response.body.routing['video.frame'], { mode: 'external-only' })
 
   assert.deepEqual(
     response.body.jobs.map((job: Row) => job.id),
@@ -480,7 +480,7 @@ test('overview is admin-scoped, defaults to built-in routing, and never exposes 
 
 test('routing patch validates specific owned grants and preserves shared entries under lock', async () => {
   addPolicy(ownerId, {
-    'video.frame': { mode: 'automatic' },
+    'video.frame': { mode: 'external-only' },
     'ai.preview': { mode: 'external-only' },
     'image.classification': { mode: 'specific', workerId: 'ai-box' },
   })
@@ -523,7 +523,7 @@ test('routing patch validates specific owned grants and preserves shared entries
   assert.deepEqual(saved.body.routing, {
     'image.rendition': { mode: 'specific', workerId: owned.id },
     'video.rendition': { mode: 'external-only' },
-    'video.frame': { mode: 'automatic' },
+    'video.frame': { mode: 'external-only' },
   })
   assert.equal(transactions.length, 1)
   assert.equal(transactions[0].options.isolationLevel, 'ReadCommitted')
@@ -531,7 +531,7 @@ test('routing patch validates specific owned grants and preserves shared entries
   assert.equal(rawWrites.length, 1)
   assert.match(rawWrites[0], /INSERT INTO worker_policies/)
   assert.deepEqual(JSON.parse(policies.get(ownerId)!.routing), {
-    'video.frame': { mode: 'automatic' },
+    'video.frame': { mode: 'external-only' },
     'ai.preview': { mode: 'external-only' },
     'image.classification': { mode: 'specific', workerId: 'ai-box' },
     'image.rendition': { mode: 'specific', workerId: owned.id },
@@ -559,10 +559,10 @@ test('routing patch validates specific owned grants and preserves shared entries
     { label: 'managed worker', body: { routing: { 'image.rendition': { mode: 'specific', workerId: managed.id } } } },
     { label: 'builtin worker', body: { routing: { 'image.rendition': { mode: 'specific', workerId: 'builtin' } } } },
     { label: 'missing target', body: { routing: { 'image.rendition': { mode: 'specific' } } } },
-    { label: 'target on non-specific', body: { routing: { 'image.rendition': { mode: 'automatic', workerId: owned.id } } } },
-    { label: 'unknown task', body: { routing: { 'image.thumbnail': { mode: 'automatic' } } } },
-    { label: 'disabled AI task', body: { routing: { 'ai.preview': { mode: 'automatic' } } } },
-    { label: 'extra rule field', body: { routing: { 'image.rendition': { mode: 'automatic', extra: true } } } },
+    { label: 'target on non-specific', body: { routing: { 'image.rendition': { mode: 'external-only', workerId: owned.id } } } },
+    { label: 'unknown task', body: { routing: { 'image.thumbnail': { mode: 'external-only' } } } },
+    { label: 'disabled AI task', body: { routing: { 'ai.preview': { mode: 'external-only' } } } },
+    { label: 'extra rule field', body: { routing: { 'image.rendition': { mode: 'external-only', extra: true } } } },
     { label: 'extra body field', body: { routing: {}, extra: true } },
     { label: 'invalid mode', body: { routing: { 'image.rendition': { mode: 'invalid' } } } },
     { label: 'missing routing', body: {} },
@@ -581,16 +581,16 @@ test('routing patch validates specific owned grants and preserves shared entries
       '/routing',
       {
         routing: {
-          'ai.preview': { mode: 'automatic' },
-          'people.grouping': { mode: 'prefer-builtin' },
+          'ai.preview': { mode: 'external-only' },
+          'people.grouping': { mode: 'external-only' },
         },
       },
       ownerToken,
     )
     assert.equal(aiPatch.status, 200)
-    assert.deepEqual(aiPatch.body.routing['ai.preview'], { mode: 'automatic' })
-    assert.deepEqual(aiPatch.body.routing['people.grouping'], { mode: 'prefer-builtin' })
-    assert.deepEqual(aiPatch.body.routing['people.thumbnail'], { mode: 'builtin-only' })
+    assert.deepEqual(aiPatch.body.routing['ai.preview'], { mode: 'external-only' })
+    assert.deepEqual(aiPatch.body.routing['people.grouping'], { mode: 'external-only' })
+    assert.deepEqual(aiPatch.body.routing['people.thumbnail'], { mode: 'external-only' })
     assert.equal('image.classification' in aiPatch.body.routing, false)
     const overview = await call('GET', '', undefined, ownerToken)
     assert.deepEqual(overview.body.tasks, [

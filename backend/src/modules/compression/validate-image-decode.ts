@@ -1,9 +1,7 @@
+import { maxRasterPixels, withinRasterBudget } from './raster-budget.js'
 import sharp, { type Metadata } from 'sharp'
 import { check, unsafe } from './validate-io.js'
 
-// WHY: Each composed frame is decoded independently and bounded by this limit.
-const MAX_PIXELS = 64_000_000
-const MAX_FRAMES = 120
 const MAX_DIMENSION = 16_383
 const MAX_EXIF_ORIENTATION = 8
 const DEFAULT_BITS_PER_SAMPLE = 8
@@ -11,8 +9,9 @@ const MAX_BITS_PER_SAMPLE = 8
 const SHARP_TIMEOUT_SECONDS = 15
 const BYTES_PER_PIXEL = 4
 
-export type DecodedImage = { meta: Metadata; bytes: Buffer; width: number; height: number }
-type DecodeOptions = { bytes: Buffer; expected: string; frames: number; signal: AbortSignal }
+export type RasterInput = Buffer | string
+export type DecodedImage = { meta: Metadata; bytes: RasterInput; width: number; height: number }
+type DecodeOptions = { bytes: RasterInput; expected: string; frames: number; signal: AbortSignal }
 type DecodedLayout = { width: number; height: number; pages: number }
 type MetadataCheckOptions = { meta: Metadata; expected: string; frames: number }
 
@@ -33,8 +32,7 @@ function validateDecodedPages(layout: DecodedLayout, frames: number): void {
   if (
     !Number.isInteger(layout.pages) ||
     layout.pages !== frames ||
-    layout.pages > MAX_FRAMES ||
-    layout.width * layout.height > MAX_PIXELS
+    !withinRasterBudget(layout.width * layout.height, layout.pages)
   )
     unsafe()
 }
@@ -119,7 +117,7 @@ export function imageBatchSize(width: number, height: number): number {
 export async function decodeImageBatch(image: DecodedImage, { page, pages, signal }: { page: number; pages: number; signal: AbortSignal }): Promise<Buffer> {
   check(signal)
   try {
-    const pixels = await sharp(image.bytes, { page, pages, failOn: 'warning', limitInputPixels: MAX_PIXELS, sequentialRead: true })
+    const pixels = await sharp(image.bytes, { page, pages, failOn: 'warning', limitInputPixels: maxRasterPixels, sequentialRead: true })
       .toColourspace('srgb')
       .ensureAlpha()
       .raw()

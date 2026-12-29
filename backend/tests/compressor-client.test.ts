@@ -3,7 +3,7 @@ import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -185,43 +185,8 @@ test('worker never follows redirects with bearer credentials', async () => {
   assert.deepEqual(target.errors, [])
 })
 
-test('downloadInput streams exact declared bytes and removes partial files on every failure', async () => {
-  const directory = await temporary()
-  const data = Buffer.from('0123456789abcdef')
-  let mode: 'ok' | 'short' | 'long' | 'revoked' | 'encoded' | 'wrong-length' = 'ok'
-  const fixture = await server((req, res) => {
-    assert.equal(req.headers['x-worker-lease'], lease)
-    assert.equal(req.headers['accept-encoding'], 'identity')
-    if (mode === 'revoked') { res.writeHead(403).end(); return }
-    if (mode === 'encoded') { res.writeHead(200, { 'Content-Encoding': 'gzip' }).end(data); return }
-    if (mode === 'wrong-length') { res.writeHead(200, { 'Content-Length': String(data.length - 1) }).end(data); return }
-    if (mode === 'short') { res.writeHead(200, { 'Content-Length': String(data.length + 2) }).end(data); return }
-    if (mode === 'long') { res.writeHead(200, { 'Content-Length': String(data.length - 1) }).end(data); return }
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': String(data.length) }).end(data)
-  })
-  const client = new CompressionWorkerClient(fixture.url, credential)
-  const signal = new AbortController().signal
-  const target = join(directory, 'input')
-  await client.downloadInput({ job: job({ sizeBytes: String(data.length) }), destination: target, signal })
-  assert.deepEqual(await readFile(target), data)
-
-  for (const next of ['short', 'long', 'revoked', 'encoded', 'wrong-length'] as const) {
-    mode = next
-    const partial = join(directory, `partial-${next}`)
-    const expected = next === 'revoked' ? 'LEASE_LOST' : next === 'long' || next === 'encoded' || next === 'wrong-length' ? 'INPUT_UNAVAILABLE' : 'INPUT_UNAVAILABLE'
-    await assert.rejects(client.downloadInput({ job: job({ sizeBytes: String(data.length + 1) }), destination: partial, signal }), { code: expected }, next)
-    await assert.rejects(stat(partial), { code: 'ENOENT' })
-  }
-  await assert.rejects(client.downloadInput({ job: job(), destination: target, signal }), { code: 'INPUT_UNAVAILABLE' })
-  assert.deepEqual(await readFile(target), data)
-  assert.deepEqual(fixture.errors, [])
-})
-
 test('output declaration and offset responses are validated before any transfer', async () => {
-  const directory = await temporary()
   const output = Buffer.from('encoded-output-bytes')
-  const source = join(directory, 'out')
-  await writeFile(source, output)
   let opens = 0
   const puts: Array<{ range?: string; type?: string }> = []
   const fixture = await server(async (req, res) => {
@@ -258,138 +223,47 @@ test('output declaration and offset responses are validated before any transfer'
 
   const session = await client.openOutput({ job: job(), declaration: valid, signal })
   assert.deepEqual(session, { offset: 0, chunkSize: output.length })
-  const next = await client.putOutput({ job: job(), chunk: output, start: 0, total: output.length, mimeType: 'image/webp', signal })
-  assert.equal(next, output.length)
-  // A full upload uses the declared session offset and chunkSize.
-  await client.uploadOutput({ job: job(), filePath: source, declaration: valid, signal })
-  assert.equal(opens, 2)
-  assert.ok(puts.length >= 1)
-  assert.equal(puts[0]?.type, 'image/webp')
-  assert.match(puts[0]?.range ?? '', /^bytes \d+-\d+\/\d+$/)
-  assert.deepEqual(fixture.errors, [])
-})
-
-test('uploadOutput resumes from partial offsets, reconciles lost responses and bounds stalls', async () => {
-  const directory = await temporary()
-  const data = Buffer.from('abcdefghijklmnopqrst') // 20 bytes, chunkSize 8
-  const source = join(directory, 'output.mp4')
-  await writeFile(source, data)
-  const decl: CompressionOutputDeclaration = {
-    sizeBytes: String(data.length),
-    mimeType: 'video/mp4',
-    sha256: createHash('sha256').update(data).digest('hex'),
-  }
-  const claimed = job({ task: 'video.compress', mimeType: 'video/mp4', sizeBytes: '1000' })
-  const received = Buffer.alloc(data.length)
-  let offset = 0
-  let mode: 'partial' | 'lost-response' | 'stalled' | 'revoked' = 'partial'
-  let opens = 0
-  let puts = 0
-  let bytesSent = 0
-  const fixture = await server(async (req, res) => {
-    const path = (req.url ?? '').replace('/worker/v2/compression', '')
-    assert.equal(req.headers['x-worker-lease'], lease)
-    if (req.method === 'POST' && path === '/jobs/job-1/output') {
-      opens++
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(offset), chunkSize: 8 }))
-      return
-    }
-    if (req.method === 'PUT' && path === '/jobs/job-1/output') {
-      puts++
-      if (mode === 'revoked') { res.writeHead(410).end(); return }
-      if (mode === 'stalled') { res.writeHead(500).end(); return }
-      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(req.headers['content-range']))
-      assert.ok(range, 'valid content-range')
-      const start = Number(range[1]), end = Number(range[2]), total = Number(range[3])
-      const chunk = await body(req)
-      assert.equal(chunk.length, end - start + 1)
-      assert.equal(total, data.length)
-      assert.equal(start, offset)
-      bytesSent += chunk.length
-      if (mode === 'partial') {
-        const accepted = Math.min(3, chunk.length)
-        chunk.copy(received, start, 0, accepted)
-        offset = start + accepted
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(offset) }))
-      } else if (mode === 'lost-response') {
-        chunk.copy(received, start)
-        offset = start + chunk.length
-        // The server applied the bytes but the response is lost once.
-        if (puts === 1) { res.writeHead(503).end(); return }
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(offset) }))
-      } else {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(offset) }))
-      }
-      return
-    }
-    if (req.method === 'POST' && path === '/jobs/job-1/complete') {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
-      return
-    }
-    throw new Error(`unexpected ${req.method} ${path}`)
-  })
-  const client = new CompressionWorkerClient(fixture.url, credential, { retryDelayMs: 1, maxStalledUploadAttempts: 3 })
-  const signal = new AbortController().signal
-
-  mode = 'partial'
-  await client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal })
-  assert.deepEqual(received, data)
-  assert.equal(offset, data.length)
-  // The server advances by 3 bytes per accepted partial request, so the
-  // client re-reads from the acknowledged offset and never skips ahead. Each
-  // request body is limited to the declared chunk size.
-  assert.ok(puts >= 7)
-  assert.equal(bytesSent, 8 + 8 + 8 + 8 + 8 + 5 + 2)
-
-  // Reset with a lost response: the client must reconcile via POST /output
-  // instead of resending bytes already durably stored.
-  offset = 0; puts = 0; bytesSent = 0; opens = 0
-  received.fill(0)
-  mode = 'lost-response'
-  await client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal })
-  assert.deepEqual(received, data)
-  assert.equal(offset, data.length)
-  assert.equal(bytesSent, 20)
-  assert.ok(opens >= 2)
-
-  // No progress at all: bounded and rejects without hanging.
-  offset = 0; puts = 0; bytesSent = 0
-  received.fill(0)
-  mode = 'stalled'
-  await assert.rejects(client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal }), { code: 'OUTPUT_FAILED' })
-  assert.equal(puts, 3)
-
-  // A revoked lease stops immediately.
-  puts = 0
-  mode = 'revoked'
-  await assert.rejects(client.uploadOutput({ job: claimed, filePath: source, declaration: decl, signal }), { code: 'LEASE_LOST' })
-  assert.equal(puts, 1)
+  await assert.rejects(client.putOutput({ job: job(), chunk: output, start: 0, total: output.length, mimeType: 'image/webp', signal }), { code: 'OUTPUT_FAILED' })
+  assert.equal(opens, 1)
+  assert.equal(puts.length, 0)
   assert.deepEqual(fixture.errors, [])
 })
 
 test('complete reports lease loss separately from transient output failures', async () => {
+  const proof = { ...job({ directS3: true }), sourceDigest: 'a'.repeat(64), outputDigest: createHash('sha256').update('data').digest('hex'), normalized: true, repaired: false }
   let status = 200
   let seen = 0
   const fixture = await server(async (req, res) => {
+    if (req.url?.endsWith('/direct')) {
+      assert.deepEqual(JSON.parse((await body(req)).toString()), { action: 'verify' })
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        url: 'https://storage.invalid/key?X-Amz-Signature=fixture&X-Amz-SignedHeaders=host%3Bif-match',
+        etag: 'version', sizeBytes: '4', sha256: proof.outputDigest,
+      }))
+      return
+    }
     assert.equal(req.url, '/worker/v2/compression/jobs/job-1/complete')
     assert.equal(req.method, 'POST')
     assert.equal(req.headers['x-worker-lease'], lease)
-    assert.deepEqual(JSON.parse((await body(req)).toString()), {})
+    assert.deepEqual(JSON.parse((await body(req)).toString()), { sourceDigest: proof.sourceDigest, outputDigest: proof.outputDigest, normalized: true, repaired: false })
     seen++
     res.writeHead(status, { 'Content-Type': 'application/json' }).end(status === 200 ? '{}' : '{}')
   })
   const client = new CompressionWorkerClient(fixture.url, credential)
+  const originalFetch = globalThis.fetch
+  spyOnFetch(async (input, init) => String(input).startsWith('https://storage.invalid/')
+    ? new Response('data', { headers: { etag: 'version' } }) : await originalFetch(input, init))
   const signal = new AbortController().signal
-  await client.complete(job(), signal)
+  await client.complete(proof, signal)
   status = 409
-  await assert.rejects(client.complete(job(), signal), { code: 'LEASE_LOST', status: 409 })
+  await assert.rejects(client.complete(proof, signal), { code: 'LEASE_LOST', status: 409 })
   status = 500
-  await assert.rejects(client.complete(job(), signal), { code: 'OUTPUT_FAILED', status: 500 })
+  await assert.rejects(client.complete(proof, signal), { code: 'OUTPUT_FAILED', status: 500 })
   assert.equal(seen, 3)
   assert.deepEqual(fixture.errors, [])
 })
 
-test('direct compression uses isolated storage requests and falls back to relay on unsupported S3', async () => {
+test('direct compression isolates credentials and refuses relay fallback when S3 fails', async () => {
   const dir = await temporary()
   const signal = new AbortController().signal
   const client = new CompressionWorkerClient('https://api.invalid/worker/v2/compression', credential)
@@ -424,15 +298,67 @@ test('direct compression uses isolated storage requests and falls back to relay 
   for (const mode of ['direct', 'relay']) {
     unsupported = mode === 'relay'
     const destination = join(dir, mode)
-    await client.downloadInput({ job: claimed, destination, signal })
-    assert.equal((await readFile(destination)).toString(), unsupported ? 'copy' : 'data')
-    assert.equal(await client.putOutput(part), 2)
+    if (unsupported) {
+      await assert.rejects(client.downloadInput({ job: claimed, destination, signal }), { code: 'INPUT_UNAVAILABLE' })
+      await assert.rejects(client.putOutput(part), { code: 'OUTPUT_FAILED' })
+      await assert.rejects(stat(destination), { code: 'ENOENT' })
+    } else {
+      await client.downloadInput({ job: claimed, destination, signal })
+      assert.equal((await readFile(destination)).toString(), 'data')
+      assert.equal(await client.putOutput(part), 2)
+    }
   }
   assert.deepEqual(actions, ['input', 'storage:GET:error', 'part', 'storage:PUT:error', 'ack',
-    'input', 'storage:GET:error', 'relay:GET', 'part', 'storage:PUT:error', 'relay:PUT'])
+    'input', 'storage:GET:error', 'part', 'storage:PUT:error'])
   assert.equal(storageHeaders[0].get('if-match'), 'version')
   for (const headers of storageHeaders) {
     assert.equal(headers.has('authorization'), false)
     assert.equal(headers.has('x-worker-lease'), false)
+  }
+})
+
+test('direct input rejects unsafe tickets and mismatched object versions without retaining a file', async () => {
+  const dir = await temporary()
+  const client = new CompressionWorkerClient('https://api.invalid/worker/v2/compression', credential)
+  const signal = new AbortController().signal
+  let ticket = { url: 'http://storage.invalid/key?X-Amz-Signature=fixture', etag: 'expected' }
+  let storageCalls = 0
+  const fetchMock = spyOnFetch(async input => {
+    if (new URL(String(input)).host === 'api.invalid') return Response.json(ticket)
+    storageCalls++
+    return new Response('data', { headers: { etag: 'different', 'content-length': '4' } })
+  })
+  onTestFinished(() => fetchMock.mockRestore())
+  const destination = join(dir, 'input')
+  const options = { job: job({ directS3: true, sizeBytes: '4' }), destination, signal }
+  for (const url of ['http://storage.invalid/key?X-Amz-Signature=fixture', 'https://user:pass@storage.invalid/key?X-Amz-Signature=fixture', 'https://storage.invalid/key']) {
+    ticket = { ...ticket, url }
+    await assert.rejects(client.downloadInput(options), { code: 'INPUT_UNAVAILABLE' })
+  }
+  assert.equal(storageCalls, 0)
+  ticket = { ...ticket, url: 'https://storage.invalid/key?X-Amz-Signature=fixture' }
+  await assert.rejects(client.downloadInput(options), { code: 'INPUT_UNAVAILABLE' })
+  assert.equal(storageCalls, 1)
+  await assert.rejects(stat(destination), { code: 'ENOENT' })
+})
+
+test('direct input checks declared length and encoding and removes partial files', async () => {
+  const dir = await temporary()
+  const client = new CompressionWorkerClient('https://api.invalid/worker/v2/compression', credential)
+  const signal = new AbortController().signal
+  let mode: 'short' | 'long' | 'encoded' = 'short'
+  const fetchMock = spyOnFetch(async input => {
+    if (new URL(String(input)).host === 'api.invalid') {
+      return Response.json({ url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: 'version' })
+    }
+    const data = mode === 'short' ? 'abc' : 'abcde'
+    return new Response(data, { headers: { etag: 'version', ...(mode === 'encoded' ? { 'content-encoding': 'gzip' } : {}) } })
+  })
+  onTestFinished(() => fetchMock.mockRestore())
+  for (const next of ['short', 'long', 'encoded'] as const) {
+    mode = next
+    const destination = join(dir, next)
+    await assert.rejects(client.downloadInput({ job: job({ directS3: true, sizeBytes: '4' }), destination, signal }), { code: 'INPUT_UNAVAILABLE' })
+    await assert.rejects(stat(destination), { code: 'ENOENT' })
   }
 })

@@ -1,7 +1,8 @@
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 import { chooseAccount, eligibleAccounts } from './routing-policy.js'
 import { isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
 import { prisma } from '../../config/prisma.js'
-import { syncGoogleQuota } from '../google/google.service.js'
 import { syncS3Quota } from '../s3/s3.service.js'
 import { s3SpaceHolds } from './s3-multipart.js'
 import { ZERO_BYTES } from './upload-request.js'
@@ -25,7 +26,7 @@ async function fetchConnectedAccounts(options: {
   return await prisma.connectedAccount.findMany({
     where: {
       userId,
-      provider: { in: ['google_drive', 's3'] },
+      provider: 's3',
       status: 'connected',
       ...(hasAccountTarget(targetAccountId) ? { id: targetAccountId } : {}),
     },
@@ -38,8 +39,7 @@ async function fetchConnectedAccounts(options: {
 
 async function refreshAccountQuota(account: { id: string; provider: string }) {
   try {
-    if (account.provider === 's3') await syncS3Quota(account.id)
-    else await syncGoogleQuota(account.id)
+    await syncS3Quota(account.id)
   } catch {
     console.warn('[upload] quota sync failed')
     await prisma.connectedAccount
@@ -51,12 +51,21 @@ async function refreshAccountQuota(account: { id: string; provider: string }) {
   }
 }
 
-export function syncQuotaInBackground(accountId: string) {
-  void syncGoogleQuota(accountId).catch(() => console.warn('[upload] quota sync failed'))
+async function checkProvider(options: SelectAccountOptions) {
+  const unsupported = await prisma.connectedAccount.findFirst({
+    where: { userId: options.userId, status: 'connected', provider: { not: 's3' },
+      ...(hasAccountTarget(options.targetAccountId) ? { id: options.targetAccountId } : {}) },
+    select: { id: true },
+  })
+  if (unsupported) throw new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_PROVIDER_UNSUPPORTED', 'Direct uploads require S3 storage.')
 }
 
 export async function selectAccount(options: SelectAccountOptions) {
   const accounts = await fetchConnectedAccounts(options)
+  if (accounts.length === 0) {
+    await checkProvider(options)
+    return null
+  }
   // WHY: An empty reload may mean the last account disconnected during the scan.
   const { accounts: fresh } = await refreshStaleQuotas(accounts, {
     scan: refreshAccountQuota,

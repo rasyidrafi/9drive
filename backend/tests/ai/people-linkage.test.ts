@@ -1,10 +1,9 @@
 import { beforeAll, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { loadProfileCatalog } from '../../src/modules/ai/profile-catalog.js'
 import { withPeoplePolicy } from '../../src/modules/ai/people/policy.js'
 import { execute } from '../../src/modules/ai/people-remote-engine.js'
+import { processProcessingJob, type ProcessingWorkerClientLike } from '../../src/modules/processing-worker/runner.js'
 import { linkage, parseLinkage, type Join } from '../../src/modules/ai/people/linkage.js'
 import { applyLinkage, linkagePlan, linkageWork } from '../../src/modules/ai/people/linkage-book.js'
 import { representatives } from '../../src/modules/ai/people/representatives.js'
@@ -126,16 +125,51 @@ test('external worker round trip is anonymous and rejects stale replies and malf
   const { request, apply } = sample([0, 10, 15])
   const userId = 'owner'
   const joins = await externalLinkage({ userId, signal, dispatch: async options => {
-    assert.doesNotMatch(await readFile(options.input, 'utf8'), /file0|row0|result0|owner/)
-    return await execute({ ...options, params: {} })
+    assert.doesNotMatch(JSON.stringify(options.params), /file0|row0|result0|owner/)
+    assert.equal('input' in options, false)
+    assert.equal(options.outputDir, undefined)
+    return await execute({ ...options, input: '', outputDir: '' })
   } }, request)
   assert.equal(Object.keys(apply(joins).people).length, 1)
-  await assert.rejects(externalLinkage({ userId, signal, dispatch: async ({ outputDir }) => {
-    await writeFile(join(outputDir, 'proposal.json'), JSON.stringify({ scope: { ...request.scope, snapshot: crypto.randomUUID() }, joins }))
-    return {}
+  await assert.rejects(externalLinkage({ userId, signal, dispatch: async () => {
+    return { scope: { ...request.scope, snapshot: crypto.randomUUID() }, joins }
   } }, request), GroupingDispatchError)
   assert.throws(() => parseLinkage({ ...request, blocked: [[0, 4]] }))
   assert.throws(() => parseLinkage({ ...request, nodes: [{ fixed: false, vectors: [[1]] }] }))
+})
+
+test('grouping runs through worker without downloading or uploading files', async () => {
+  const { request, apply } = sample([0, 10, 15])
+  const joins = await externalLinkage({ userId: 'owner', signal, dispatch: async options => {
+    let result: Record<string, unknown> | undefined
+    let failed = false
+    const client: ProcessingWorkerClientLike = {
+      heartbeat: async () => {}, claim: async () => null, renew: async () => {},
+      downloadInput: async () => { throw new Error('unexpected download') },
+      uploadOutput: async () => { throw new Error('unexpected upload') },
+      complete: async (_job, reply) => { result = reply.result },
+      fail: async () => { failed = true },
+    }
+    await processProcessingJob(client, { signal, job: {
+      id: crypto.randomUUID(), task: 'people.grouping', leaseToken: 'token',
+      params: options.params, inputBytes: String(Buffer.byteLength(JSON.stringify(options.params))),
+    }, options: { engines: { 'people.grouping': execute }, acquireSlot: async () => async () => {} } })
+    assert.equal(failed, false)
+    assert.ok(result)
+    return result
+  } }, request)
+  assert.equal(Object.keys(apply(joins).people).length, 1)
+})
+
+test('oversized linkage claims are rejected before dispatch', async () => {
+  const { request } = sample([0, 10])
+  let called = false
+  const oversized = { ...request, padding: 'x'.repeat(67_108_865) }
+  await assert.rejects(externalLinkage({ userId: 'owner', signal, dispatch: async () => {
+    called = true
+    return {}
+  } }, oversized), /exceeds limit/)
+  assert.equal(called, false)
 })
 
 test('incremental attachment upgrades two independent seeds and preserves their album id', () => {

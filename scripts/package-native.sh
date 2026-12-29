@@ -13,7 +13,6 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage"/{bin,backend,contracts/ai}
 install -m755 "$(command -v bun)" "$stage/bin/bun"
-sh backend/native/build.sh "$stage/bin/9drive-video"
 cp contracts/ai/profiles.json "$stage/contracts/ai/"
 cp LICENSE "$stage/"
 printf '%s\n' "$1" > "$stage/REVISION"
@@ -25,17 +24,21 @@ printf '%s\n' "$1" > "$stage/REVISION"
 )
 (
   cd backend
-  cp -R src prisma package.json bun.lock "$stage/backend/"
+  cp -R prisma package.json bun.lock "$stage/backend/"
   bun install --frozen-lockfile
   (cd src/modules/ai && bun install --frozen-lockfile)
   bun run prisma:generate
   bun run build:ai
+  bun native/stage-control-source.mjs ai "$stage/backend/src"
+  cp src/modules/ai/{package.json,bun.lock} "$stage/backend/src/modules/ai/"
 )
 (
   cd "$stage/backend"
-  PRISMA_SKIP_POSTINSTALL_GENERATE=true bun install --frozen-lockfile --omit dev
+  PRISMA_SKIP_POSTINSTALL_GENERATE=true bun install --frozen-lockfile --omit dev --omit optional
+  [[ ! -e node_modules/sharp && ! -e node_modules/exifr && ! -e node_modules/@img ]]
   (cd src/modules/ai && bun install --frozen-lockfile --omit dev)
   bun run prisma:generate
+  bun -e 'import { hash, verify } from "argon2"; if (!await verify(await hash("fixture"), "fixture")) process.exit(1)'
 )
 asset=9drive-debian13-amd64.tar.gz
 tar -C "$stage" -czf "$asset" .

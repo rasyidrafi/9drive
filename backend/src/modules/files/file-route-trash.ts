@@ -1,3 +1,4 @@
+import { hasDigestMismatch, integrityFailed, ownerFileStatus } from '../uploads/integrity.js'
 import type { Prisma } from '@prisma/client'
 import type { Response } from 'express'
 import { z } from 'zod'
@@ -51,9 +52,9 @@ async function restoreOneFile(input: {
       await moveGoogleFileToAppFolder(file.connectedAccount, file.providerFileId)
     }
     await prisma.file.update({
-      where: { id: file.id },
+      where: { id: file.id, userId: ownerId, status: 'deleted', deletedAt: file.deletedAt },
       data: {
-        status: 'active',
+        status: hasDigestMismatch(file) ? integrityFailed : 'active',
         deletedAt: null,
         providerMissing: false,
         ...(folderDeleted ? { folderId: null, localPlacement: true } : {}),
@@ -105,11 +106,11 @@ export async function restoreBatchFiles(req: AuthRequest, res: Response) {
 export async function trashFile(req: AuthRequest, res: Response) {
   const userId = authenticatedUser(req).id
   const file = await prisma.file.findFirstOrThrow({
-    where: { id: String(req.params.id), userId, status: 'active' },
+    where: { id: String(req.params.id), userId, status: ownerFileStatus },
   })
   await prisma.$transaction(async tx => {
     await tx.file.update({
-      where: { id: file.id },
+      where: { id: file.id, userId, status: ownerFileStatus, deletedAt: null },
       data: { status: 'deleted', deletedAt: new Date(), providerMissing: false },
     })
     await tx.aiCanonicalPreview.deleteMany({ where: { userId, fileId: file.id } })

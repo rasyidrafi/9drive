@@ -24,7 +24,7 @@ import { useMediaOverview } from './media-settings-overview'
 import { OverviewError, ProcessingLoading, WorkersLoading } from './media-settings-parts'
 import { useRoutingEditor } from './media-settings-routing'
 import { useIssuedWorkerToken, useWorkerLifecycle } from './media-settings-workers-state'
-import { MediaBuiltinSection, MediaExternalWorkersSection, MediaRoutingSection } from './media-settings-workers-parts'
+import { MediaExternalWorkersSection, MediaRoutingSection } from './media-settings-workers-parts'
 import { RegisterWorkerDialog, RevokeWorkerDialog } from './media-settings-worker-dialogs'
 import { useRetryFailedJobs } from './media-settings-jobs'
 import { MediaJobsList, MediaJobsRetry } from './media-settings-jobs-parts'
@@ -105,7 +105,6 @@ export function MediaWorkers({ personal = false }: { personal?: boolean }) {
     {overview.loading && overview.data === null && <WorkersLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="storage-stack" aria-busy={overview.loading}>
-      <MediaBuiltinSection builtin={overview.data.builtin} />
       <MediaRoutingSection workers={overview.data.workers} editor={route} policy={overview.data.policy} title="Thumbnail routing" />
       <MediaExternalWorkersSection workers={overview.data.workers} disabled={actionsDisabled} changingWorker={lifecycle.changingWorker} feedback={lifecycle.feedback}
         onRegister={() => setRegisterOpen(true)} onStatus={(worker, status) => void lifecycle.changeStatus(worker, status)} onRevoke={lifecycle.requestRevoke} />

@@ -1,11 +1,7 @@
-import { afterEach, describe, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { afterEach, describe, mock, onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
-import { tmpdir } from 'node:os'
-import path from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
-import sharp from 'sharp'
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 // Explicit, localhost-only disposable database, never a deployment URL.
 const testDatabase = process.env.MEDIA_STORAGE_TEST_DATABASE_URL
@@ -18,172 +14,159 @@ if (testDatabase) {
 }
 process.env.DATABASE_URL = testDatabase ?? 'mysql://unused:unused@127.0.0.1:1/media_storage_test'
 
-function deferred<T = void>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
-}
+const digest = 'ab'.repeat(32)
+const bytes = 42
+const client = new S3Client({ region: 'us-east-1', endpoint: 'https://s3.example.test', forcePathStyle: true,
+  credentials: { accessKeyId: 'test', secretAccessKey: 'test' } })
+let head: { ContentLength: number; ContentType: string; ChecksumSHA256?: string; ETag?: string } = { ContentLength: bytes, ContentType: 'image/webp', ETag: '"first"', ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }
+let onHead: (() => Promise<void>) | undefined
+let commands: HeadObjectCommand[] = []
+let expectedAccount = ''
+let expectedOwner = ''
+client.send = (async (command: HeadObjectCommand) => {
+  assert.ok(command instanceof HeadObjectCommand, 'publication must not read object bytes')
+  if (!command.input.Key?.startsWith('.9drive-private/')) {
+    return { ContentLength: 123, ContentType: 'image/png', ETag: '"source"' }
+  }
+  commands.push(command)
+  await onHead?.()
+  return head
+}) as typeof client.send
+mock.module('../src/modules/s3/s3.service.js', () => ({
+  getS3ConfigForAccount: async (account: string, owner: string) => {
+    assert.equal(account, expectedAccount)
+    assert.equal(owner, expectedOwner)
+    return { bucket: 'test-bucket' }
+  },
+  acquireS3Client: () => ({ client, release: () => {} }),
+}))
 
-async function publicationFixture() {
-  const [{ prisma }, { sourceVersion }, { leaseDigest }, { publish, readOutput, cleanupOutputs }] = await Promise.all([
+afterEach(() => {
+  onHead = undefined
+  commands = []
+  head = { ContentLength: bytes, ContentType: 'image/webp', ETag: '"first"', ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }
+})
+
+async function fixture() {
+  const [{ prisma }, { sourceVersion }, { claim }, { publish }] = await Promise.all([
     import('../src/config/prisma.js'), import('../src/modules/media/version.js'),
-    import('../src/modules/media/types.js'), import('../src/modules/media/storage.js'),
+    import('../src/modules/media/scheduler.js'), import('../src/modules/media/storage.js'),
   ])
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'media-storage-mysql-'))
-  const previousDir = process.env.MEDIA_OUTPUT_DIR
-  process.env.MEDIA_OUTPUT_DIR = root
   const user = await prisma.user.create({ data: {
     name: 'Media test', email: `${randomUUID()}@test.invalid`, passwordHash: 'unused', role: 'admin',
-  } })
-  const account = await prisma.connectedAccount.create({ data: {
-    userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
   } })
   onTestFinished(async () => {
     await prisma.user.delete({ where: { id: user.id } })
     await prisma.$disconnect()
-    if (previousDir === undefined) delete process.env.MEDIA_OUTPUT_DIR
-    else process.env.MEDIA_OUTPUT_DIR = previousDir
-    await fs.rm(root, { recursive: true, force: true })
   })
-  const image = await sharp({ create: { width: 64, height: 32, channels: 3, background: 'red' } }).webp().toBuffer()
-
-  async function fixture() {
-    const file = await prisma.file.create({ data: {
-      userId: user.id, connectedAccountId: account.id, provider: 's3', providerFileId: randomUUID(),
-      name: 'fixture.png', mimeType: 'image/png', sizeBytes: 123n,
-    } })
-    const row = await prisma.registeredWorker.create({ data: {
-      userId: user.id, name: 'Fixture', status: 'active', grants: [{ task: 'image.thumbnail' }],
-      credentialHash: leaseDigest(randomUUID()), mediaFailures: 2, mediaCooldownUntil: new Date(),
-    } })
-    const lease = randomUUID()
-    const job = await prisma.mediaJob.create({ data: {
-      fileId: file.id, userId: user.id, task: 'image.thumbnail', sourceVersion: sourceVersion(file),
-      status: 'leased', workerId: row.id, leaseHash: leaseDigest(lease), leaseExpiresAt: new Date(Date.now() + 120_000),
-    } })
-    return { file, job, worker: { id: row.id, userId: user.id }, lease }
-  }
-
-  return {
-    fixture,
-    publish,
-    image,
-    prisma,
-    readOutput,
-    cleanupOutputs,
-    root,
-  }
+  const account = await prisma.connectedAccount.create({ data: {
+    userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
+  } })
+  expectedAccount = account.id
+  expectedOwner = user.id
+  const file = await prisma.file.create({ data: {
+    userId: user.id, connectedAccountId: account.id, provider: 's3', providerFileId: randomUUID(),
+    name: 'fixture.png', mimeType: 'image/png', sizeBytes: 123n,
+  } })
+  const row = await prisma.registeredWorker.create({ data: {
+    userId: user.id, name: 'Fixture', status: 'active', grants: [{ task: 'image.thumbnail' }],
+    credentialHash: randomUUID(), mediaFailures: 2, mediaCooldownUntil: new Date(Date.now() - 1000),
+    mediaHeartbeatAt: new Date(), mediaFormats: ['image/png'], mediaCapacity: 1,
+  } })
+  const job = await prisma.mediaJob.create({ data: {
+    fileId: file.id, userId: user.id, task: 'image.thumbnail', sourceVersion: sourceVersion(file), status: 'queued',
+  } })
+  const worker = { id: row.id, userId: user.id }
+  const claimed = await claim(worker)
+  assert.ok(claimed)
+  assert.equal(claimed.id, job.id)
+  const access = { worker, id: job.id, lease: claimed.lease, bytes, digest }
+  await assert.rejects(publish({ ...access, action: 'sign' }), { code: 'MEDIA_LEASE_STALE' })
+  // The input ticket normally pins this before the renderer can publish.
+  await prisma.mediaJob.update({ where: { id: job.id }, data: { sourceEtag: '"source"' } })
+  return { prisma, user, account, file, row, job, publish, access }
 }
 
-describe.skipIf(!testDatabase)('publication and cleanup use real MySQL row locks', () => {
-  test('a result pins the worker and source until its commit', async () => {
-    const { fixture, publish, image, prisma, readOutput } = await publicationFixture()
-    const { file, job, worker, lease } = await fixture()
-    const reached = deferred()
-    const release = deferred()
-    const link = fs.link
-    spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
-      await link(...args)
-      reached.resolve()
-      await release.promise
-    })
-    const publication = publish({ worker, id: job.id, lease, data: image })
-    await Promise.race([reached.promise, publication.then(() => { throw new Error('publisher did not reach the link gate') })])
-    let sourceChanged = false
-    let workerRevoked = false
-    const replacement = prisma.file.update({ where: { id: file.id }, data: { providerFileId: randomUUID() } })
-      .then(() => { sourceChanged = true })
-    const revocation = prisma.registeredWorker.update({ where: { id: worker.id }, data: { status: 'revoked' } })
-      .then(() => { workerRevoked = true })
-    try {
-      await delay(100)
-      assert.equal(sourceChanged, false)
-      assert.equal(workerRevoked, false)
-    } finally { release.resolve() }
-    await publication
-    await Promise.all([replacement, revocation])
+describe.skipIf(!testDatabase)('direct publication with disposable MySQL', () => {
+  test('claims, signs and acknowledges only verified S3 metadata', async () => {
+    const { prisma, job, row, publish, access } = await fixture()
+    const signed = await publish({ ...access, action: 'sign' })
+    assert.ok(signed && 'headers' in signed)
+    assert.equal(signed.headers['content-length'], String(bytes))
+    assert.equal(signed.headers['x-amz-checksum-sha256'], Buffer.from(digest, 'hex').toString('base64'))
+    assert.equal(commands.length, 0)
+    await publish({ ...access, action: 'ack' })
+    assert.equal(commands.length, 1)
+    assert.equal(commands[0].input.ChecksumMode, 'ENABLED')
+    assert.match(commands[0].input.Key!, new RegExp(`^\\.9drive-private/thumb/${job.id}/[a-f0-9]{64}/${digest}\\.webp$`))
     const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
     assert.equal(saved.status, 'completed')
-    assert.ok(saved.outputKey)
-    assert.deepEqual(await readOutput(saved.outputKey), image)
-    const savedWorker = await prisma.registeredWorker.findUniqueOrThrow({ where: { id: worker.id } })
-    assert.equal(savedWorker.mediaFailures, 0)
-    assert.equal(savedWorker.mediaCooldownUntil, null)
+    assert.equal(saved.outputKey, commands[0].input.Key)
+    assert.equal(Number(saved.outputBytes), bytes)
+    assert.equal(saved.leaseHash, null)
+    const worker = await prisma.registeredWorker.findUniqueOrThrow({ where: { id: row.id } })
+    assert.equal(worker.mediaFailures, 0)
+    assert.equal(worker.mediaCooldownUntil, null)
+    await assert.rejects(publish({ ...access, action: 'ack' }))
   }, 30_000)
 
-  test('orphan cleanup waits for the transaction that is publishing', async () => {
-    const { fixture, publish, image, cleanupOutputs, prisma, readOutput } = await publicationFixture()
-    const { job, worker, lease } = await fixture()
-    const reached = deferred()
-    const release = deferred()
-    const link = fs.link
-    spyOn(fs, 'link').mockImplementation(async (...args: Parameters<typeof fs.link>) => {
-      await link(...args)
-      const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
-      await fs.utimes(args[1], old, old)
-      reached.resolve()
-      await release.promise
-    })
-    const publication = publish({ worker, id: job.id, lease, data: image })
-    await Promise.race([reached.promise, publication.then(() => { throw new Error('publisher did not reach the link gate') })])
-    let done = false
-    const cleaning = cleanupOutputs().then(() => { done = true })
-    try {
-      await delay(100)
-      assert.equal(done, false)
-    } finally { release.resolve() }
-    await publication
-    await cleaning
-    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
-    assert.ok(saved.outputKey)
-    assert.deepEqual(await readOutput(saved.outputKey), image)
+  test('requires worker readback pinned to the current ETag if HEAD omits the checksum', async () => {
+    const { prisma, job, publish, access } = await fixture()
+    head = { ContentLength: bytes, ContentType: 'image/webp', ETag: '"first"' }
+    await publish({ ...access, action: 'sign' })
+    const ticket = await publish({ ...access, action: 'ack' })
+    assert.ok(ticket && 'etag' in ticket)
+    assert.equal(ticket.etag, head.ETag)
+    assert.ok(new URL(ticket.url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match'))
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+    head.ETag = '"second"'
+    await assert.rejects(publish({ ...access, action: 'ack', verifiedEtag: ticket.etag }), { code: 'ARTIFACT_MISMATCH' })
+    const next = await publish({ ...access, action: 'ack' })
+    assert.ok(next && 'etag' in next)
+    await publish({ ...access, action: 'ack', verifiedEtag: next.etag })
+    const finished = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
+    assert.equal(finished.status, 'completed')
+    const row = await prisma.privateArtifact.findFirstOrThrow({ where: { fileId: finished.fileId } })
+    assert.equal(row.verifiedEtag, '"second"')
   }, 30_000)
 
-  test('successful built-in publication resets its durable cooldown', async () => {
-    const publication = await publicationFixture()
-    const { fixture, prisma, publish, image } = publication
-    const { job, lease } = await fixture()
-    await prisma.mediaJob.update({ where: { id: job.id }, data: { workerId: 'builtin' } })
-    await prisma.mediaRuntime.upsert({ where: { id: 'builtin' },
-      create: { id: 'builtin', failures: 3, cooldownUntil: new Date() },
-      update: { failures: 3, cooldownUntil: new Date() } })
-    await publish({ worker: { id: 'builtin', userId: null }, id: job.id, lease, data: image })
-    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
-    const runtime = await prisma.mediaRuntime.findUniqueOrThrow({ where: { id: 'builtin' } })
-    assert.equal(saved.status, 'completed')
-    assert.equal(runtime.failures, 0)
-    assert.equal(runtime.cooldownUntil, null)
+  test('rejects mismatched digests without completing the job', async () => {
+    const { prisma, job, publish, access } = await fixture()
+    await publish({ ...access, action: 'sign' })
+    head.ChecksumSHA256 = Buffer.from('cd'.repeat(32), 'hex').toString('base64')
+    await assert.rejects(publish({ ...access, action: 'ack' }), /metadata mismatch/)
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+    await assert.rejects(publish({ ...access, action: 'sign', digest: 'invalid' }), { code: 'MEDIA_INVALID_RESULT' })
   }, 30_000)
 
-  test('old content references are cleared before their bytes are reclaimed', async () => {
-    const publication = await publicationFixture()
-    const { fixture, publish, image, prisma, root, cleanupOutputs, readOutput } = publication
-    const { file, job, worker, lease } = await fixture()
-    await publish({ worker, id: job.id, lease, data: image })
-    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
-    assert.ok(saved.outputKey)
-    const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
-    await fs.utimes(path.join(root, saved.outputKey), old, old)
-    await prisma.file.update({ where: { id: file.id }, data: { providerFileId: randomUUID() } })
-    await cleanupOutputs()
+  test('rejects revoked worker or disabled owner during S3 verification', async () => {
+    const { prisma, user, row, job, publish, access } = await fixture()
+    await publish({ ...access, action: 'sign' })
+    onHead = async () => { await prisma.registeredWorker.update({ where: { id: row.id }, data: { status: 'revoked' } }) }
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'MEDIA_AUTH_INVALID' })
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+    await prisma.registeredWorker.update({ where: { id: row.id }, data: { status: 'active' } })
+    onHead = async () => { await prisma.user.update({ where: { id: user.id }, data: { status: 'disabled' } }) }
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'MEDIA_AUTH_INVALID' })
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+  }, 30_000)
+
+  test('rejects a changed file or stale lease during S3 verification', async () => {
+    const { prisma, user, file, job, publish, access } = await fixture()
+    await publish({ ...access, action: 'sign' })
+    onHead = async () => { await prisma.file.update({ where: { id: file.id }, data: { providerFileId: randomUUID() } }) }
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'MEDIA_SOURCE_CHANGED' })
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+    await prisma.file.update({ where: { id: file.id }, data: { providerFileId: file.providerFileId } })
+    const replacementAccount = await prisma.connectedAccount.create({ data: {
+      userId: user.id, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [],
+    } })
+    onHead = async () => { await prisma.file.update({ where: { id: file.id }, data: { connectedAccountId: replacementAccount.id } }) }
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'MEDIA_SOURCE_CHANGED' })
+    assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'leased')
+    await prisma.file.update({ where: { id: file.id }, data: { connectedAccountId: file.connectedAccountId } })
+    onHead = async () => { await prisma.mediaJob.update({ where: { id: job.id }, data: { leaseHash: 'stale' } }) }
+    await assert.rejects(publish({ ...access, action: 'ack' }), { code: 'LEASE_STALE' })
     assert.equal((await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })).outputKey, null)
-    assert.equal(await readOutput(saved.outputKey), null)
-  }, 30_000)
-
-  test('a hard-deleted file leaves an orphan which is safely reclaimed', async () => {
-    const publication = await publicationFixture()
-    const { fixture, publish, image, prisma, root, cleanupOutputs, readOutput } = publication
-    const { file, job, worker, lease } = await fixture()
-    await publish({ worker, id: job.id, lease, data: image })
-    const saved = await prisma.mediaJob.findUniqueOrThrow({ where: { id: job.id } })
-    assert.ok(saved.outputKey)
-    const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
-    await fs.utimes(path.join(root, saved.outputKey), old, old)
-    await prisma.file.delete({ where: { id: file.id } })
-    assert.equal(await prisma.mediaJob.findUnique({ where: { id: job.id } }), null)
-    await cleanupOutputs()
-    assert.equal(await readOutput(saved.outputKey), null)
   }, 30_000)
 })
-
-afterEach(() => { mock.restore() })

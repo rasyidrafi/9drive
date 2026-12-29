@@ -1,3 +1,4 @@
+import { readDirectArtifact } from '../direct-artifact-fixture.js'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
@@ -23,20 +24,26 @@ export async function serveAdaptiveWorkerApi() {
   const app = express()
   app.use(express.json())
   app.use('/worker/v2/ai', jobRouter, inputRouter)
+  const { processingRouter } = await import('../../src/modules/workers/processing.routes.js')
+  app.use('/worker/v2/processing', processingRouter)
   app.use(errorMiddleware)
 
   const server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const { port } = server.address() as AddressInfo
   return {
+    origin: 'http://127.0.0.1:' + port,
     async input(id: string, session: string, lease: string) {
       const response = await fetch(`http://127.0.0.1:${port}/worker/v2/ai/jobs/${id}/input`, {
         headers: { 'X-AI-Schema-Version': '4', Authorization: `Bearer ${session}`, 'X-Worker-Lease': lease }, signal: AbortSignal.timeout(10_000),
       })
       assert.equal(response.status, 200)
-      const body = await response.json() as { frames: string[] }
+      const body = await response.json() as { frames: { url: string; bytes: number; sha256: string; mimeType: string }[] }
       assert.equal(body.frames.length, 12)
-      return body.frames.map(encoded => Buffer.from(encoded, 'base64'))
+      return await Promise.all(body.frames.map(({ url, bytes, sha256, mimeType }) => {
+        assert.equal(mimeType, 'image/webp')
+        return readDirectArtifact(url, { bytes, digest: sha256 })
+      }))
     },
     async post(path: string, options: { session?: string; body?: unknown; lease?: string } = {}) {
       const headers = new Headers({ 'X-AI-Schema-Version': '4' })

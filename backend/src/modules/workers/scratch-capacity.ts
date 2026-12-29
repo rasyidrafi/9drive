@@ -5,8 +5,8 @@ import { workerScratchBudget } from '../../config/worker-scratch.js'
 // WHY: Each slot needs room for input, output, intermediates and a safety margin.
 const MARGIN_BYTES = 268_435_456n
 const COPIES = 4n
-// WHY: Compression uses one immutable input and one size-capped output.
-// WHY: The repaired view is streamed, not staged. Reserve extra space for mux overhead.
+// WHY: The compressor drops its private download after verifying a repaired copy.
+// WHY: At most two files coexist. Reserve extra space for repair and mux overhead.
 const COMPRESSION_COPIES = 2n
 const COMPRESSION_MARGIN = 1_073_741_824n
 const NO_BYTES = 0n

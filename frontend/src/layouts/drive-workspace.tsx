@@ -62,7 +62,7 @@ export function WorkspaceInfo({ storage, breakdown }: { storage: StorageSummary;
       </dl>
       <strong>Google Drive · {activeGoogle.length} connected</strong>
       {activeGoogle.map(account => <p key={account.id}>{account.email}</p>)}
-      <p className="mt-2">Virtual folders live in 9Drive. Google Drive uploads go to the 9drive folder. Sync to fetch changes made directly on Drive.</p>
+      <p className="mt-2">Virtual folders live in 9Drive. New uploads require supported S3 storage. Sync to fetch changes made directly on Google Drive.</p>
     </details>
   )
 }

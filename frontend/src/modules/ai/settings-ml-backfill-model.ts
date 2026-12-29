@@ -4,7 +4,6 @@ import {
   sameRunTarget,
   type AiPolicy,
   type AiProfile,
-  type Builtins,
   type ImageWorker,
   type RunChoice,
   type Target,
@@ -71,7 +70,6 @@ function signatureFor({
 export function resolveBackfillView({
   workers,
   policy,
-  builtins,
   profiles,
   unavailable,
   selection,
@@ -80,7 +78,6 @@ export function resolveBackfillView({
 }: {
   workers: ImageWorker[]
   policy: AiPolicy | null
-  builtins: Builtins
   profiles: readonly AiProfile[]
   unavailable: boolean
   selection: string
@@ -89,7 +86,7 @@ export function resolveBackfillView({
 }) {
   const savedProfiles = profiles.filter(profile => policy?.tasks.some(row =>
     row.task === profile.task && 'profileId' in row && row.profileId === profile.id))
-  const choices = runChoices({ workers, profiles: savedProfiles, builtins })
+  const choices = runChoices({ workers, profiles: savedProfiles })
   const candidates = choices.filter(choice => choice.task === selection)
   const selected = candidates.find(choice => choice.target && sameTargetFor(progress.target, choice.target)) ?? candidates.at(0)
   const current = selected?.target

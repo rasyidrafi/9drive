@@ -1,6 +1,5 @@
 import { Button } from '@/components/ui/button'
 import {
-  BUILTIN_COMPRESSION_WORKER_ID,
   type CompressionWorker,
   type CompressionWorkerAction,
   compressionWorkerActionLabels,
@@ -30,7 +29,6 @@ function CompressionWorkerRow({
   worker,
   ...controls
 }: Omit<WorkerListProps, 'list' | 'label'> & { worker: CompressionWorker }) {
-  const builtin = worker.id === BUILTIN_COMPRESSION_WORKER_ID
   const online = worker.online && !worker.paused
   return (
     <li className="settings-compression-worker">
@@ -38,9 +36,6 @@ function CompressionWorkerRow({
         <div className="settings-compression-worker-main">
           <div className="settings-compression-worker-name">
             <p className="font-semibold">{worker.name}</p>
-            {builtin && worker.name.trim().toLowerCase() !== 'built-in' && (
-              <span className="settings-compression-badge">Built-in</span>
-            )}
             <span className="settings-compression-status" data-online={online}>
               <span className="settings-compression-dot" data-online={online} aria-hidden="true" />
               {worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}

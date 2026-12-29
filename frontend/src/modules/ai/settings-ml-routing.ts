@@ -4,14 +4,7 @@ import { taskName } from './task-names.ts'
 const SPECIFIC_MODE = 'specific' as const
 const MAX_WORKER_ID_LENGTH = 48
 
-export const aiRoutingModes = [
-  'automatic',
-  'prefer-builtin',
-  'prefer-external',
-  'builtin-only',
-  'external-only',
-  SPECIFIC_MODE,
-] as const
+export const aiRoutingModes = ['external-only', SPECIFIC_MODE] as const
 export type AiRoutingMode = (typeof aiRoutingModes)[number]
 
 export type AiRoutingRule = { mode: AiRoutingMode; workerId?: string }
@@ -19,46 +12,9 @@ export type AiRouting = Record<Task, AiRoutingRule>
 export type AiRoutingResponse = { routing: AiRouting; tasks?: string[] }
 export type AiRoutingWorkerOption = { id: string; name: string; unavailable: boolean }
 
-export const aiRoutingChoices: readonly {
-  value: AiRoutingMode
-  label: string
-  description: string
-}[] = [
-  {
-    value: 'automatic',
-    label: 'Automatic',
-    description: 'Choose any eligible worker with available capacity.',
-  },
-  {
-    value: 'prefer-builtin',
-    label: 'Prefer built-in',
-    description:
-      'Try built-in workers first. External workers can take the job when the built-in worker is busy or offline.',
-  },
-  {
-    value: 'prefer-external',
-    label: 'Prefer external',
-    description:
-      'Try external workers first. Built-in workers can take over when no external worker is available.',
-  },
-  {
-    value: 'builtin-only',
-    label: 'Built-in only',
-    description:
-      'Built-in workers only. Jobs wait until a matching built-in worker is online; external workers are not used.',
-  },
-  {
-    value: 'external-only',
-    label: 'External only',
-    description:
-      'External workers only. Jobs wait until a matching external worker is online; built-in workers are not used.',
-  },
-  {
-    value: SPECIFIC_MODE,
-    label: 'Specific worker',
-    description:
-      'Only the selected worker. Jobs wait until that worker is online; other workers are not used.',
-  },
+export const aiRoutingChoices: readonly { value: AiRoutingMode; label: string; description: string }[] = [
+  { value: 'external-only', label: 'Any external worker', description: 'Jobs wait until a matching external worker is online.' },
+  { value: SPECIFIC_MODE, label: 'Specific external worker', description: 'Jobs wait until the selected worker is online; other workers are not used.' },
 ]
 
 export function aiRoutingDescription(mode: AiRoutingMode): string {
@@ -131,17 +87,13 @@ export function aiRoutingWorkerOptions({
   workers,
   task,
   selectedWorkerId = '',
-  builtinWorkerIds = [],
 }: {
   workers: readonly ImageWorker[]
   task: Task
   selectedWorkerId?: string
-  builtinWorkerIds?: readonly string[]
 }): AiRoutingWorkerOption[] {
-  const builtin = new Set(builtinWorkerIds)
   const options: AiRoutingWorkerOption[] = []
   for (const worker of workers) {
-    if (builtin.has(worker.id)) continue
     if (!['active', 'paused'].includes(worker.status)) continue
     if (!worker.grants.some((grant) => grant.task === task)) continue
     if (options.some((option) => option.id === worker.id)) continue
@@ -163,11 +115,9 @@ export function aiRoutingWorkerOptions({
 export function validateAiRoutingDraft({
   draft,
   workers,
-  builtinWorkerIds = [],
 }: {
   draft: AiRouting
   workers: readonly ImageWorker[]
-  builtinWorkerIds?: readonly string[]
 }): AiRouting | string {
   const normalized = buildAiRoutingPayload(draft)
   for (const task of taskOrder) {
@@ -182,7 +132,6 @@ export function validateAiRoutingDraft({
       workers,
       task,
       selectedWorkerId: workerId,
-      builtinWorkerIds,
     })
     if (!options.some((option) => option.id === workerId && !option.unavailable)) {
       return `Choose an available worker for ${label}.`

@@ -11,7 +11,7 @@ admin ──create worker──► enrollment token (15m, shown once)
 worker ──register──────► credential (shown once)          [POST /worker/v2/ai/register]
 worker ──session───────► access token (15m, 1 live/worker) [POST /worker/v2/ai/session]
 worker ──claim─────────► {job: {…, leaseToken, leaseExpiresAt}} [POST /worker/v2/ai/claim]
-worker ──input─────────► 1–4 task-specific WebPs (private) [GET  /worker/v2/ai/jobs/{id}/input]
+worker ──input─────────► signed direct WebP artifact descriptors [GET /worker/v2/ai/jobs/{id}/input]
 worker ──complete/fail─► {status}                          [POST /worker/v2/ai/jobs/{id}/{complete,fail,cancel,retry,renew}]
 ```
 
@@ -117,7 +117,7 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 | Method & path | Returns | Notes |
 |---|---|---|
 | `POST /claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
-| `GET /jobs/{id}/input` | `200 image/webp` or `application/json` | Private, `Cache-Control: private, no-store`; §6 |
+| `GET /jobs/{id}/input` | `200 application/json` | Private, `Cache-Control: private, no-store`; §6 |
 | `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | +120s from now |
 | `POST /jobs/{id}/cancel` `{}` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
 | `POST /jobs/{id}/retry` `{}` | `200 {status: queued\|failed\|cancelled}` | Retryable temporary failure |
@@ -145,8 +145,8 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 - **Revoked automation:** a revoked job cannot be claimed, fetch input, renew or publish a result. On expiry/release/failure it becomes `cancelled` instead of retrying. Switching profiles is not revocation.
 - **Stale-lease safety:** renew/release/fail/complete/input with an expired, superseded, completed, or foreign lease → `409 LEASE_STALE` (input, missing or foreign jobs → `404`). Stale calls never overwrite stored results. Pause/revoke releases leases the same way.
 - **Idempotent completion:** repeating `complete` with the identical result from the same accepted lease returns `200 {status:"completed"}` again; a *different* result under that lease → `409`.
-- **Frame transport:** The claim describes each frame, not the HTTP envelope. Inspect the input response `Content-Type`. One frame is raw `image/webp`; 2–12 frames for adaptive faces, 2–4 for other tasks are `application/json` of the form `{"frames":["<base64 WebP>","<base64 WebP>"]}` (12 MiB maximum JSON). Each metadata-stripped WebP is at most 2 MiB decoded. Adaptive faces use up to 12 distinct displays for short animations and up to 8 frames for longer animations or video, with an aggregate 8.5 MiB binary budget. Other tasks use up to four frames; captioning selects one. Videos supply sampled frames, never a video stream.
-- **Input integrity:** Never return originals or URLs. Rendering is concurrency- and time-bounded. Lease, current session, exact grant, worker/owner, and active file version are checked before and after rendering; discard partial bytes on disconnect.
+- **Frame transport:** Input is `{"frames":[{"url":"https://…","bytes":123,"sha256":"<lowercase SHA-256>","mimeType":"image/webp"}]}`. Fetch each signed URL directly over HTTPS without worker credentials, proxies, or redirects; verify exact length, SHA-256 and WebP before inference. Each frame is at most 2 MiB and the aggregate is at most 8.5 MiB. URLs are short-lived secrets and must not be logged. Raw and base64 responses are not accepted. A current eligible thumbnail may be reused; otherwise authorized external processing produces the bounded preview frames. When workers or direct storage are unavailable, the job is deferred rather than relayed through Ono.
+- **Input integrity:** Never return original media. Each descriptor refers to a current authorized preview receipt, with storage metadata checked against its content-addressed digest. Lease, current session, exact grant, worker/owner, and active file version are checked before and after signing. Discard partial or mismatched bytes.
 - **Session vs lease clocks are independent:** a 15m session may span several 120s leases; a lease does not outlive a paused/revoked/superseded session.
 
 ## 7. Results & failures

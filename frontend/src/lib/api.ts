@@ -1,7 +1,4 @@
-import { sendUploadXhr, UPLOAD_INACTIVITY_TIMEOUT_MS } from './api-upload'
 import { clearAuthSession, getAccessToken, getSessionId, setAccessToken } from './auth'
-
-export { UPLOAD_INACTIVITY_TIMEOUT_MS }
 
 const LOCAL_API_URL = 'http://localhost:4000'
 const HTTP_BAD_REQUEST = 400
@@ -31,7 +28,6 @@ export const browserSessionRequest = {
 type ApiOptions = RequestInit & {
   skipAuth?: boolean
   retry?: boolean
-  onUploadProgress?: (loaded: number) => void
 }
 
 // WHY: The server can return the same JWT when it signs twice within one second.
@@ -172,10 +168,7 @@ function buildHeaders(options: ApiOptions, credentials: Credentials | null) {
 function sendRequest({ path, options }: RequestContext, credentials: Credentials | null) {
   const headers = buildHeaders(options, credentials)
   const url = `${API_URL}${path}`
-  if (options.onUploadProgress && typeof XMLHttpRequest !== 'undefined') {
-    return sendUploadXhr({ url, options, headers })
-  }
-  const { skipAuth, retry, onUploadProgress, ...init } = options
+  const { skipAuth, retry, ...init } = options
   return fetch(url, { ...init, headers })
 }
 
@@ -226,7 +219,7 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
 
 export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const response = await request(path, options)
-  // WHY: Mutation endpoints such as built-in worker updates answer with 204 and no JSON body.
+  // WHY: Mutation endpoints can answer with 204 and no JSON body.
   if (response.status === HTTP_NO_CONTENT) return undefined as T
   return await (response.json() as Promise<T>)
 }

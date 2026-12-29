@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { formatBytes } from '@/lib/api'
+import { apiFetch, formatBytes } from '@/lib/api'
 import { SettingsJobRow } from './detail'
 import {
   COMPRESSION_PROGRESS_MAX,
@@ -96,15 +96,47 @@ function CompressionJobElapsed({ job }: { job: CompressionJob }) {
   )
 }
 
+function RetainedCopy({ id }: { id: string }) {
+  const [failed, setFailed] = useState(false)
+  async function download() {
+    setFailed(false)
+    try {
+      const ticket = await apiFetch<{ url: string }>(`/compression/jobs/${encodeURIComponent(id)}/derivative`, { method: 'POST' })
+      const target = new URL(ticket.url)
+      if (target.protocol !== 'https:' || target.username !== '' || target.password !== '') throw new Error('Invalid download')
+      window.location.assign(target.href)
+    } catch {
+      setFailed(true)
+    }
+  }
+  return <div>
+    <p>Original preserved. The compressed copy is stored separately.</p>
+    <button type="button" onClick={() => { void download() }}>Download compressed copy</button>
+    {failed && <p role="alert">Download unavailable. Try again.</p>}
+  </div>
+}
+
+function CompressionJobError({ job }: { job: CompressionJob }) {
+  if (job.errorCode === null || job.errorCode === '') return null
+  const explain = job.status === 'skipped' || job.status === 'failed'
+  return <p className="settings-compression-job-error">
+    {explain ? compressionSkipExplanation(job.errorCode) : 'Error'}{' '}
+    <code className="settings-compression-code">{job.errorCode}</code>
+  </p>
+}
+
 export function CompressionJobDetails({ job }: { job: CompressionJob }) {
   const savingsText = compressionJobSavingsText(job)
   return <>
     <CompressionJobProgress job={job} />
+    {job.status === 'waiting' && <p role="status">Waiting for a matching worker. The original remains unchanged.</p>}
+    {job.partialFrames != null && <p role="status">Partial recovery: {job.partialFrames} verified frames. The remaining frames are missing.</p>}
+    {job.retainedCopy === true && <RetainedCopy id={job.id} />}
     <dl className="settings-compression-job-meta">
       <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime === null ? '' : ` → ${job.outputMime}`}</dd></div>
       <div><dt>Original</dt><dd>{formatBytes(job.originalBytes)}</dd></div>
       <div><dt>Output</dt><dd>{job.outputBytes === null ? '—' : formatBytes(job.outputBytes)}</dd></div>
-      <div><dt>Savings</dt><dd>{savingsText}</dd></div>
+      <div><dt>{job.retainedCopy === true ? 'Size difference' : 'Savings'}</dt><dd>{savingsText}</dd></div>
       <div><dt>Created</dt><dd><CompressionJobTime value={job.createdAt} fallback="—" /></dd></div>
       <div><dt>Queued</dt><dd><CompressionJobTime value={job.queuedAt} fallback="—" /></dd></div>
       <div><dt>Started</dt><dd><CompressionJobTime value={job.startedAt} fallback="—" /></dd></div>
@@ -113,17 +145,16 @@ export function CompressionJobDetails({ job }: { job: CompressionJob }) {
       <CompressionJobElapsed job={job} />
       <div><dt>Expires</dt><dd><CompressionJobTime value={job.expiresAt} fallback="—" /></dd></div>
     </dl>
-    {job.errorCode !== null && job.errorCode !== '' && <p className="settings-compression-job-error">
-      {job.status === 'skipped' ? compressionSkipExplanation(job.errorCode) : 'Error'}{' '}
-      <code className="settings-compression-code">{job.errorCode}</code>
-    </p>}
+    <CompressionJobError job={job} />
   </>
 }
 
 export function CompressionJobRow({ job, children }: { job: CompressionJob; children?: ReactNode }) {
   const label = compressionJobLabel(job)
   const note = compressionJobProgressSummary(job)
-  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={compressionStatusLabel(job.status)} tone={job.status} note={note === '' ? undefined : note}>
+  const recoveryFailed = job.errorCode === 'RECOVERY_EXHAUSTED' && (job.status === 'skipped' || job.status === 'failed')
+  const originalKept = job.status === 'skipped' && job.errorCode === 'INSUFFICIENT_SAVINGS'
+  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={recoveryFailed ? 'Recovery failed' : originalKept ? 'Original kept' : compressionStatusLabel(job.status)} tone={recoveryFailed ? 'failed' : job.status} note={note === '' ? undefined : note}>
     <CompressionJobDetails job={job} />
     {children}
   </SettingsJobRow>

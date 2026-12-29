@@ -76,6 +76,15 @@ test('review helpers format formats, media kinds and exact savings', async () =>
   assert.equal(relativeExpiry('2030-01-08T00:00:00.000Z', now), 'in 7 days')
 })
 
+test('partial recovery is marked and cannot replace the original even if smaller', async () => {
+  const { describeSavings } = await vite.ssrLoadModule('/src/modules/settings/compression-review-model.ts')
+  const partial = { ...job, partialFrames: 42 }
+  assert.match(describeSavings({ job: partial, outputAvailable: true }).blockedReason, /cannot replace/)
+  const html = renderToStaticMarkup(createElement(exported.CompressionReview, { job: partial, onClose() {}, onChanged() {} }))
+  assert.match(html, /Partial recovery: 42 verified frames/)
+  assert.match(html, /Partial recovery cannot replace the original/)
+})
+
 test('preview URL scopes the short-lived token to job and side, never a bearer token', () => {
   const { compressionPreviewUrl } = exported
   assert.match(

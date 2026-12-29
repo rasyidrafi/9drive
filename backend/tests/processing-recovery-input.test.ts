@@ -1,88 +1,138 @@
-import { test } from 'bun:test'
+import { test, spyOn } from 'bun:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { File, ProcessingJob } from '@prisma/client'
+import type { ProcessingJob } from '@prisma/client'
 
 Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4) })
-const { prisma } = require('../src/config/prisma.js')
-const { enqueueRendition, renditionVersion } = require('../src/modules/renditions/queue.js')
-const { sourceVersion } = require('../src/modules/media/version.js')
-const { assertStagedRenditionAllowed } = require('../src/modules/workers/processing-source.js')
+const { prisma } = await import('../src/config/prisma.js')
+const { sourceVersion } = await import('../src/modules/media/version.js')
+const { encryptText } = await import('../src/utils/crypto.js')
+const { prepareSource, processingSource, registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
+const { processingDir } = await import('../src/modules/workers/processing-store.js')
+const id = '00000000-0000-4000-8000-000000000001'
+const digest = 'a'.repeat(64)
+const file = () => ({ id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 's3',
+  providerFileId: 'original', mimeType: 'image/jpeg', sizeBytes: 3n, checksum: null, compressedVersion: null,
+  status: 'active', deletedAt: null, connectedAccount: { id: 'account', userId: 'owner', status: 'connected', provider: 's3' } })
 
-const file = { id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 'google_drive',
-  providerFileId: 'provider-file', mimeType: 'image/jpeg', sizeBytes: 3n, checksum: 'checksum',
-  status: 'active', deletedAt: null, connectedAccount: { id: 'account', userId: 'owner', status: 'connected' } } as unknown as File
-
-test('queued staged rendition and frame inputs recheck recovery and reject unidentified legacy frames', async () => {
+type FileFixture = ReturnType<typeof file>
+async function fixture(run: (state: { current: FileFixture; restricted: boolean; etag: string; bytes: number; heads: number }) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'processing-recovery-'))
-  const oldRoot = process.env.RENDITION_ROOT
-  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findFile = prisma.file.findFirst
-  const findJob = prisma.mediaRecoveryJob.findFirst
+  const oldRoot = process.env.RENDITION_ROOT, oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
+  const originalFile = prisma.file.findFirst, originalRecovery = prisma.mediaRecoveryJob.findFirst, originalConfig = prisma.s3StorageConfig.findFirstOrThrow
+  const state = { current: file(), restricted: false, etag: '"etag-v1"', bytes: 3, heads: 0 }
   process.env.RENDITION_ROOT = root
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  let restricted = false
-  prisma.file.findFirst = async () => file
-  prisma.mediaRecoveryJob.findFirst = async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null
-  try {
-    await enqueueRendition(file)
-    const rendition = { userId: 'owner', task: 'image.rendition', inputBytes: 3n,
-      params: { renditionVersion: renditionVersion(file) } } as unknown as ProcessingJob
-    const frame = { ...rendition, task: 'video.frame', params: { sourceId: file.id, sourceVersion: sourceVersion(file) } } as ProcessingJob
-    await assertStagedRenditionAllowed(rendition)
-    await assertStagedRenditionAllowed(frame)
-    restricted = true
-    for (const job of [rendition, frame]) {
-      await assert.rejects(assertStagedRenditionAllowed(job), (error: any) => error.code === 'PREVIEW_UNAVAILABLE')
-    }
-    restricted = false
-    await assert.rejects(assertStagedRenditionAllowed({ ...frame, params: {} }))
-    await assert.rejects(assertStagedRenditionAllowed({ ...rendition, userId: 'other' }))
-    await assert.rejects(assertStagedRenditionAllowed({ ...rendition, params: { renditionVersion: '../bad' } }))
-  } finally {
-    prisma.file.findFirst = findFile
-    prisma.mediaRecoveryJob.findFirst = findJob
-    if (oldRoot === undefined) delete process.env.RENDITION_ROOT
-    else process.env.RENDITION_ROOT = oldRoot
-    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
+  const encrypted = encryptText('fixture')
+  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ region: 'us-east-1', endpoint: 'https://storage.example.test',
+    forcePathStyle: true, bucket: 'fixture', accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted }))
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: any) => {
+    const current = state.current
+    return current.id === where.id && current.userId === where.userId && current.status === where.status &&
+      current.deletedAt === where.deletedAt && current.provider === where.provider ? current : null
+  })
+  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => state.restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null)
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    state.heads++
+    const key = command.input.Key!
+    const artifact = key.startsWith('.9drive-private/')
+    return { ETag: state.etag, ContentLength: state.bytes, ContentType: artifact ? 'image/webp' : 'image/jpeg',
+      ...(artifact && { ChecksumSHA256: Buffer.from(digest, 'hex').toString('base64') }), $metadata: { httpStatusCode: 200 } }
+  }) as typeof S3Client.prototype.send)
+  try { await mkdir(processingDir(id), { recursive: true }); await run(state) }
+  finally {
+    discardPreviewCheck(id); send.mockRestore()
+    Reflect.set(prisma.file, 'findFirst', originalFile); Reflect.set(prisma.mediaRecoveryJob, 'findFirst', originalRecovery)
+    Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
+    if (oldRoot === undefined) delete process.env.RENDITION_ROOT; else process.env.RENDITION_ROOT = oldRoot
+    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS; else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
     await rm(root, { recursive: true, force: true })
   }
+}
+const job = (overrides: Record<string, unknown> = {}) => ({ id, task: 'image.rendition', userId: 'owner', inputBytes: 3n,
+  leaseExpiresAt: new Date(Date.now() + 60_000), ...overrides }) as ProcessingJob
+const ref = (current: FileFixture) => ({ id: current.id, version: sourceVersion(current as never), size: 3 })
+
+test('direct source preparation records metadata only and revalidates recovery, version and provider proof', async () => {
+  await fixture(async state => {
+    const check = await prepareSource(id, { userId: 'owner', inputBytes: 3n, ref: ref(state.current), signal: new AbortController().signal })
+    const record = JSON.parse(await readFile(path.join(processingDir(id), 'source.json'), 'utf8'))
+    assert.deepEqual(record, { id: 'file', version: sourceVersion(state.current as never), etag: '"etag-v1"' })
+    assert.equal((await processingSource(job()))?.file.providerFileId, 'original')
+    await check()
+    state.restricted = true
+    await assert.rejects(check, { code: 'PREVIEW_UNAVAILABLE' })
+    await assert.rejects(processingSource(job()), { code: 'PREVIEW_UNAVAILABLE' })
+    state.restricted = false
+    state.etag = '"etag-v2"'
+    await assert.rejects(check, { code: 'RENDITION_SOURCE_CHANGED' })
+    state.etag = '"etag-v1"'
+    state.current = { ...state.current, providerFileId: 'replaced' }
+    await assert.rejects(check, { code: 'RENDITION_SOURCE_CHANGED' })
+    await assert.rejects(processingSource(job()), { code: 'RENDITION_SOURCE_CHANGED' })
+  })
+})
+
+test('direct source rejects wrong owner, deleted files, account revocation and unsupported provider', async () => {
+  await fixture(async state => {
+    await prepareSource(id, { userId: 'owner', inputBytes: 3n, ref: ref(state.current), signal: new AbortController().signal })
+    await assert.rejects(processingSource(job({ userId: 'other' })), { code: 'RENDITION_SOURCE_CHANGED' })
+    const original = state.current
+    for (const changed of [
+      { ...original, status: 'deleted' }, { ...original, deletedAt: new Date() },
+      { ...original, provider: 'google_drive' }, { ...original, connectedAccount: { ...original.connectedAccount, status: 'revoked' } },
+      { ...original, sizeBytes: 4n },
+    ]) {
+      state.current = changed as FileFixture
+      await assert.rejects(processingSource(job()))
+    }
+  })
+})
+
+test('AI and people preview tickets require a current registered producer and verified bounded receipt', async () => {
+  await fixture(async state => {
+    state.bytes = 42
+    const preview = { key: `.9drive-private/processing/${id}/frame-0.webp/${digest}`, bytes: 42, digest, mime: 'image/webp' as const }
+    const check = await prepareSource(id, { userId: 'owner', inputBytes: 42n,
+      ref: { ...ref(state.current), size: 42, preview }, signal: new AbortController().signal })
+    assert.equal(state.heads, 1)
+    const personJob = job({ task: 'people.thumbnail', inputBytes: 42n })
+    await assert.rejects(processingSource(personJob), { code: 'RENDITION_SOURCE_CHANGED' })
+    let allowed = true
+    registerPreviewCheck(id, async () => { if (!allowed) throw new Error('revoked') })
+    const source = await processingSource(personJob)
+    assert.deepEqual(source?.preview, preview)
+    await check()
+    allowed = false
+    await assert.rejects(processingSource(personJob), /revoked/)
+    allowed = true
+    registerPreviewCheck(id, async () => { discardPreviewCheck(id) })
+    await assert.rejects(processingSource(personJob), { code: 'RENDITION_SOURCE_CHANGED' })
+    registerPreviewCheck(id, async () => {})
+    await assert.rejects(processingSource(job({ task: 'ai.preview', inputBytes: 42n })), { code: 'RENDITION_SOURCE_CHANGED' })
+    state.restricted = true
+    await assert.rejects(processingSource(personJob), { code: 'PREVIEW_UNAVAILABLE' })
+  })
 })
 
 
-test('provider source is revalidated after a recovery decision changes', async () => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'processing-provider-recovery-'))
-  const oldRoot = process.env.RENDITION_ROOT
-  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findFile = prisma.file.findFirst
-  const findJob = prisma.mediaRecoveryJob.findFirst
-  process.env.RENDITION_ROOT = root
-  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  const s3file = { ...file, provider: 's3', connectedAccount: { id: 'account', userId: 'owner', status: 'connected', provider: 's3' } }
-  let restricted = false
-  prisma.file.findFirst = async () => s3file
-  prisma.mediaRecoveryJob.findFirst = async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null
-  const { processingDir } = require('../src/modules/workers/processing-store.js')
-  const { processingSource } = require('../src/modules/workers/processing-source.js')
-  const id = '00000000-0000-4000-8000-000000000001'
-  const job = { id, userId: 'owner', inputBytes: 3n, leaseExpiresAt: new Date(Date.now() + 60_000) } as ProcessingJob
-  try {
-    await mkdir(processingDir(id), { recursive: true })
-    await writeFile(path.join(processingDir(id), 'source.json'), JSON.stringify({ id: file.id, version: sourceVersion(s3file), etag: 'etag' }))
-    assert.ok(await processingSource(job))
-    restricted = true
-    await assert.rejects(processingSource(job), (error: any) => error.code === 'PREVIEW_UNAVAILABLE')
-  } finally {
-    prisma.file.findFirst = findFile
-    prisma.mediaRecoveryJob.findFirst = findJob
-    if (oldRoot === undefined) delete process.env.RENDITION_ROOT
-    else process.env.RENDITION_ROOT = oldRoot
-    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
-    await rm(root, { recursive: true, force: true })
-  }
+test('unidentified or byte-based legacy sources cannot become direct input tickets', async () => {
+  await fixture(async state => {
+    assert.equal(await processingSource(job()), null)
+    const metadata = path.join(processingDir(id), 'source.json')
+    for (const value of [
+      'legacy media bytes',
+      JSON.stringify({ id: state.current.id, version: sourceVersion(state.current as never) }),
+      JSON.stringify({ id: state.current.id, version: sourceVersion(state.current as never), etag: '"etag"', data: 'base64-media' }),
+    ]) {
+      await writeFile(metadata, value)
+      await assert.rejects(processingSource(job()))
+    }
+    assert.equal(state.heads, 0)
+  })
 })

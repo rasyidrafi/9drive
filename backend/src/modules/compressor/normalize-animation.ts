@@ -1,7 +1,7 @@
 import sharp, { type Metadata } from 'sharp'
-import { decodeImage, decodeImageBatch, imageBatchSize, type DecodedImage } from '../compression/validate-image-decode.js'
+import { decodeImage, decodeImageBatch, imageBatchSize, type DecodedImage, type RasterInput } from '../compression/validate-image-decode.js'
 import { unsafe } from '../compression/validate-io.js'
-import { maxImageBytes } from '../compression/policy.js'
+import { maxBufferedImageBytes } from '../compression/policy.js'
 
 const tagBytes = 4
 const chunkHeader = 8
@@ -69,7 +69,7 @@ async function encodeFrame({ width, height }: DecodedImage, { pixels, delay }: {
   return chunk('ANMF', Buffer.concat([header, framePayload(encoded)]))
 }
 
-export async function normalizeAnimation(bytes: Buffer, { meta, pages, signal }: { meta: Metadata; pages: number; signal: AbortSignal }) {
+export async function normalizeAnimation(bytes: RasterInput, { meta, pages, signal }: { meta: Metadata; pages: number; signal: AbortSignal }) {
   const source = await decodeImage({ bytes, expected: meta.format, frames: pages, signal })
   const delays = source.meta.delay
   if (!delays || delays.length !== pages) unsafe()
@@ -84,7 +84,7 @@ export async function normalizeAnimation(bytes: Buffer, { meta, pages, signal }:
       signal.throwIfAborted()
       const frame = await encodeFrame(source, { pixels: pixels.subarray(index * frameBytes, (index + 1) * frameBytes), delay: delays[page + index] })
       outputBytes += frame.length
-      if (BigInt(outputBytes) > maxImageBytes) throw Object.assign(new Error('Animation too large'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
+      if (BigInt(outputBytes) > maxBufferedImageBytes) throw Object.assign(new Error('Animation too large'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
       chunks.push(frame)
     }
   }

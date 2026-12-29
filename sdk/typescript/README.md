@@ -18,15 +18,16 @@ const job = await client.claim(signal)
 if (job) {
   // Download and encode the leased input, renewing while work is in progress.
   // Declare output with openOutput, upload bounded chunks with putOutput,
-  // reconcile the acknowledged offset, then complete or fail.
+  // Reconcile the offset, verifyOutput, then send the source and output proofs.
 }
 ```
 
 For media, advertise `{formats, concurrency}`, request byte ranges with
 `input(job, signal, {start, end})`, and publish the WebP with `mediaResult`.
 For compression, advertise `{tasks, concurrency}` and use `openOutput` and
-`putOutput` with the server's acknowledged offset; `complete` queues trusted
-validation, not final acceptance. For AI, register with concrete grants, open
+`putOutput` with the server's acknowledged offset. Call `verifyOutput(job, {bytes, digest}, signal)`
+to read the staged output directly and verify SHA-256. Send `{sourceDigest, outputDigest, repaired, normalized, partialFrames?}`
+to `complete` only after local media validation. For AI, register with concrete grants, open
 a session with the long-lived credential, then call `setToken` with the session
 access token; heartbeat capabilities can be `{}`. Renew sessions before expiry.
 AI bearer requests require `X-AI-Schema-Version: 4`, sent by the client. Registration and heartbeat keep `protocolVersion: 2` and send `aiSchemaVersion: 4`,
@@ -41,14 +42,12 @@ on an open-task claim is rejected. The client does not validate profile-specific
 result content. Consult the actual v2 routes and
 `contracts/worker/v2/AI.md` for task-specific result and input contracts.
 
-This low-level API does **not** run handlers, renew leases, reconcile uploads,
-or validate downloaded data. `input` and `taxonomy` return raw responses: callers
-must consume or cancel them, bound their sizes, validate status and media type,
-and for media ranges verify `206`, `Content-Range`, encoding and exact byte
-count; for compression verify the exact claimed length. AI input is either a
-bounded WebP or a bounded JSON frame envelope. Never log tokens, leases, inputs,
-results or raw errors. Abort and discard work on lease loss; use timeouts and
-backoff. Credentials are header-only, redirects are rejected, and HTTPS is
+The worker renews leases and runs its own handlers. Consume or cancel responses from `input` and `taxonomy`.
+Media and compression inputs come directly from signed S3 URLs. Verify the exact streamed length against the claim
+or requested range and hash the source locally. AI workers use `frames(job, signal)` for bounded WebP previews.
+The SDK verifies the length, digest and WebP structure of every frame. `input` accepts single-frame AI jobs.
+Never log tokens, leases, inputs, results or raw errors. Abort and discard work on lease loss. Use timeouts and backoff.
+Credentials are header-only, redirects are rejected, and HTTPS is
 required except for loopback and the internal `backend` host. AI requires HTTPS
 unless `allowInsecureAi: true` is explicitly supplied for these local hosts or
 the internal `frontend` host. Use the processing
@@ -67,17 +66,22 @@ The package covers both sides of integration:
 
 Base URL: the deployment origin and optional prefix followed by `/worker/v2/processing`. Pass either the origin/prefix or the full namespace URL to the client; the namespace path is normalized.
 
-Every request authenticates with `Authorization: Bearer <token>`. Job requests also send `X-Worker-Lease: <leaseToken>`.
+Every API request authenticates with `Authorization: Bearer <token>`. Job requests also send `X-Worker-Lease: <leaseToken>`.
 
 | Operation | Request | Body / response |
 |---|---|---|
 | Heartbeat | `POST /heartbeat` | `{ protocolVersion: 2, capabilities: { tasks: string[], concurrency: 1..8, resources?: object, capabilities?: object } }` → `{}` |
 | Claim | `POST /claim` | `{}` → `{ job: null \| { id, task, leaseToken, params, inputBytes: string } }` |
-| Input | `GET /jobs/:id/input` | raw streaming body with exact `inputBytes` |
-| Output | `PUT /jobs/:id/output/:name` | raw streaming flat file with exact `Content-Length` → `{}` |
+| Input | `GET /jobs/:id/input` | signed HTTPS ticket, followed by a direct GET with exact `inputBytes` |
+| Output | `POST /jobs/:id/output/:name` | JSON sign request, direct conditional S3 PUT, JSON acknowledgement |
 | Renew | `POST /jobs/:id/renew` | `{ progressPercent?: 0..100, etaSeconds?: 1..604800 }` → `{}` |
 | Complete | `POST /jobs/:id/complete` | `{ result: object }` → `{}` |
 | Fail | `POST /jobs/:id/fail` | `{}` → `{}` |
+
+Storage requests omit API credentials and reject redirects. Processing and media uploads use conditional creates.
+An HTTP 412 response triggers reconciliation. A 202 acknowledgement requires an ETag-bound readback and digest
+verification before the final acknowledgement. Only 204 completes the receipt. Grouping jobs exchange bounded
+metadata in the claim and completion and transfer no files.
 
 Lease TTL is 120 seconds. Heartbeats run every 15 seconds by default; running jobs renew their own leases every 40 seconds by default. A lost or uncertain renewal aborts only that job's engine signal and never reports completion or failure.
 

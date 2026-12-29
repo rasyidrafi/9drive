@@ -1,18 +1,18 @@
 import type { File, MediaJob, MediaPolicy } from '@prisma/client'
 import { workerTransaction } from '../workers/runtime.js'
-import { assertWorker, builtinStatus } from './auth.js'
+import { assertWorker } from './auth.js'
 import { profileVersion } from './profile.js'
 import { taskFor } from './queue.js'
-import { addMs, databaseTime, denied, grantLease, isBuiltin, isCurrentJobSource, lockWorker, recoverExpired, type Tx } from './scheduler-lease.js'
-import { builtinTaskSlots, formats, FRESH_MS, hasCooldown, isReady, MAX_ATTEMPTS, nextCandidates, PAGE_SIZE, permitted, preferenceContext, routing, supports, type Candidate } from './scheduler-routing.js'
-import { isMediaTask, mediaGrants, mediaTasks, type MediaClaim, type MediaTask, type WorkerIdentity } from './types.js'
+import { addMs, databaseTime, denied, grantLease, isCurrentJobSource, lockWorker, recoverExpired, type Tx } from './scheduler-lease.js'
+import { formats, FRESH_MS, hasCooldown, MAX_ATTEMPTS, nextCandidates, PAGE_SIZE, permitted, routing, supports, type Candidate } from './scheduler-routing.js'
+import { isMediaTask, mediaGrants, type MediaClaim, type MediaTask, type WorkerIdentity } from './types.js'
 import { sourceVersion } from './version.js'
 
 export { checkLease, fail, renew, resetFailures } from './scheduler-lease.js'
 
 type Id = { id: string }
 type Capacity = { tasks: MediaTask[]; available: string[]; capacity: number }
-type ClaimSearch = { worker: WorkerIdentity; builtin: boolean; now: Date; tasks: MediaTask[]; available: string[] }
+type ClaimSearch = { worker: WorkerIdentity; now: Date; tasks: MediaTask[]; available: string[] }
 type ClaimTurn = { result: MediaClaim | null; nextCursor?: Candidate | null }
 
 const MAX_CLAIM_CURSORS = 1024
@@ -22,19 +22,13 @@ const cursors = new Map<string, { after: Candidate; seenAt: number }>()
 async function policyLock(tx: Tx, userId: string): Promise<MediaPolicy> {
   /* WHY: Lock even an absent policy so a concurrent admin change cannot race a lease granted under defaults. */
   await tx.$executeRaw`
-    INSERT INTO media_policies (userId) VALUES (${userId})
+    INSERT INTO media_policies (userId, imageRouting, videoRouting) VALUES (${userId}, 'external-only', 'external-only')
     ON DUPLICATE KEY UPDATE userId = VALUES(userId)
   `
   return await tx.mediaPolicy.findUniqueOrThrow({ where: { userId } })
 }
 
-async function workerCapacity(tx: Tx, { worker, now, builtin }: Pick<ClaimSearch, 'worker' | 'now' | 'builtin'>): Promise<Capacity | null> {
-  if (builtin) {
-    const state = builtinStatus()
-    const runtime = await tx.mediaRuntime.findUniqueOrThrow({ where: { id: 'builtin' } })
-    if (!state.online || hasCooldown(runtime.cooldownUntil, now)) return null
-    return { tasks: [...mediaTasks], available: formats(state.formats), capacity: state.capacity }
-  }
+async function workerCapacity(tx: Tx, { worker, now }: Pick<ClaimSearch, 'worker' | 'now'>): Promise<Capacity | null> {
   const row = await tx.registeredWorker.findUnique({ where: { id: worker.id }, select: {
     grants: true, mediaHeartbeatAt: true, mediaCooldownUntil: true, mediaFormats: true, mediaCapacity: true, maxConcurrency: true,
   } })
@@ -49,16 +43,13 @@ async function workerCapacity(tx: Tx, { worker, now, builtin }: Pick<ClaimSearch
 async function claimSearch(tx: Tx, worker: WorkerIdentity): Promise<ClaimSearch | null> {
   await lockWorker(tx, worker)
   const now = await databaseTime(tx)
-  const builtin = isBuiltin(worker)
-  const limits = await workerCapacity(tx, { worker, now, builtin })
+  const limits = await workerCapacity(tx, { worker, now })
   if (!limits || limits.capacity <= 0 || !limits.available.length) return null
   const active = await tx.mediaJob.groupBy({ by: ['task'],
     where: { workerId: worker.id, status: 'leased', leaseExpiresAt: { gt: now } }, _count: { _all: true } })
   if (active.reduce((count, row) => count + row._count._all, 0) >= limits.capacity) return null
-  const tasks = builtin
-    ? limits.tasks.filter(task => (active.find(row => row.task === task)?._count._all ?? 0) < builtinTaskSlots(task))
-    : limits.tasks
-  return tasks.length ? { worker, builtin, now, tasks, available: limits.available } : null
+  const tasks = limits.tasks
+  return tasks.length ? { worker, now, tasks, available: limits.available } : null
 }
 
 async function candidatePage(tx: Tx, search: ClaimSearch): Promise<Candidate[]> {
@@ -94,27 +85,21 @@ async function claimLockedCandidate(tx: Tx, { candidate, search }: { candidate: 
   const job = await tx.mediaJob.findUnique({ where: { id: candidate.id }, include: { file: true } })
   const policy = await policyLock(tx, candidate.userId)
   const time = await databaseTime(tx)
-  const { worker, builtin, tasks, available } = search
+  const { worker, tasks, available } = search
   if (!isClaimableJob(job, { candidate, tasks, time })) return null
   const current = routing(policy, job.task)
-  if (!current.enabled || !permitted(current.route, { builtin, id: worker.id }) || !supports(available, job.file.mimeType)) return null
+  if (!current.enabled || !permitted(current.route, worker.id) || !supports(available, job.file.mimeType)) return null
   if (!isCurrentJobSource(job)) return null
-  const profile = { userId: job.userId, task: job.task, mimeType: job.file.mimeType, route: current.route, availableAt: job.availableAt }
-  /* WHY: Re-read preference after locking the candidate, before granting the lease. */
-  const state = await preferenceContext(tx, { builtin, page: [profile], now: time })
-  if (!isReady(profile, { builtin, state, now: time })) return null
   return await grantLease(tx, { worker, job })
 }
 
 async function claimPage(tx: Tx, search: ClaimSearch): Promise<ClaimTurn> {
   const page = await candidatePage(tx, search)
   if (!page.length) return { result: null, nextCursor: null }
-  const { builtin, now } = search
-  const state = await preferenceContext(tx, { builtin, page, now })
   const sources = await tx.file.findMany({ where: { id: { in: page.map(candidate => candidate.fileId) } } })
   const byId = new Map(sources.map(file => [file.id, file]))
   for (const candidate of page) {
-    if (!isReady(candidate, { builtin, state, now }) || !hasCandidateSource(byId.get(candidate.fileId), candidate)) continue
+    if (candidate.availableAt > search.now || !hasCandidateSource(byId.get(candidate.fileId), candidate)) continue
     if (!await lockCandidateFile(tx, candidate)) continue
     const result = await claimLockedCandidate(tx, { candidate, search })
     return result ? { result, nextCursor: null } : { result: null }

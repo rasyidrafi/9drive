@@ -12,21 +12,21 @@ test('publication and observation IDs never invalidate a crop; owner, file and p
     assert.notEqual(cropIdentityKey(a), cropIdentityKey({ ...b, ...change }))
 })
 
-test('bounded video verification does not enable whole-file staging', async () => {
-  Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
-    VIDEO_FACE_ANALYSIS_ENABLED: 'true', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4) })
-  const { sourceVersion } = await import('../../src/modules/media/version.js')
-  const { canStreamVideoDigest, hasVerifiedPeopleSource } = await import('../../src/modules/ai/verified-people-source.js')
-  const file = { id: 'file', provider: 's3', userId: 'owner', connectedAccountId: 'account', providerFileId: 'key',
-    sizeBytes: 220_000_000n, contentSha256: 'a'.repeat(64), checksum: null, mimeType: 'video/mp4', compressedVersion: '' }
-  file.compressedVersion = sourceVersion(file)
-  assert.equal(canStreamVideoDigest(file), true)
-  assert.equal(hasVerifiedPeopleSource(file), false)
-  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: null }), true)
-  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: 'outdated' }), false)
-  assert.equal(canStreamVideoDigest({ ...file, compressedVersion: null, mimeType: 'image/webp' }), false)
-  assert.equal(canStreamVideoDigest({ ...file, contentSha256: null }), false)
-  file.sizeBytes = 268_435_457n
-  file.compressedVersion = sourceVersion(file)
-  assert.equal(canStreamVideoDigest(file), false)
+test('different encoded frames produce different crop identities and receipt keys', async () => {
+  const { default: sharp } = await import('sharp')
+  const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
+  const { getPublishedCanonicalPreview } = await import('../../src/modules/ai/canonical-preview.js')
+  const red = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'red' } }).webp().toBuffer()
+  const blue = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).webp().toBuffer()
+  const digest = frameDigest(red)
+  const otherDigest = frameDigest(blue)
+  const base = { userId: 'owner', fileId: 'video', sourceVersion: 'source', digest, box: [0, 0, 1, 1] }
+  assert.notEqual(cropIdentityKey(base), cropIdentityKey({ ...base, digest: otherDigest }))
+  const key = `.9drive-private/processing/11111111-2222-4333-8444-555555555555/frame-0.webp/${digest}`
+  const db = { aiCanonicalPreview: { findFirst: async ({ where }: any) =>
+    where.userId === base.userId && where.fileId === base.fileId && where.digest === digest
+      ? { digest, objectKey: key, sizeBytes: red.length } : null } }
+  assert.deepEqual(await getPublishedCanonicalPreview(db as never, base), { key, digest, bytes: red.length, mime: 'image/webp' })
+  assert.equal(await getPublishedCanonicalPreview(db as never, { ...base, digest: otherDigest }), null)
+  assert.equal(await getPublishedCanonicalPreview(db as never, { ...base, userId: 'other' }), null)
 })

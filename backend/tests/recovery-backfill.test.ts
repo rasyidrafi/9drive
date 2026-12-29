@@ -44,11 +44,11 @@ test.skipIf(!database)('backfill enrolls provable sources, preserves existing ve
     const stale = await create('google_drive', 'c'.repeat(32), null)
     await prisma.file.update({ where: { id: stale.id }, data: { checksum: 'd'.repeat(32) } })
     await backfillRecoveryFailures({ limit: 20 })
-    for (const file of [google, s3]) {
+    for (const file of [unknown, s3]) {
       assert.ok((await prisma.file.findUniqueOrThrow({ where: { id: file.id } })).verifyAfter)
       assert.equal((await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: file.id } })).status, 'WAITING_SOURCE')
     }
-    for (const file of [unknown, badGoogle, invalidDigest]) {
+    for (const file of [invalidDigest]) {
       const job = await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: file.id } })
       assert.equal(job.status, 'UNAVAILABLE')
       assert.equal(job.reasonCode, 'SOURCE_VERIFICATION_UNAVAILABLE')
@@ -56,9 +56,55 @@ test.skipIf(!database)('backfill enrolls provable sources, preserves existing ve
     }
     assert.equal((await prisma.file.findUniqueOrThrow({ where: { id: pending.id } })).verifyAfter?.getTime(), priorDate.getTime())
     assert.equal((await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: pending.id } })).status, 'WAITING_SOURCE')
-    assert.equal(await prisma.mediaRecoveryJob.count({ where: { fileId: stale.id } }), 0)
+    for (const file of [google, badGoogle, stale]) {
+      assert.equal(await prisma.mediaRecoveryJob.count({ where: { fileId: file.id } }), 0)
+      assert.equal((await prisma.file.findUniqueOrThrow({ where: { id: file.id } })).verifyAfter, null)
+    }
     await backfillRecoveryFailures({ limit: 20 })
-    assert.equal(await prisma.mediaRecoveryJob.count({ where: { userId: owner.id } }), 6)
+    assert.equal(await prisma.mediaRecoveryJob.count({ where: { userId: owner.id } }), 4)
+  } finally {
+    await prisma.user.delete({ where: { id: owner.id } })
+  }
+})
+
+test.skipIf(!database)('release retry preserves worker plans and ignores changed, completed, unverified and no-savings jobs', async () => {
+  const { retryBeforeUpgrade } = await import('../src/modules/compression/recovery-retry.js')
+  const owner = await prisma.user.create({ data: { name: 'test', email: randomUUID()+'@example.test', passwordHash: 'test' } })
+  try {
+    const account = await prisma.connectedAccount.create({ data: { userId: owner.id, provider: 's3',
+      providerAccountId: randomUUID(), email: 'test@example.test', scopes: [] } })
+    const workerPlan = JSON.stringify({ pinned: true, preferences: [{ workerId: randomUUID(), profileId: 'default' }] })
+    await prisma.compressionPolicy.create({ data: { userId: owner.id, mode: 'replace' } })
+    const create = async (code: string, status = 'skipped') => {
+      const image = code === 'RESOURCE_LIMIT_EXCEEDED'
+      const file = await prisma.file.create({ data: { userId: owner.id, connectedAccountId: account.id, provider: 's3',
+        providerFileId: randomUUID(), name: 'fixture', mimeType: image ? 'image/webp' : 'video/mp4',
+        sizeBytes: 1_000_000n, contentSha256: 'a'.repeat(64) } })
+      return await prisma.compressionJob.create({ data: { fileId: file.id, userId: owner.id, sourceVersion: sourceVersion(file),
+        task: image ? 'image.compress' : 'video.compress', mode: 'replace', status, originalBytes: file.sizeBytes,
+        workerPlan, mimeType: file.mimeType, errorCode: code } })
+    }
+    const image = await create('RESOURCE_LIMIT_EXCEEDED')
+    const video = await create('RECOVERY_FAILED')
+    const changed = await create('RECOVERY_FAILED')
+    const unverified = await create('RECOVERY_FAILED')
+    const completed = await create('RECOVERY_FAILED', 'completed')
+    const saved = await create('INSUFFICIENT_SAVINGS')
+    await prisma.file.update({ where: { id: changed.fileId }, data: { providerFileId: randomUUID() } })
+    await prisma.file.update({ where: { id: unverified.fileId }, data: { pendingSha256: 'b'.repeat(64) } })
+    const cutoff = new Date(Date.now() + 1_000)
+    assert.equal(await retryBeforeUpgrade(video.id, video.updatedAt), false)
+    for (const job of [image, video]) {
+      assert.equal(await retryBeforeUpgrade(job.id, cutoff), true)
+      assert.equal(await retryBeforeUpgrade(job.id, cutoff), false)
+      const current = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id } })
+      assert.equal(current.status, 'queued')
+      assert.equal(current.workerPlan, workerPlan)
+      assert.equal(current.errorCode, null)
+      assert.equal((await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: job.fileId } })).status, 'QUEUED')
+    }
+    for (const job of [changed, unverified, completed, saved]) assert.equal(await retryBeforeUpgrade(job.id, cutoff), false)
+    assert.equal(await prisma.mediaRecoveryJob.count({ where: { userId: owner.id } }), 2)
   } finally {
     await prisma.user.delete({ where: { id: owner.id } })
   }

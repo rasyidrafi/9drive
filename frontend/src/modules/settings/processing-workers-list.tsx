@@ -1,4 +1,3 @@
-import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { CompressionJobTime as ProcessingTime } from './compression-job-presentation'
@@ -60,42 +59,6 @@ function ProcessingWorkerDetails({ state }: { state: ProcessingWorkerState }) {
         />
       </div>
     </details>
-  )
-}
-
-export function ProcessingBuiltinSection({
-  state,
-}: {
-  state: ProcessingWorkerState | null
-}) {
-  if (state === null) return null
-  const tasks = state.advertisedTasks.length > 0 ? state.advertisedTasks : state.grants
-  return (
-    <section
-      className="settings-processing-section"
-      aria-labelledby="processing-builtin-title"
-    >
-      <div className="storage-row">
-        <div className="settings-processing-heading">
-          <SettingsSectionTitle id="processing-builtin-title">Built-in worker</SettingsSectionTitle>
-          <p className="storage-meta">
-            {formatProcessingTasks(tasks)} · Capacity {state.concurrency}
-          </p>
-        </div>
-        <span className="settings-processing-status" data-online={state.online}>
-          <span
-            className="settings-processing-dot"
-            data-online={state.online}
-            aria-hidden="true"
-          />
-          {state.online ? 'Online' : 'Offline'}
-        </span>
-      </div>
-      <p className="storage-meta">
-        Heartbeat <ProcessingTime value={state.heartbeatAt} fallback="Never" />
-      </p>
-      <ProcessingWorkerDetails state={state} />
-    </section>
   )
 }
 

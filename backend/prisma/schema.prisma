@@ -178,6 +178,25 @@ model ConnectedAccount {
   @@map("connected_accounts")
 }
 
+// No File relation. The deletion record must survive the transaction that removes its source.
+model PrivateArtifact {
+  id          String    @id @default(uuid()) @db.Char(36)
+  accountId   String    @map("account_id") @db.Char(36)
+  userId      String    @map("user_id") @db.Char(36)
+  fileId      String    @map("file_id") @db.Char(36)
+  objectKey   String    @map("object_key") @db.VarChar(512)
+  digest      String    @db.Char(64)
+  bytes       BigInt
+  verifiedEtag String? @map("verified_etag") @db.VarChar(1024)
+  verifiedVersion String? @map("verified_version") @db.VarChar(1024)
+  deleteAfter DateTime? @map("delete_after")
+
+  @@unique([accountId, objectKey])
+  @@index([userId, fileId])
+  @@index([deleteAfter])
+  @@map("private_artifacts")
+}
+
 model CompressionQuotaRefresh {
   accountId String           @id @map("account_id") @db.Char(36)
   revision  String           @db.Char(36)
@@ -247,6 +266,7 @@ model File {
   providerFileId     String           @map("provider_file_id") @db.VarChar(191)
   name               String           @db.VarChar(255)
   mimeType           String           @map("mime_type") @db.VarChar(191)
+  storageMimeType    String?          @map("storage_mime_type") @db.VarChar(191)
   sizeBytes          BigInt           @map("size_bytes")
   originalSha256     String?          @map("original_sha256") @db.Char(64)
   originalSizeBytes  BigInt?          @map("original_size_bytes")
@@ -303,6 +323,7 @@ model MediaRecoveryJob {
   sourceVersion         String   @map("source_version") @db.Char(64)
   sourceSha256          String?  @map("source_sha256") @db.Char(64)
   sourceBytes           BigInt   @map("source_bytes")
+  previewRestricted     Boolean  @default(false) @map("preview_restricted")
   sourceGeneration      String?  @map("source_generation") @db.VarChar(191)
   policyVersion         Int      @map("policy_version")
   classificationVersion Int     @default(1) @map("classification_version")
@@ -349,7 +370,7 @@ model AiCanonicalPreview {
   fileId        String   @map("file_id") @db.Char(36)
   sourceVersion String   @map("source_version") @db.Char(64)
   digest        String   @db.Char(64)
-  bytes         Bytes    @db.MediumBlob
+  objectKey     String   @map("object_key") @db.VarChar(512)
   sizeBytes     Int      @map("size_bytes")
   createdAt     DateTime @default(now()) @map("created_at")
   expiresAt     DateTime @map("expires_at")
@@ -363,13 +384,13 @@ model AiCanonicalPreview {
   @@map("ai_canonical_previews")
 }
 
-// Active bytes and the latest requested frame share a row, but pending work
+// Active receipt and the latest requested frame share a row, but pending work
 // never replaces the active representation until publication succeeds.
 model ThumbnailOverride {
   fileId             String   @id @db.Char(36)
   file               File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
-  thumbnail          Bytes?   @db.MediumBlob
-  poster             Bytes?   @db.MediumBlob
+  thumbnailReceipt   Json?
+  posterReceipt      Json?
   version            String?  @db.Char(64)
   timestampMs        Float?
   requestId          String?  @db.Char(64)
@@ -454,7 +475,6 @@ model UploadSession {
   s3Parts                  Json?             @map("s3_parts")
   cancelRequestedAt        DateTime?         @map("cancel_requested_at")
   s3UpdatedAt              DateTime?         @map("s3_updated_at")
-  googleSessionUri         String?           @map("google_session_uri") @db.Text
   errorMessage             String?           @map("error_message") @db.Text
   createdAt                DateTime          @default(now()) @map("created_at")
   completedAt              DateTime?         @map("completed_at")
@@ -533,6 +553,7 @@ model AlbumFile {
 }
 
 model MediaJob {
+  sourceEtag String? @db.VarChar(1024)
   queuedAt DateTime @default(now())
   processingFinishedAt DateTime?
   startedAt DateTime?
@@ -553,7 +574,7 @@ model MediaJob {
   leaseHash      String?   @db.Char(64)
   leaseExpiresAt DateTime?
   errorCode      String?   @db.VarChar(48)
-  outputKey      String?   @db.VarChar(128)
+  outputKey      String?   @db.VarChar(256)
   outputBytes    Int?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -568,19 +589,11 @@ model MediaJob {
   @@map("media_jobs")
 }
 
-model MediaRuntime {
-  id            String    @id @db.VarChar(48)
-  cooldownUntil DateTime?
-  failures      Int       @default(0)
-
-  @@map("media_runtime")
-}
-
 model MediaPolicy {
   user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId         String  @id @db.Char(36)
-  imageRouting   String  @default("prefer-external") @db.VarChar(48)
-  videoRouting   String  @default("prefer-external") @db.VarChar(48)
+  imageRouting   String  @default("external-only") @db.VarChar(48)
+  videoRouting   String  @default("external-only") @db.VarChar(48)
   imageEnabled   Boolean @default(true)
   videoEnabled   Boolean @default(true)
   backfillCursor String? @db.Char(36)
@@ -596,17 +609,6 @@ model WorkerPolicy {
   @@map("worker_policies")
 }
 
-model ProcessingBuiltin {
-  id Int @id
-  heartbeatAt DateTime?
-  concurrency Int @default(1)
-  tasks Json?
-  resources Json?
-  capabilities Json?
-
-  @@map("processing_builtin")
-}
-
 model ProcessingJob {
   id String @id @default(uuid()) @db.Char(36)
   userId String @db.Char(36)
@@ -614,7 +616,6 @@ model ProcessingJob {
   task String @db.VarChar(40)
   status String @default("queued") @db.VarChar(20)
   executionMode String @default("external-only") @db.VarChar(24)
-  fallbackAt DateTime @default(now())
   params Json
   result Json?
   inputBytes BigInt
@@ -663,9 +664,6 @@ model RegisteredWorker {
   mediaHeartbeatAt    DateTime?
   mediaOnlineSince    DateTime?
   managedKey          String?   @map("managed_key") @db.VarChar(96)
-  cloudConfig         String?   @map("cloud_config") @db.Text
-  cloudLastRun        DateTime? @map("cloud_last_run")
-  cloudError          String?   @map("cloud_error") @db.VarChar(100)
   id                  String    @id @default(uuid()) @db.Char(36)
   userId              String    @map("user_id") @db.Char(36)
   name                String    @db.VarChar(80)
@@ -1006,7 +1004,9 @@ model AiPeopleThumbnail {
   faceId     String @map("face_id") @db.Char(64)
   identity   String @db.Char(64)
   proof      String @db.Char(64)
-  image      Bytes  @db.MediumBlob
+  objectKey  String @map("object_key") @db.VarChar(512)
+  sizeBytes  Int    @map("size_bytes")
+  digest     String @db.Char(64)
   face       AiPeopleFace @relation(fields: [userId, profileId, faceId], references: [userId, profileId, id], onDelete: Cascade, map: "ai_people_thumbnail_face_fkey")
 
   @@id([userId, profileId, faceId])
@@ -1081,6 +1081,8 @@ model CompressionPolicy {
 }
 
 model CompressionJob {
+  partialFrames Int? @map("partial_frames")
+  workerProof String? @map("worker_proof") @db.Char(64)
   outputModifiedAt DateTime?
   workerPlan String? @db.Text
   priority Int @default(0)
@@ -1149,4 +1151,25 @@ model CompressionObject {
   @@index([state,nextCheck])
   @@index([jobId])
   @@map("compression_objects")
+}
+
+model ArchiveJob {
+  id String @id @default(uuid()) @db.Char(36)
+  userId String @db.Char(36)
+  accountId String @db.Char(36)
+  sources Json
+  totalBytes BigInt
+  status String @default("queued") @db.VarChar(12)
+  leaseHash String? @unique @db.Char(64)
+  leaseUntil DateTime?
+  availableAt DateTime @default(now())
+  expiresAt DateTime
+  digest String? @db.Char(64)
+  outputBytes BigInt?
+  verifiedEtag String? @db.VarChar(1024)
+  verifiedVersion String? @db.VarChar(1024)
+  attempts Int @default(0)
+  @@index([userId,status,availableAt])
+  @@index([expiresAt])
+  @@map("archive_jobs")
 }

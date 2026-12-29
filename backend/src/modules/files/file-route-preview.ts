@@ -6,18 +6,18 @@ import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailVersion } from '../media/delivery.js'
 import { recoveryStatus } from '../recovery/status.js'
 import { lookupRecoveryPresentation } from '../recovery/delivery.js'
-import { deliverMedia, deliverMedium } from '../renditions/delivery.js'
 import { directPlaybackUrl } from '../renditions/direct.js'
+import { deliverMedia, deliverMedium } from '../renditions/delivery.js'
 import { issueOriginalAttachment, issuePreview, resolveOriginalAttachment, resolvePreview } from '../renditions/session.js'
-import { streamProviderFile } from './stream-file.js'
+import { redirectToStorage } from './signed-file.js'
 
 const cacheControl = 'Cache-Control'
 const privateNoStore = 'private, no-store'
 
-export async function streamPreview(req: Request, res: Response) {
+export async function redirectPreview(req: Request, res: Response) {
   res.set(cacheControl, privateNoStore)
   const file = await resolvePreview(String(req.params.token))
-  return await streamProviderFile(file, { range: req.headers.range, res, disposition: 'inline' })
+  return await redirectToStorage(file, { res, disposition: 'inline' })
 }
 
 export async function deliverPreviewAsset(req: Request, res: Response) {
@@ -68,10 +68,6 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
   const { presentation, recoveryState, restricted } = await previewRecovery(file, req.query.recovery === '1')
   const preview = issuePreview(file, user.sessionId)
   const video = file.mimeType.startsWith('video/')
-  const driveUrl =
-    !restricted && video && file.provider === 'google_drive'
-      ? `https://drive.google.com/file/d/${encodeURIComponent(file.providerFileId)}/preview`
-      : undefined
   const directUrl = !restricted && video && file.provider === 's3' ? await directPlaybackUrl(file) : undefined
   return res
     .status(HTTP.CREATED)
@@ -91,7 +87,6 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
         : {}),
       recoveryState,
       animationDelaysMs: restricted ? undefined : file.animationDelaysMs ?? undefined,
-      driveUrl,
       directUrl,
     })
 }
@@ -103,19 +98,18 @@ export async function createOriginalAttachment(req: AuthRequest, res: Response) 
   return res.status(HTTP.CREATED).set(cacheControl, 'no-store').json(issueOriginalAttachment(file, user.sessionId))
 }
 
-export async function streamOriginalAttachment(req: Request, res: Response) {
+export async function redirectOriginalAttachment(req: Request, res: Response) {
   const file = await resolveOriginalAttachment(String(req.params.token))
   res.set(cacheControl, privateNoStore).set('Referrer-Policy', 'no-referrer')
-  return await streamProviderFile(file, { range: req.headers.range, res, disposition: 'attachment' })
+  return await redirectToStorage(file, { res, disposition: 'attachment' })
 }
 
 export async function downloadFile(req: AuthRequest, res: Response) {
   const file = await prisma.file.findFirstOrThrow({
-    where: { id: String(req.params.id), userId: authenticatedUser(req).id },
+    where: { id: String(req.params.id), userId: authenticatedUser(req).id, status: 'active', deletedAt: null, connectedAccount: { status: 'connected' } },
     include: { connectedAccount: true },
   })
-  return await streamProviderFile(file, {
-    range: req.headers.range,
+  return await redirectToStorage(file, {
     res,
     disposition: 'attachment',
   })

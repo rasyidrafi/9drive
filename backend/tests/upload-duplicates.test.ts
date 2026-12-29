@@ -1,11 +1,7 @@
-import { afterEach, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { onTestFinished, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { z } from 'zod'
-import { responseCode } from './response-code.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { Readable } from 'node:stream'
-import { buffer } from 'node:stream/consumers'
-import { S3Client } from '@aws-sdk/client-s3'
 import { once } from 'node:events'
 import type { Prisma } from '@prisma/client'
 import express from 'express'
@@ -146,55 +142,34 @@ test.skipIf(!testDatabase)('ranks indexed matches and returns only the authentic
 })
 
 
-test.skipIf(!testDatabase)('simultaneous resumable uploads reserve one identity, then publish verified bytes across names', async () => {
-  const { encryptText } = await import('../src/utils/crypto.js')
-  const { verifyNextUpload } = await import('../src/modules/uploads/verification-queue.js')
+test.skipIf(!testDatabase)('pending duplicate becomes an original only after worker verification', async () => {
+  const { acceptVerifiedDigest } = await import('../src/modules/uploads/content-verification.js')
   const owner = await createOwner()
-  const { userId, connectedAccountId } = owner
+  const worker = await prisma.registeredWorker.create({ data: { userId: owner.userId, name: 'fixture', status: 'active',
+    grants: [], credentialHash: 'credential', processingGrants: ['image.rendition'] } })
+  const oldWorker = process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID
+  const oldTasks = process.env.MEDIA_RECOVERY_REMOTE_TASKS
+  process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID = worker.id
+  process.env.MEDIA_RECOVERY_REMOTE_TASKS = 'image.recovery'
+  onTestFinished(() => {
+    if (oldWorker === undefined) delete process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID
+    else process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID = oldWorker
+    if (oldTasks === undefined) delete process.env.MEDIA_RECOVERY_REMOTE_TASKS
+    else process.env.MEDIA_RECOVERY_REMOTE_TASKS = oldTasks
+  })
   const session = await prisma.userSession.create({ data: {
-    userId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    userId: owner.userId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
   } })
-  await prisma.storageAccount.create({ data: { connectedAccountId } })
-  await prisma.s3StorageConfig.create({ data: { ...owner, name: 'Fixture', bucket: 'fixture', region: 'us-east-1',
-    accessKeyIdEncrypted: encryptText('unused'), secretAccessKeyEncrypted: encryptText('unused') } })
-  const bytes = Buffer.from('upload identity test')
-  const sha256 = createHash('sha256').update(bytes).digest('hex')
-  let stored: Buffer | undefined
-  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: { input: { Body: Readable } }) => {
-    const meta = { $metadata: { httpStatusCode: 200 }, ETag: '"test"', ContentLength: bytes.length, ContentType: 'text/plain' }
-    switch (command.constructor.name) {
-      case 'PutObjectCommand': stored = await buffer(command.input.Body); return meta
-      case 'HeadObjectCommand': return meta
-      case 'GetObjectCommand': assert.ok(stored); return { ...meta, Body: Readable.from([stored]) }
-      case 'ListObjectsV2Command': return { ...meta, Contents: [] }
-      default: throw new Error(command.constructor.name)
-    }
-  })
-  const origin = await serve()
-  const token = signAccessToken({ sub: userId, sid: session.id })
-  const headers = { Authorization: `Bearer ${token}` }
-  const post = (path: string, body: unknown) => fetch(`${origin}/${path}`, {
-    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  })
-  const init = (fileName: string, allowDuplicate = false) => post('resumable/init', {
-    fileName, mimeType: 'text/plain', sha256, sizeBytes: String(bytes.length), allowDuplicate,
-  })
-  const [accepted, rejected] = (await Promise.all([init('a.txt'), init('b.txt')])).sort((a,b) => a.status - b.status)
-  assert.deepEqual([accepted.status, rejected.status], [201, 409])
-  assert.equal(await responseCode(rejected), 'UPLOAD_IN_PROGRESS')
-  const { sessionId } = z.object({ sessionId: z.string() }).parse(await accepted.json())
-  const upload = await fetch(`${origin}/resumable/chunk/${sessionId}`, {
-    method: 'PUT', headers: { ...headers, 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }, body: bytes,
-  })
-  assert.equal(upload.status, 201)
+  const sha256 = createHash('sha256').update('upload identity test').digest('hex')
+  const file = await prisma.file.create({ data: { ...owner, provider: 's3', providerFileId: randomUUID(),
+    name: 'a.txt', mimeType: 'text/plain', sizeBytes: 20n, pendingSha256: sha256, verifyAfter: new Date() } })
+  const post = await duplicateLookup()
+  const token = signAccessToken({ sub: owner.userId, sid: session.id })
   const lookup = async () => z.object({ matches: z.array(z.object({ kind: z.string() })).min(1) })
-    .parse(await (await post('duplicates', { files: [{ sha256 }] })).json()).matches[0]
+    .parse(await (await post({ files: [{ sha256 }] }, token)).json()).matches[0]
   assert.equal((await lookup()).kind, 'pending')
-  assert.ok(await verifyNextUpload(new AbortController().signal))
+  assert.equal(await acceptVerifiedDigest(file, { digest: sha256, pinned: {
+    workerId: worker.id, ownerId: owner.userId, credentialHash: 'credential', tasks: ['image.recovery'],
+  } }), true)
   assert.equal((await lookup()).kind, 'original')
-  assert.equal(await verifyNextUpload(new AbortController().signal), false)
-  assert.equal(await responseCode(await init('renamed.txt')), 'DUPLICATE_FILE')
-  assert.equal((await init('intentional-copy.txt', true)).status, 201)
 })
-
-afterEach(() => { mock.restore() })

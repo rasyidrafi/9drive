@@ -96,6 +96,7 @@ class LeaseKeeper:
 
     def mark_lost(self) -> None:
         self._lost.set()
+        self.lease.expires_at = 0
 
     @property
     def lost(self) -> bool:
@@ -144,8 +145,11 @@ class LeaseKeeper:
                 )
             except WorkerError as error:
                 if _is_lease_lost(error):
-                    self._lost.set()
+                    self.mark_lost()
                 raise
+            if self._lost.is_set():
+                self.lease.expires_at = 0
+                raise LeaseLost()
             self.expires = expires
             return expires
 
@@ -161,15 +165,15 @@ class LeaseKeeper:
                 delay = self.interval
             except WorkerError as error:
                 if _is_lease_lost(error) or not _is_retryable(error):
-                    self._lost.set()
+                    self.mark_lost()
                     return
                 remaining = self.lease.remaining()
                 if remaining <= 0:
-                    self._lost.set()
+                    self.mark_lost()
                     return
                 delay = min(RETRY_DELAY_SECONDS, remaining, self.interval)
                 if delay <= 0:
-                    self._lost.set()
+                    self.mark_lost()
                     return
 
 
@@ -195,7 +199,7 @@ class JobContext:
         self._cancel_event = cancel_event
         self.job = lease.job
         self.directory = directory
-        self.input_path = None if range_input is not None else directory / "input"
+        self.input_path = None if range_input is not None or lease.job.task == "people.grouping" else directory / "input"
         self.input_bytes = lease.job.input_bytes
         self.range_input = range_input
         self._uploaded: list[str] = []
@@ -353,7 +357,7 @@ def process_job(
                 if not allow_range_input:
                     raise ValidationError("Range input was not advertised.")
                 range_input = client.range_input(lease)
-            else:
+            elif lease.job.task != "people.grouping":
                 client.download_input(lease, directory / "input", chunk_size=chunk_size)
         except WorkerError as error:
             if _is_lease_lost(error):
@@ -606,6 +610,7 @@ class ProcessingWorker:
                     active = list(self._active.values())
                 for cancel_event, keeper in active:
                     cancel_event.set()
+                    keeper.mark_lost()
                     keeper.stop()
                 for thread in slots:
                     thread.join(timeout=1.0)

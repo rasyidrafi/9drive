@@ -1,6 +1,6 @@
 import { CompressionOverride } from './CompressionOverride'
 import type { WorkerChoice } from './compression-profiles'
-import { ShieldCheck, TriangleAlert } from 'lucide-react'
+import { ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   type CompressionPolicy,
@@ -71,27 +71,10 @@ function CompressionSettings({
 
 function CompressionPolicyNotice({ policy }: { policy: CompressionPolicy }) {
   const notice = compressionModeNotice(policy)
-  const replacing = policy.mode === 'replace'
   return (
-    <div
-      role={replacing ? 'alert' : undefined}
-      className={
-        replacing
-          ? 'rounded-xl border border-danger/40 bg-danger/10 p-3 text-sm'
-          : 'rounded-xl border border-line bg-inset p-3 text-sm'
-      }
-    >
-      <div
-        className={`flex items-center gap-2 font-semibold ${replacing ? 'text-danger' : 'text-ink'}`}
-      >
-        {replacing ? (
-          <TriangleAlert size={16} aria-hidden="true" />
-        ) : (
-          <ShieldCheck size={16} aria-hidden="true" />
-        )}
-        {notice.title}
-      </div>
-      <p className={`mt-1.5 ${replacing ? 'text-ink' : 'text-dim'}`}>{notice.body}</p>
+    <div className="rounded-xl border border-line bg-inset p-3 text-sm">
+      <div className="flex items-center gap-2 font-semibold text-ink"><ShieldCheck size={16} aria-hidden="true" />{notice.title}</div>
+      <p className="mt-1.5 text-dim">{notice.body}</p>
     </div>
   )
 }
@@ -108,7 +91,7 @@ export function CompressionConfirmation(props: CompressionConfirmationProps) {
           <summary className="w-fit cursor-pointer text-accent">Compression details</summary>
           <div className="mt-2 grid gap-2 text-xs">
             <p>{copy.scope}</p>
-            <p>The worker chooses the output format before encoding. If it saves less than 5%, the original stays unchanged. Conversions may omit metadata or extra tracks.</p>
+            <p>A trusted worker verifies the media and attempts recovery when needed. If no usable or sufficiently smaller output is produced, the original remains unchanged. A partial recovery is clearly marked.</p>
             <p>Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
             <p>{compressionPolicySummary(props.policy)}</p>
           </div>
@@ -141,7 +124,6 @@ function CompressionConfirmationButtons({
       </Button>
       <Button
         type="button"
-        variant={notice?.mode === 'replace' ? 'danger' : 'default'}
         loading={pending}
         disabled={loading || !policy}
         onClick={onConfirm}

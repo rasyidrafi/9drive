@@ -1,15 +1,10 @@
-import type { Builtins, ImageWorker, ModelAgnosticTask } from './machine-learning'
+import type { ImageWorker, ModelAgnosticTask } from './machine-learning'
 
-export type WorkerEntry = { worker: ImageWorker; status: string; builtin: boolean }
+export type WorkerEntry = { worker: ImageWorker; status: string }
 type ModelGroup = { label: string; revision: string; workers: Map<string, WorkerEntry> }
-type GroupInput = { task: ModelAgnosticTask; entries: readonly WorkerEntry[]; builtins: Builtins | null }
+type GroupInput = { task: ModelAgnosticTask; entries: readonly WorkerEntry[] }
 
-function modelLabel({ builtins, task, modelId, modelRevision }: Pick<GroupInput, 'builtins' | 'task'> & { modelId: string; modelRevision: string }) {
-  const local = builtins?.local.find(worker => worker.task === task && worker.modelId === modelId && worker.modelRevision === modelRevision && worker.modelName !== '')
-  return local?.modelName ?? modelId
-}
-
-export function groupFeatureWorkers({ entries, builtins, task }: GroupInput) {
+export function groupFeatureWorkers({ entries, task }: GroupInput) {
   const models = new Map<string, ModelGroup>()
   const unreported: ModelGroup = { label: 'Model not reported', revision: '', workers: new Map() }
   for (const entry of entries) {
@@ -17,7 +12,7 @@ export function groupFeatureWorkers({ entries, builtins, task }: GroupInput) {
     if (grants.length === 0) unreported.workers.set(entry.worker.id, entry)
     for (const { modelId, modelRevision } of grants) {
       const key = JSON.stringify([modelId, modelRevision])
-      const group = models.get(key) ?? { label: modelLabel({ builtins, task, modelId, modelRevision }), revision: modelRevision, workers: new Map() }
+      const group = models.get(key) ?? { label: modelId, revision: modelRevision, workers: new Map() }
       group.workers.set(entry.worker.id, entry)
       models.set(key, group)
     }

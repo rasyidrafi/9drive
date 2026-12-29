@@ -61,25 +61,22 @@ function RevokeWorkerDialog({ changes }: { changes: WorkerChanges }) {
 export function AdminExtension({ panel }: AdminExtensionProps) {
   const workers = useSnapshot(api.workers)
   const externalWorkers = useSnapshot(api.externalWorkers)
-  const builtins = useSnapshot(api.builtins)
   const jobs = useSnapshot(api.jobs)
   const policy = useSnapshot(api.policy)
   const profiles = useSnapshot(api.profiles)
   const catalog = profiles.data?.profiles ?? []
   const [runner] = useState(() => createBackfillRunner(api.backfill))
   const [vectorSettings] = useState(() => createVectorIndexSettings(vectorIndexApi))
-  const changes = useWorkerChanges({ workers, externalWorkers, jobs, runner, builtins })
+  const changes = useWorkerChanges({ workers, externalWorkers, jobs, runner })
   const refreshWorkers = workers.reload
-  const refreshBuiltins = builtins.reload
   useEffect(() => {
     if (panel !== 'processing-ai') return
     function refresh() {
       refreshWorkers()
-      refreshBuiltins()
     }
     const timer = window.setInterval(refresh, WORKER_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [panel, refreshWorkers, refreshBuiltins])
+  }, [panel, refreshWorkers])
   const { hash } = useLocation()
   const refreshProcessing = () => {
     changes.reloadWorkers()
@@ -92,7 +89,6 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
         <ProcessingAiPanel
           workers={workers}
           externalWorkers={externalWorkers}
-          builtins={builtins}
           policy={policy}
           profiles={profiles}
           runner={runner}
@@ -109,7 +105,6 @@ export function AdminExtension({ panel }: AdminExtensionProps) {
         <WorkersAiPanel
           workers={workers}
           externalWorkers={externalWorkers}
-          builtins={builtins}
           changes={changes}
           active={panel === 'workers-ai'}
           onReload={changes.reloadWorkers}

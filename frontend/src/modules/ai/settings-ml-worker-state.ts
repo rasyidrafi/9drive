@@ -13,12 +13,11 @@ function upsertWorker(previous: { workers: ImageWorker[] } | null, worker: Image
   return { workers: list.some(row => row.id === worker.id) ? list.map(row => row.id === worker.id ? worker : row) : [worker, ...list] }
 }
 
-export function useWorkerChanges({ workers, externalWorkers, jobs, runner, builtins }: {
+export function useWorkerChanges({ workers, externalWorkers, jobs, runner }: {
   workers: WorkersSnapshot
   externalWorkers: WorkersSnapshot
   jobs: { reload: () => void }
   runner: { getSnapshot: () => { target: Target | null }; pause: () => void }
-  builtins: { reload: () => void }
 }) {
   const [revoke, setRevoke] = useState<ImageWorker | null>(null)
   const [changing, setChanging] = useState<string | null>(null)
@@ -33,7 +32,6 @@ export function useWorkerChanges({ workers, externalWorkers, jobs, runner, built
   }
 
   function reloadWorkers() {
-    builtins.reload()
     externalWorkers.reload()
     workers.reload()
   }

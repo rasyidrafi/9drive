@@ -1,4 +1,7 @@
-"""Example JPEG rendition handler. Requires Pillow with WebP support."""
+"""JPEG handler using worker-local scratch and signed direct S3 transfers.
+
+Requires Pillow with WebP support and enough worker scratch for input and output.
+"""
 from __future__ import annotations
 
 import sys

@@ -1,3 +1,4 @@
+import { ownerFileStatus } from '../uploads/integrity.js'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
@@ -108,7 +109,7 @@ export function buildFileListWhere(input: {
   const folderId = hasText(query.folderId) ? query.folderId : query.rootOnly === '1' ? null : undefined
   return {
     userId,
-    status: 'active',
+    status: ownerFileStatus,
     ...(folderId !== undefined ? { folderId } : {}),
     ...(search?.filter ?? {}),
     ...(query.fileId !== undefined ? { id: query.fileId } : {}),

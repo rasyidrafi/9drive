@@ -47,6 +47,17 @@ test('overlong streamed ranges are cancelled without requesting the rest', async
   assert.equal(cancelled, true)
 })
 
+test('thumbnail worker rejects a legacy byte response instead of consuming it', async () => {
+  let cancelled = false
+  const fetch = spyOnFetch(async () => new Response(new ReadableStream<Uint8Array>({
+    cancel() { cancelled = true },
+  }), { status: 200 }))
+  const client = new MediaWorkerClient('https://media.example/', credential)
+  await assert.rejects(client.readRange(job, { start: 0, end: 3, total: 4, signal }), { code: 'INPUT_UNAVAILABLE' })
+  assert.equal(cancelled, true)
+  assert.equal(fetch.mock.calls.length, 1)
+})
+
 test('renewal that finishes after shutdown cannot publish or report failure', async () => {
   const shutdown = new AbortController()
   const writes: string[] = []
@@ -68,7 +79,7 @@ test('renewal that finishes after shutdown cannot publish or report failure', as
 
 afterEach(() => { mock.restore() })
 
-test('S3 thumbnail ranges never forward lease headers and retry a rejected signed GET through the API once', async () => {
+test('S3 thumbnail ranges never forward lease headers or fall back after a rejected signed GET', async () => {
   const { spyOnFetch } = await import('./fetch-spy.js')
   const calls: string[] = []
   const client = new MediaWorkerClient('https://media.example/', credential)
@@ -80,22 +91,23 @@ test('S3 thumbnail ranges never forward lease headers and retry a rejected signe
     assert.equal(headers.get('range'), 'bytes=2-5')
     if (host === 'media.example') {
       assert.equal(headers.get('x-worker-lease'), job.lease)
-      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://storage.invalid/object?X-Amz-Signature=test', etag: 'revision' },
+      if (headers.has('x-9drive-input')) return Response.json({ url: 'https://storage.invalid/object?X-Amz-Signature=test', etag: '"revision"' },
         { headers: { 'X-9Drive-Input': 's3' } })
     } else {
       assert.equal(headers.has('authorization'), false)
       assert.equal(headers.has('x-worker-lease'), false)
-      assert.equal(headers.get('if-match'), 'revision')
+      assert.equal(headers.get('if-match'), '"revision"')
       assert.equal(init?.redirect, 'error')
       if (reject) return new Response(null, { status: 403 })
     }
-    return new Response('data', { status: 206, headers: { 'Content-Length': '4', 'Content-Range': 'bytes 2-5/10' } })
+    return new Response('data', { status: 206, headers: { etag: '"revision"', 'Content-Length': '4', 'Content-Range': 'bytes 2-5/10' } })
   })
   try {
-    for (reject of [false, true]) {
-      const bytes = await client.readRange(job, { start: 2, end: 5, total: 10, signal: new AbortController().signal })
-      assert.equal(bytes.toString(), 'data')
-    }
-    assert.deepEqual(calls, ['media.example', 'storage.invalid', 'media.example', 'storage.invalid', 'media.example'])
+    const bytes = await client.readRange(job, { start: 2, end: 5, total: 10, signal: new AbortController().signal })
+    assert.equal(bytes.toString(), 'data')
+    reject = true
+    await assert.rejects(client.readRange(job, { start: 2, end: 5, total: 10, signal: new AbortController().signal }),
+      { code: 'INPUT_UNAVAILABLE' })
+    assert.deepEqual(calls, ['media.example', 'storage.invalid', 'media.example', 'storage.invalid'])
   } finally { mock.mockRestore() }
 })

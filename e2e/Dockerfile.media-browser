@@ -5,6 +5,8 @@ COPY package.json bun.lock ./
 RUN --mount=type=cache,id=9drive-bun-1.5-browser,target=/root/.bun/install/cache,sharing=locked \
     bun install --frozen-lockfile --ignore-scripts --cache-dir /root/.bun/install/cache
 RUN --mount=type=cache,id=9drive-e2e-apk,target=/var/cache/apk,sharing=locked \
-    apk --cache-dir /var/cache/apk add chromium font-dejavu ffmpeg
-COPY media-preview.mjs ./
+    apk --cache-dir /var/cache/apk add chromium font-dejavu ffmpeg nss-tools
+COPY media-preview.mjs direct-storage.mjs ./
+COPY browser-entrypoint.sh /browser-entrypoint.sh
+ENTRYPOINT ["sh", "/browser-entrypoint.sh"]
 CMD ["bun", "test", "./media-preview.mjs"]

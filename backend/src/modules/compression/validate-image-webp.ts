@@ -1,3 +1,4 @@
+import { maxAnimationFrames } from './raster-budget.js'
 import { unsafe } from './validate-io.js'
 import type { WebpFacts } from './validate-image-types.js'
 
@@ -41,7 +42,6 @@ const WEBP_ANMF_DELAY_OFFSET = 20
 const WEBP_ANMF_DATA_OFFSET = 24
 const WEBP_FRAME_OFFSET_SCALE = 2
 const MAX_WEBP_FRAME_DELAY = 65_535
-const MAX_WEBP_FRAMES = 120
 const WEBP_FLAG_ANIMATION = 0x02, WEBP_FLAG_XMP = 0x04, WEBP_FLAG_EXIF = 0x08, WEBP_FLAG_ICCP = 0x20
 
 type WebpChunk = { type: string; length: number; start: number; end: number }
@@ -213,7 +213,7 @@ function applyWebpChunk(state: WebpState, chunk: WebpChunk): void {
 }
 
 function validateWebpLayout(state: WebpState): void {
-  if (state.position !== state.bytes.length || state.frames > MAX_WEBP_FRAMES) unsafe()
+  if (state.position !== state.bytes.length || state.frames > maxAnimationFrames) unsafe()
   if (state.frames > 0) {
     if (state.imageChunks !== 0 || state.animationChunks !== 1 || state.extendedChunks !== 1) unsafe()
     return

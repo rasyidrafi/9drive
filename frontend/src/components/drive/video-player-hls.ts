@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from 'react'
 import type Hls from 'hls.js'
+import { playlistLoader } from './video-playlist-loader'
 import {
   bandwidthCapIndex,
   hlsFatalError,
@@ -29,12 +30,6 @@ type AttachOptions = {
   updateLevels: (engine: Hls) => void
 }
 
-function hasNativeHls(video: HTMLVideoElement): boolean {
-  if (video.canPlayType('application/vnd.apple.mpegurl') === '') return false
-  const hasMediaSource = typeof window.MediaSource !== 'undefined'
-  return !hasMediaSource || /Apple/.test(navigator.vendor)
-}
-
 function engineLevels(engine: Hls): Quality[] {
   return engine.levels.map(({ width, height, bitrate }) => ({ width, height, bitrate }))
 }
@@ -54,11 +49,10 @@ function attachHlsEngine({
     .then(({ default: Hls }) => {
       if (disposed) return
       if (!Hls.isSupported()) {
-        if (hasNativeHls(video)) video.src = url
-        else fail(hlsNativeError)
+        fail(hlsNativeError)
         return
       }
-      engine = new Hls({ enableWorker: true })
+      engine = new Hls({ enableWorker: true, pLoader: playlistLoader(Hls.DefaultConfig.loader) })
       hlsRef.current = engine
       engine.on(Hls.Events.MANIFEST_PARSED, () => {
         if (!engine || disposed) return
@@ -102,10 +96,6 @@ export function useHlsPlayback({
   useEffect(() => {
     const video = nativeRef.current
     if (!video || kind !== 'hls') return
-    if (hasNativeHls(video)) {
-      video.src = url
-      return
-    }
     return attachHlsEngine({
       video,
       hlsRef,

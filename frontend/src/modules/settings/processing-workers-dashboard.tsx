@@ -23,7 +23,6 @@ import {
   ProcessingRunningJobsSection,
 } from './processing-workers-jobs'
 import {
-  ProcessingBuiltinSection,
   ProcessingExternalWorkers,
 } from './processing-workers-list'
 import { ProcessingRegistrationDialogs } from './processing-workers-registration'
@@ -49,7 +48,7 @@ export function ProcessingWorkersDashboard() {
     readBlocked: disabled,
     onSuccess: lifecycle.setWorkerFeedback,
   })
-  const displayWorkers = data === null ? { builtin: null, external: [] } : processingDashboardWorkers(data.registry)
+  const displayWorkers = data === null ? { external: [] } : processingDashboardWorkers(data.registry)
   return (
     <PanelContent><div className="storage-stack settings-processing-workers">
       <SettingsRefresh scope="workers-all" onClick={reload} disabled={loading} busy={loading} />
@@ -61,7 +60,6 @@ export function ProcessingWorkersDashboard() {
           <ExternalReadiness readiness={data.registry.readiness} />
           <StorageNotice feedback={lifecycle.workerFeedback} />
           <WorkerFleet workers={data.fleet} />
-          <ProcessingBuiltinSection state={displayWorkers.builtin} />
           <ProcessingRoutingSection
             availableTasks={availableTasks}
             saved={data.overview.routing}
@@ -103,19 +101,17 @@ export function ProcessingWorkersDashboard() {
 }
 
 function ExternalReadiness({ readiness }: { readiness: WorkerReadiness | null }) {
-  const modes = { hybrid: 'Hybrid', 'builtin-only': 'Built-in only', 'external-only': 'External only' }
   return (
     <section className="settings-processing-section storage-stack" aria-label="External-only readiness">
       <SettingsSectionTitle>External-only readiness</SettingsSectionTitle>
       {readiness === null ? <p className="storage-meta">Readiness information is unavailable.</p> : <>
-        <p className="storage-meta">Current executor mode: {modes[readiness.mode]}. Readiness describes whether each task can run externally, not its current route.</p>
+        <p className="storage-meta">Readiness describes whether each task can run on an external worker, not its current route.</p>
         {readiness.tasks.length === 0 ? <p className="storage-meta">No task readiness reported.</p> : <ul>
           {readiness.tasks.map(task => <li key={task.task}>
             {processingTaskLabel(task.task)}: {task.ready ? 'Ready' : 'Not ready'}{task.reason !== null ? ` — ${task.reason}` : ''}
           </li>)}
         </ul>}
       </>}
-      <p className="storage-meta">Managed Cloud is scheduled cloud classification, not a local or external worker; it is excluded in external-only mode.</p>
     </section>
   )
 }
@@ -154,8 +150,7 @@ function ProcessingDashboardSummary({
 }) {
   const workers = processingDashboardWorkers(data.registry)
   const onlineExternal = workers.external.filter(processingWorkerOnline).length + data.fleet.filter(worker => worker.online).length
-  const onlineBuiltin = workers.builtin?.online === true ? 1 : 0
-  const totalWorkers = data.fleet.length + workers.external.length + (workers.builtin === null ? 0 : 1)
+  const totalWorkers = data.fleet.length + workers.external.length
   const activeJobs = processingActiveJobs(data.overview.jobs).length
   const totals = processingStatsTotals(data.overview.stats)
   return (
@@ -182,7 +177,7 @@ function ProcessingDashboardSummary({
         <div>
           <dt>Workers online</dt>
           <dd>
-            {onlineExternal + onlineBuiltin} / {totalWorkers}
+            {onlineExternal} / {totalWorkers}
           </dd>
         </div>
         <div>

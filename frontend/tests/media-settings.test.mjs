@@ -71,13 +71,11 @@ test('media tasks cover only image and video thumbnails', () => {
   assert.equal(MEDIA_CHANGED_EVENT, '9drive:media-changed')
 })
 
-test('routing exposes all five modes and strict modes explain waiting', () => {
-  assert.deepEqual([...routingModes], ['prefer-external', 'prefer-built-in', 'external-only', 'built-in-only', 'any'])
+test('routing exposes only external mode and explains waiting', () => {
+  assert.deepEqual([...routingModes], ['external-only'])
   assert.deepEqual(routingChoices.map((choice) => choice.value), [...routingModes])
   for (const choice of routingChoices) assert.ok(choice.label && choice.description)
   assert.match(routingChoices.find((choice) => choice.value === 'external-only').description, /wait/i)
-  assert.match(routingChoices.find((choice) => choice.value === 'built-in-only').description, /wait/i)
-  assert.match(routingChoices.find((choice) => choice.value === 'prefer-external').description, /built-in worker takes over/i)
 })
 
 test('worker enrollment validates explicit per-task approval and bounds', () => {

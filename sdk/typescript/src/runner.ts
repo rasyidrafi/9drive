@@ -406,13 +406,14 @@ async function runJobPhases(
       bytes += length
       return readRange(job, { ...request, signal: AbortSignal.any([signal, request.signal]) })
     } }
-  } else {
+  } else if (job.task !== 'people.grouping') {
     await client.downloadInput({ job, destination: paths.input, signal })
   }
   assertLease(signal)
   const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
   assertLease(signal)
   const names = await listOutputFiles(paths.output)
+  if (job.task === 'people.grouping' && names.length) throw new ProcessingWorkerError('INVALID_OUTPUT')
   await uploadOutputs(client, { job, outputDir: paths.output, names, signal })
   assertLease(signal)
   await client.complete(job, { result, signal })

@@ -184,15 +184,12 @@ export type ProcessingRegistryWorker = {
 }
 
 export type ProcessingRegistry = {
-  builtin: {
-    processing: ProcessingWorkerState | null
-  }
   workers: ProcessingRegistryWorker[]
   readiness: WorkerReadiness | null
 }
 
 export type WorkerReadiness = {
-  mode: 'hybrid' | 'builtin-only' | 'external-only'
+  mode: 'external-only'
   tasks: { task: string; ready: boolean; reason: string | null }[]
 }
 
@@ -207,7 +204,7 @@ function parseWorkerReadiness(value: unknown): WorkerReadiness | null {
   const record = readPlainRecord(value)
   if (record === null || !Array.isArray(record.tasks)) return null
   const { mode } = record
-  if (mode !== 'hybrid' && mode !== 'builtin-only' && mode !== 'external-only') return null
+  if (mode !== 'external-only') return null
   const tasks = new Map<string, WorkerReadiness['tasks'][number]>()
   for (const candidate of record.tasks) {
     const entry = parseReadyTask(candidate)
@@ -232,15 +229,6 @@ function normalizeProcessingState(value: unknown): ProcessingWorkerState | null 
   }
 }
 
-function normalizeBuiltinProcessing(value: unknown): ProcessingWorkerState | null {
-  const state = normalizeProcessingState(value)
-  if (state === null) return null
-  return {
-    ...state,
-    grants: state.grants.length > 0 ? state.grants : state.advertisedTasks,
-  }
-}
-
 function parseProcessingRegistryWorker(value: unknown): ProcessingRegistryWorker | null {
   const record = readPlainRecord(value)
   if (record === null) return null
@@ -262,14 +250,10 @@ function parseProcessingRegistryWorker(value: unknown): ProcessingRegistryWorker
 export function parseProcessingRegistryResponse(value: unknown): ProcessingRegistry | null {
   const record = readPlainRecord(value)
   if (record === null || !Array.isArray(record.workers)) return null
-  const builtin = readPlainRecord(record.builtin)
-  const builtinProcessing =
-    builtin === null ? null : normalizeBuiltinProcessing(builtin.processing)
   const workers = record.workers
     .map(parseProcessingRegistryWorker)
     .filter((worker): worker is ProcessingRegistryWorker => worker !== null)
   return {
-    builtin: { processing: builtinProcessing },
     workers,
     readiness: parseWorkerReadiness(record.readiness),
   }
@@ -288,20 +272,8 @@ export function processingWorkerStatusLabel(status: string): string {
   return status
 }
 
-export function processingDashboardWorkers(registry: ProcessingRegistry): {
-  builtin: ProcessingWorkerState | null
-  external: ProcessingRegistryWorker[]
-} {
-  const builtinRow = registry.workers.find(
-    (worker) => worker.id === BUILTIN_PROCESSING_WORKER_ID,
-  )
-  return {
-    builtin: registry.builtin.processing ?? builtinRow?.processing ?? null,
-    external: registry.workers.filter(
-      (worker) =>
-        worker.id !== BUILTIN_PROCESSING_WORKER_ID && worker.processing !== null,
-    ),
-  }
+export function processingDashboardWorkers(registry: ProcessingRegistry): { external: ProcessingRegistryWorker[] } {
+  return { external: registry.workers.filter(worker => worker.id !== BUILTIN_PROCESSING_WORKER_ID && worker.processing !== null) }
 }
 
 export type ProcessingFact = {

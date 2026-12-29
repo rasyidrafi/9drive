@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
-import sharp from 'sharp'
+import { randomUUID } from 'node:crypto'
+import { receipt, verifiedHeads, signingFixture, assertStorageRedirect } from './artifact-delivery-fixture.js'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -42,13 +43,16 @@ test('preview and public manifests deliver the source-bound manual poster and re
     thumbnailOverrideVersion: 'a'.repeat(64), thumbnailOverrideSource: null,
   }
   file.thumbnailOverrideSource = sourceVersion(file)
-  const thumb = await sharp({ create: { width: 320, height: 180, channels: 3, background: 'red' } }).webp().toBuffer()
-  const poster = await sharp({ create: { width: 1280, height: 720, channels: 3, background: 'blue' } }).webp().toBuffer()
-  let row: any = { fileId: file.id, version: file.thumbnailOverrideVersion, thumbnail: thumb, poster }
+  const job = randomUUID()
+  await verifiedHeads(() => ({ bytes: 256, mime: 'image/webp' }))
+  const thumb = receipt(job, 'thumbnail.webp')
+  const poster = receipt(job, 'poster.webp')
+  let row: any = { fileId: file.id, version: file.thumbnailOverrideVersion, thumbnailReceipt: thumb, posterReceipt: poster }
   let access = true
   let share = true
   let onRead: (() => void) | undefined
   let onFence: (() => void) | undefined
+  replace(prisma.s3StorageConfig, 'findFirstOrThrow', await signingFixture())
   replace(prisma.file, 'findFirst', async ({ where }: any) => {
     assert.equal(where.user.sessions.some.id, 'session')
     return access && file.status === 'active' && !file.deletedAt ? { ...file } : null
@@ -62,7 +66,7 @@ test('preview and public manifests deliver the source-bound manual poster and re
   replace(prisma.thumbnailOverride, 'findUnique', async ({ where, select }: any) => {
     assert.equal(where.fileId, file.id)
     const snapshot = row?.version === where.version ? { ...row } : null
-    assert.ok(select.poster || select.thumbnail)
+    assert.ok(select.posterReceipt && select.thumbnailReceipt)
     onRead?.()
     return snapshot
   })
@@ -89,27 +93,20 @@ test('preview and public manifests deliver the source-bound manual poster and re
     const manifest = await response.json() as any
     assert.equal(manifest.state, 'original')
     assert.equal(manifest.poster, posterName)
-    const result = await fetch(base + url + '/' + manifest.poster, { headers: { 'If-None-Match': '*' } })
-    assert.equal(result.status, 200)
-    assert.equal(result.headers.get('content-type'), 'image/webp')
-    assert.equal(result.headers.get('cache-control'), 'private, no-store')
-    assert.equal(result.headers.get('etag'), null)
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), poster)
+    await assertStorageRedirect(await fetch(base + url + '/' + manifest.poster,
+      { redirect: 'manual', headers: { 'If-None-Match': '*' } }), poster.key)
   }
-  const thumbnail = await fetch(base + shared + '/thumbnail', { headers: { 'If-None-Match': '*' } })
-  assert.equal(thumbnail.status, 200)
-  assert.equal(thumbnail.headers.get('cache-control'), 'private, no-store')
-  assert.equal(thumbnail.headers.get('etag'), null)
-  assert.deepEqual(Buffer.from(await thumbnail.arrayBuffer()), thumb)
+  await assertStorageRedirect(await fetch(base + shared + '/thumbnail',
+    { redirect: 'manual', headers: { 'If-None-Match': '*' } }), thumb.key)
 
-  // A regenerated automatic poster may coexist on disk, but cannot take
-  // precedence in the manifest or be recovered via its old direct URL.
+  // The automatic receipt must not bypass a manual selection.
   process.env.RENDITION_ROOT = root
   const dir = artifactDirectory(file)
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'poster.webp'), thumb)
+  const automatic = receipt(randomUUID(), 'poster.webp')
+  await writeFile(join(dir, 'poster.webp'), JSON.stringify(automatic))
   await writeFile(join(dir, '.manifest.json'), JSON.stringify({
-    version: renditionVersion(file), state: 'ready', bytes: thumb.length, publishedAt: Date.now(), poster: 'poster.webp',
+    version: renditionVersion(file), state: 'ready', bytes: automatic.bytes, publishedAt: Date.now(), poster: 'poster.webp',
   }))
   for (const url of manifests) {
     assert.equal(((await (await fetch(base + url + '/media.json')).json()) as any).poster, posterName)
@@ -122,13 +119,12 @@ test('preview and public manifests deliver the source-bound manual poster and re
   assert.equal((await fetch(oldManualUrl)).status, 409)
   const newName = `manual-poster-${thumbnailVersion(file)}.webp`
   assert.notEqual(newName, posterName)
-  assert.equal((await fetch(base + shared + '/' + newName)).status, 200)
+  await assertStorageRedirect(await fetch(base + shared + '/' + newName, { redirect: 'manual' }), poster.key)
   row.version = 'c'.repeat(64)
-  assert.equal((await fetch(base + shared + '/' + newName)).status, 404)
+  assert.equal((await fetch(base + shared + '/' + newName)).status, 409)
   row.version = file.thumbnailOverrideVersion
 
-  // A concurrent publication/trash after bytes were fetched is fenced before
-  // either the body or any cacheable response is sent.
+  // Recheck the source after reading the receipt and before issuing a URL.
   onRead = () => { file.thumbnailOverrideVersion = 'd'.repeat(64) }
   assert.equal((await fetch(base + shared + '/' + newName)).status, 409)
   file.thumbnailOverrideVersion = row.version
@@ -155,7 +151,7 @@ test('preview and public manifests deliver the source-bound manual poster and re
   file.thumbnailOverrideSource = null
   assert.equal((await fetch(base + shared + '/' + newName)).status, 409)
   assert.equal(((await (await fetch(base + shared + '/media.json')).json()) as any).poster, 'poster.webp')
-  assert.deepEqual(Buffer.from(await (await fetch(base + shared + '/poster.webp')).arrayBuffer()), thumb)
+  await assertStorageRedirect(await fetch(base + shared + '/poster.webp', { redirect: 'manual' }), automatic.key)
 
   file.thumbnailOverrideVersion = row.version
   file.thumbnailOverrideSource = sourceVersion(file)
@@ -163,5 +159,5 @@ test('preview and public manifests deliver the source-bound manual poster and re
   delete process.env.RENDITION_ROOT
   assert.equal((await fetch(base + preview + '/' + newName)).status, 404)
   assert.equal((await fetch(base + shared + '/' + newName)).status, 409)
-  assert.equal(((await (await fetch(base + shared + '/media.json')).json()) as any).poster, 'thumbnail')
+  assert.equal(((await (await fetch(base + shared + '/media.json')).json()) as any).poster, undefined)
 })

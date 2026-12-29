@@ -1,235 +1,136 @@
-import { lstat, open, rename } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readdir, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactSegment } from './artifact-name.js'
-import { MAX_VIDEO_OUTPUT_FILES, videoOutputLimits } from './video-output-budget.js'
-import { webpSize } from './storyboard-webp.js'
-import { fastStart, inspectVideo } from './video-source.js'
+import { videoOutputLimits } from './video-output-budget.js'
 import type { Rendered } from './worker-types.js'
 
-const MAX_NAME_BYTES = 240
-const MAX_PLAYLIST_BYTES = 1_048_576
+export type ArtifactReceipt = { key: string; bytes: number; digest: string; mime: string }
+const RECEIPT_LIMIT = 4096
+const MAX_ARTIFACT_NAME_LENGTH = 240
 const MAX_IMAGE_BYTES = 8_388_608
-const MAX_POSTER_BYTES = 8_388_608
-const MAX_FRAME_BYTES = 8_388_608
-const MAX_STORYBOARD_BYTES = 65_536
-const MAX_SPRITE_BYTES = 4_194_304
-const IMAGE_EDGE = 1600
-const POSTER_EDGE = 1280
-const THUMBNAIL_EDGE = 384
-const SPRITE_EDGE = 1600
+const ARTIFACT_KEY_SEGMENTS = 5
+const INVALID_RECEIPT = 'invalid artifact receipt'
+const mimeTypes: Record<string, string> = {
+  webp: 'image/webp',
+  mp4: 'video/mp4',
+  m3u8: 'application/vnd.apple.mpegurl',
+  m4s: 'video/iso.segment',
+  vtt: 'text/vtt',
+}
 
-type ReadOptions = { directory: string; name: string; maxBytes: number }
-type WebpOptions = ReadOptions & { maxEdge: number }
-type VideoOptions = ReadOptions & { signal: AbortSignal }
-type HlsOptions = { directory: string; master: string; maxBytes: number; signal: AbortSignal }
-type StoryboardOptions = { directory: string; vtt: string; maxBytes: number }
-type Validated = { rendered: Rendered; names: string[] }
-
-// DESIGN: Remote workers return flat names; validate them before moving into the
-// DESIGN: private artifact directory.
 export function flatName(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value === '' || value.length > MAX_NAME_BYTES) return undefined
-  if (value.includes('/') || value.includes('\\') || value.includes('\0')) return undefined
-  return isArtifactSegment(value) ? value : undefined
+  return typeof value === 'string' &&
+    value.length <= MAX_ARTIFACT_NAME_LENGTH &&
+    isArtifactSegment(value) &&
+    !value.includes('/') &&
+    !value.includes('\\')
+    ? value
+    : undefined
 }
 
-function hasExtension(name: string, extensions: readonly string[]): boolean {
-  const extension = name.slice(name.lastIndexOf('.') + 1)
-  return extensions.includes(extension)
-}
-
-function named(value: unknown, extensions: readonly string[]): string | undefined {
+function named(value: unknown, extension: string): string | undefined {
   if (value === undefined) return undefined
   const name = flatName(value)
-  if (name === undefined || !hasExtension(name, extensions)) {
-    throw new Error('invalid remote artifact name')
-  }
+  if (!name?.endsWith(`.${extension}`)) throw new Error('invalid remote artifact name')
   return name
 }
 
-function resultState(value: unknown): 'ready' | 'original' {
-  if (value === 'ready' || value === 'original') return value
-  throw new Error('invalid remote rendition state')
-}
-
-async function readBounded({ directory, name, maxBytes }: ReadOptions): Promise<Buffer> {
-  const target = path.join(directory, name)
-  const before = await lstat(target)
-  if (!before.isFile() || before.size <= 0 || before.size > maxBytes) {
-    throw new Error('invalid remote artifact size')
-  }
-  const handle = await open(target, 'r')
+export async function readReceipt(
+  directory: string,
+  { name, maxBytes }: { name: string; maxBytes: number },
+): Promise<ArtifactReceipt> {
+  if (flatName(name) === undefined) throw new Error('invalid artifact name')
+  const handle = await open(path.join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
-    const after = await handle.stat()
-    if (!after.isFile() || after.size !== before.size || after.dev !== before.dev || after.ino !== before.ino) {
-      throw new Error('remote artifact changed')
-    }
-    const bytes = Buffer.alloc(after.size)
+    const info = await handle.stat()
+    if (!info.isFile() || info.size <= 0 || info.size > RECEIPT_LIMIT)
+      throw new Error(INVALID_RECEIPT)
+    const data = Buffer.alloc(info.size)
     let offset = 0
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
-      if (bytesRead <= 0) throw new Error('invalid remote artifact')
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset, offset)
+      if (bytesRead === 0) throw new Error(INVALID_RECEIPT)
       offset += bytesRead
     }
-    return bytes
+    return validateReceipt(JSON.parse(data.toString('utf8')) as unknown, { name, maxBytes })
   } finally {
     await handle.close()
   }
 }
 
-async function readWebp({ directory, name, maxBytes, maxEdge }: WebpOptions): Promise<Buffer> {
-  const bytes = await readBounded({ directory, name, maxBytes })
-  const size = webpSize(bytes)
-  if (size === null || size.width > maxEdge || size.height > maxEdge) {
-    throw new Error('invalid remote webp artifact')
-  }
-  return bytes
+function validateReceipt(value: unknown, { name, maxBytes }: { name: string; maxBytes: number }): ArtifactReceipt {
+    if (value === null || typeof value !== 'object' || Array.isArray(value))
+      throw new Error(INVALID_RECEIPT)
+    const item = value as Record<string, unknown>
+    if (
+      Object.keys(item).sort().join(',') !== 'bytes,digest,key,mime' ||
+      typeof item.key !== 'string' ||
+      typeof item.digest !== 'string' ||
+      typeof item.bytes !== 'number' ||
+      typeof item.mime !== 'string'
+    )
+      throw new Error(INVALID_RECEIPT)
+    if (!validReceiptFields({ bytes: item.bytes, digest: item.digest, mime: item.mime }, { name, maxBytes }))
+      throw new Error(INVALID_RECEIPT)
+    validateReceiptKey(item.key, { name, digest: item.digest })
+    return { key: item.key, bytes: item.bytes, digest: item.digest, mime: item.mime }
 }
 
-async function assertFile({ directory, name, maxBytes }: ReadOptions): Promise<void> {
-  const info = await lstat(path.join(directory, name))
-  if (!info.isFile() || info.size <= 0 || info.size > maxBytes) {
-    throw new Error('invalid remote HLS resource')
-  }
+function validReceiptFields(item: { bytes: number; digest: string; mime: string }, { name, maxBytes }: { name: string; maxBytes: number }): boolean {
+  return Number.isSafeInteger(item.bytes) && item.bytes > 0 && item.bytes <= maxBytes &&
+    /^[a-f0-9]{64}$/.test(item.digest) && item.mime === mimeTypes[name.slice(name.lastIndexOf('.') + 1)]
 }
 
-async function validateRemux({ directory, name, maxBytes, signal }: VideoOptions): Promise<void> {
-  const target = path.join(directory, name)
-  const info = await lstat(target)
-  if (!info.isFile() || info.size <= 0 || info.size > maxBytes) {
-    throw new Error('invalid remote remux size')
-  }
-  const source = await inspectVideo(target, { size: info.size, signal })
-  if (!source.mp4 || !source.compatible || !(await fastStart(target, info.size))) {
-    throw new Error('invalid remote remux')
-  }
+function validateReceiptKey(key: string, { name, digest }: { name: string; digest: string }): void {
+    const segments = key.split('/')
+    if (
+      segments.length !== ARTIFACT_KEY_SEGMENTS ||
+      segments[0] !== '.9drive-private' ||
+      segments[1] !== 'processing' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(segments[2] ?? '') ||
+      segments[3] !== name ||
+      segments[4] !== digest
+    )
+      throw new Error('invalid artifact key')
 }
 
-function masterVariants(text: string): string[] {
-  if (!text.startsWith('#EXTM3U\n')) throw new Error('invalid remote HLS master')
-  const lines = text.split(/\r?\n/)
-  const variants: string[] = []
-  for (const [index, line] of lines.entries()) {
-    if (!line.startsWith('#EXT-X-STREAM-INF:')) continue
-    const uri = lines.slice(index + 1).find(candidate => candidate !== '' && !candidate.startsWith('#'))
-    const name = named(uri, ['m3u8'])
-    if (name === undefined) throw new Error('invalid remote HLS variant')
-    variants.push(name)
-  }
-  if (variants.length === 0) throw new Error('invalid remote HLS master')
-  return variants
+function state(value: unknown): 'ready' | 'original' {
+  if (value === 'ready' || value === 'original') return value
+  throw new Error('invalid remote rendition state')
 }
-
-function playlistResources(text: string): string[] {
-  if (!text.startsWith('#EXTM3U\n') || !text.includes('#EXT-X-ENDLIST')) {
-    throw new Error('invalid remote HLS playlist')
-  }
-  const resources: string[] = []
-  for (const line of text.split(/\r?\n/)) {
-    if (line === '') continue
-    if (line.startsWith('#')) {
-      const map = /^#EXT-X-MAP:URI="([^"]+)"$/.exec(line)
-      if (map !== null) resources.push(map[1])
-      else if (line.includes('URI=')) throw new Error('unexpected remote HLS resource')
-      continue
-    }
-    resources.push(line)
-  }
-  return resources
-}
-
-async function validateHls({ directory, master, maxBytes, signal }: HlsOptions): Promise<string[]> {
-  const masterBytes = await readBounded({ directory, name: master, maxBytes: MAX_PLAYLIST_BYTES })
-  const names = new Set<string>([master])
-  for (const variant of masterVariants(masterBytes.toString('utf8'))) {
-    signal.throwIfAborted()
-    const playlist = await readBounded({ directory, name: variant, maxBytes: MAX_PLAYLIST_BYTES })
-    names.add(variant)
-    for (const resource of playlistResources(playlist.toString('utf8'))) {
-      const name = named(resource, ['m3u8', 'mp4', 'm4s'])
-      if (name === undefined) throw new Error('invalid remote HLS resource name')
-      if (!names.has(name)) {
-        names.add(name)
-        if (names.size > MAX_VIDEO_OUTPUT_FILES) throw new Error('too many remote HLS resources')
-        await assertFile({ directory, name, maxBytes })
-      }
-    }
-  }
-  return [...names]
-}
-
-function storyboardSprite(text: string): string {
-  if (!text.startsWith('WEBVTT')) throw new Error('invalid remote storyboard')
-  const match = /([^\s#]+)#xywh=/.exec(text)
-  const name = named(match?.[1], ['webp'])
-  if (name === undefined) throw new Error('invalid remote storyboard sprite')
-  return name
-}
-
-async function validateStoryboard({ directory, vtt, maxBytes }: StoryboardOptions): Promise<string[]> {
-  const bytes = await readBounded({ directory, name: vtt, maxBytes: MAX_STORYBOARD_BYTES })
-  const sprite = storyboardSprite(bytes.toString('utf8'))
-  await readWebp({ directory, name: sprite, maxBytes: MAX_SPRITE_BYTES, maxEdge: SPRITE_EDGE })
-  return [vtt, sprite]
-}
-
-type ImageValidation = { directory: string; result: Record<string, unknown>; maxBytes: number }
 
 export async function validateImageResult({
   directory,
   result,
   maxBytes,
-}: ImageValidation): Promise<Validated> {
-  const state = resultState(result.state)
-  const image = named(result.image, ['webp'])
-  if (state === 'ready' && image === undefined) throw new Error('missing remote image')
-  if (state === 'original' && image !== undefined) throw new Error('unexpected remote image')
-  if (image !== undefined) {
-    await readWebp({ directory, name: image, maxBytes: Math.min(maxBytes, MAX_IMAGE_BYTES), maxEdge: IMAGE_EDGE })
-  }
-  return { rendered: { state, ...(image === undefined ? {} : { image }) }, names: image === undefined ? [] : [image] }
+}: {
+  directory: string
+  result: Record<string, unknown>
+  maxBytes: number
+}): Promise<{ rendered: Rendered; names: string[] }> {
+  const resultState = state(result.state)
+  const image = named(result.image, 'webp')
+  if ((resultState === 'ready') !== (image !== undefined)) throw new Error('invalid remote image')
+  if (image !== undefined) await readReceipt(directory, { name: image, maxBytes: Math.min(maxBytes, MAX_IMAGE_BYTES) })
+  return { rendered: { state: resultState, ...(image !== undefined && { image }) }, names: image !== undefined ? [image] : [] }
 }
 
-type VideoNames = { poster?: string; remux?: string; hls?: string; storyboard?: string }
-type VideoValidation = { directory: string; result: Record<string, unknown>; maxBytes: number; signal: AbortSignal }
-type VideoNameValidation = { directory: string; names: VideoNames; maxBytes: number; signal: AbortSignal }
-
-function videoNames(result: Record<string, unknown>): VideoNames {
-  return {
-    poster: named(result.poster, ['webp']),
-    remux: named(result.remux, ['mp4']),
-    hls: named(result.hls, ['m3u8']),
-    storyboard: named(result.storyboard, ['vtt']),
-  }
+export function hlsResource(name: string): boolean {
+  return /^\d{2,4}p-(?:playlist\.m3u8|init\.mp4|segment-\d{4,8}\.m4s)$/.test(name)
 }
 
-async function validateVideoNames({ directory, names, maxBytes, signal }: VideoNameValidation): Promise<string[]> {
-  const files = new Set<string>()
-  if (names.poster !== undefined) {
-    await readWebp({ directory, name: names.poster, maxBytes: Math.min(maxBytes, MAX_POSTER_BYTES), maxEdge: POSTER_EDGE })
-    files.add(names.poster)
+async function hlsResources(directory: string): Promise<string[]> {
+  const names = (await readdir(directory)).filter(hlsResource)
+  const files = new Set(names)
+  const segments = new Set<string>()
+  for (const name of names) {
+    const tier = name.split('-')[0]
+    if (!files.has(`${tier}-init.mp4`) || !files.has(`${tier}-playlist.m3u8`)) throw new Error('incomplete HLS tier')
+    if (name.endsWith('.m4s')) segments.add(String(tier))
   }
-  if (names.remux !== undefined) {
-    await validateRemux({ directory, name: names.remux, maxBytes, signal })
-    files.add(names.remux)
-  }
-  if (names.hls !== undefined) {
-    for (const name of await validateHls({ directory, master: names.hls, maxBytes, signal })) files.add(name)
-  }
-  if (names.storyboard !== undefined) {
-    for (const name of await validateStoryboard({ directory, vtt: names.storyboard, maxBytes })) files.add(name)
-  }
-  return [...files]
-}
-
-function renderedVideo(state: Rendered['state'], names: VideoNames): Rendered {
-  return {
-    state,
-    ...(names.poster === undefined ? {} : { poster: names.poster }),
-    ...(names.remux === undefined ? {} : { remux: names.remux }),
-    ...(names.hls === undefined ? {} : { hls: names.hls }),
-    ...(names.storyboard === undefined ? {} : { storyboard: names.storyboard }),
-  }
+  if (!names.length || names.some(name => !segments.has(String(name.split('-')[0])))) throw new Error('missing HLS segments')
+  return names
 }
 
 export async function validateVideoResult({
@@ -237,36 +138,61 @@ export async function validateVideoResult({
   result,
   maxBytes,
   signal,
-}: VideoValidation): Promise<Validated> {
-  const state = resultState(result.state)
-  const names = videoNames(result)
-  if (state === 'ready' && names.poster === undefined && names.remux === undefined && names.hls === undefined) {
-    throw new Error('missing remote video artifacts')
-  }
-  const limits = videoOutputLimits()
-  const files = await validateVideoNames({ directory, names, maxBytes: Math.min(maxBytes, limits.fileBytes), signal })
-  if (files.length > limits.files) throw new Error('too many remote video artifacts')
-  let total = 0
-  for (const name of files) {
-    signal.throwIfAborted()
-    const info = await lstat(path.join(directory, name))
-    total += info.size
-    if (total > limits.totalBytes) throw new Error('remote video output budget exceeded')
-  }
-  return { rendered: renderedVideo(state, names), names: files }
+}: {
+  directory: string
+  result: Record<string, unknown>
+  maxBytes: number
+  signal: AbortSignal
+}): Promise<{ rendered: Rendered; names: string[] }> {
+  const resultState = state(result.state)
+  const poster = named(result.poster, 'webp')
+  const remux = named(result.remux, 'mp4')
+  const hls = named(result.hls, 'm3u8')
+  const storyboard = named(result.storyboard, 'vtt')
+  if (resultState === 'ready' && poster === undefined && remux === undefined && hls === undefined) throw new Error('remote video unavailable')
+  const names = [poster, remux].filter((name): name is string => name !== undefined)
+  if (hls !== undefined) names.push(hls, ...await hlsResources(directory))
+  if (storyboard !== undefined) names.push(storyboard, 'storyboard.webp')
+  await validateVideoReceipts(directory, { names, poster, maxBytes, signal })
+  return { rendered: videoRendered({ state: resultState, poster, remux, hls, storyboard }), names }
 }
 
-export async function validateFrameResult(
-  directory: string,
-  result: Record<string, unknown>,
-): Promise<{ thumbnail: Buffer; poster: Buffer }> {
-  const thumbnail = named(result.thumbnail, ['webp'])
-  const poster = named(result.poster, ['webp'])
-  if (thumbnail === undefined || poster === undefined) throw new Error('missing remote frame artifacts')
-  return {
-    thumbnail: await readWebp({ directory, name: thumbnail, maxBytes: MAX_FRAME_BYTES, maxEdge: THUMBNAIL_EDGE }),
-    poster: await readWebp({ directory, name: poster, maxBytes: MAX_FRAME_BYTES, maxEdge: POSTER_EDGE }),
+function videoRendered({ state, poster, remux, hls, storyboard }: {
+  state: 'ready' | 'original'; poster: string | undefined; remux: string | undefined
+  hls: string | undefined; storyboard: string | undefined
+}): Rendered {
+  return { state, ...(poster !== undefined && { poster }), ...(remux !== undefined && { remux }), ...(hls !== undefined && { hls }), ...(storyboard !== undefined && { storyboard }) }
+}
+
+async function validateVideoReceipts(directory: string, { names, poster, maxBytes, signal }: {
+  names: string[]; poster: string | undefined; maxBytes: number; signal: AbortSignal
+}): Promise<void> {
+  const limits = videoOutputLimits()
+  if (names.length > limits.files || new Set(names).size !== names.length) throw new Error('invalid video output count')
+  let jobId: string | undefined
+  let total = 0
+  for (const name of names) {
+    signal.throwIfAborted()
+    const receipt = await readReceipt(directory, {
+      name,
+      maxBytes: Math.min(maxBytes, limits.fileBytes, name === poster ? MAX_IMAGE_BYTES : Infinity),
+    })
+    const id = receipt.key.split('/')[2]
+    jobId ??= id
+    if (id !== jobId) throw new Error('mismatched video jobs')
+    total += receipt.bytes
+    if (total > limits.totalBytes) throw new Error('remote video output budget exceeded')
   }
+}
+
+export type FrameReceipts = { thumbnail: ArtifactReceipt; poster: ArtifactReceipt }
+
+export async function validateFrameResult(directory: string, result: Record<string, unknown>): Promise<FrameReceipts> {
+  if (result.thumbnail !== 'thumbnail.webp' || result.poster !== 'poster.webp') throw new Error('invalid frame names')
+  const thumbnail = await readReceipt(directory, { name: result.thumbnail, maxBytes: MAX_IMAGE_BYTES })
+  const poster = await readReceipt(directory, { name: result.poster, maxBytes: MAX_IMAGE_BYTES })
+  if (thumbnail.key.split('/')[2] !== poster.key.split('/')[2]) throw new Error('mismatched frame jobs')
+  return { thumbnail, poster }
 }
 
 export async function moveArtifacts({

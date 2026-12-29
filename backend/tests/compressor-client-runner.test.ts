@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import sharp from 'sharp'
 import {
   CompressionWorkerClient,
   CompressionWorkerError,
@@ -24,6 +25,18 @@ import {
   type CompressionRunnerOptions,
   type CompressionWorkerClientLike,
 } from '../src/modules/compressor/runner.js'
+
+const png = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#b06432' } }).png({ compressionLevel: 0 }).toBuffer()
+const chunks = [png.subarray(0, 8)]
+for (let pos = 8; pos < png.length;) {
+  const end = pos + 12 + png.readUInt32BE(pos)
+  if (png.toString('ascii', pos + 4, pos + 8) !== 'pHYs') chunks.push(png.subarray(pos, end))
+  pos = end
+}
+const fixtureSource = Buffer.concat(chunks)
+const fixtureWebp = await sharp(fixtureSource).webp({ lossless: true }).toBuffer()
+const fixtureAvif = await sharp(fixtureSource).avif({ quality: 75 }).toBuffer()
+const fixtureJob = (overrides: Partial<CompressionJob> = {}) => job({ sizeBytes: String(fixtureSource.length), ...overrides })
 
 function job(overrides: Partial<CompressionJob> = {}): CompressionJob {
   return {
@@ -88,43 +101,44 @@ test('processCompressionJob encodes, hashes the exact output and completes with 
     assert.ok(input.startsWith(workRoot))
     assert.ok(output.startsWith(workRoot))
     // 100 of 1000 bytes is within the 5% rule.
-    await writeFile(output, Buffer.alloc(100, 7))
+    await writeFile(output, fixtureWebp)
     return 'encoded'
   }
-  const { calls, client } = stubClient()
+  const { calls, client } = stubClient({}, fixtureSource)
   await processCompressionJob(client, {
-    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
+    job: fixtureJob(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 1_000 },
   })
-  assert.deepEqual(seen.inputBytes, Buffer.from('source-bytes'))
+  assert.deepEqual(seen.inputBytes, fixtureSource)
   assert.deepEqual(calls.skipped, [])
   assert.deepEqual(calls.failed, [])
   assert.equal(calls.uploads.length, 1)
   const [uploadedJob, uploadedPath, declaration] = calls.uploads[0]!
   assert.equal(uploadedJob.id, 'job-1')
   assert.equal(uploadedPath, seen.output)
-  assert.equal(declaration.sizeBytes, '100')
+  assert.equal(declaration.sizeBytes, String(fixtureWebp.length))
   assert.equal(declaration.mimeType, 'image/webp')
-  assert.equal(declaration.sha256, createHash('sha256').update(Buffer.alloc(100, 7)).digest('hex'))
+  assert.equal(declaration.sha256, createHash('sha256').update(fixtureWebp).digest('hex'))
   assert.deepEqual(calls.completed.map(item => item.id), ['job-1'])
   assert.deepEqual(await readdir(workRoot), [])
 })
 
 test('one normalized output is uploaded with its selected MIME and validated as a conversion', async () => {
   const workRoot = await temporary()
-  const { calls, client } = stubClient()
+  const { calls, client } = stubClient({}, fixtureSource)
   let runs = 0
   const engine: CompressionEngine = async (_input, { output }) => {
     runs++
-    await writeFile(output, Buffer.alloc(100))
+    await writeFile(output, fixtureAvif)
     return { normalized: 'image/avif' }
   }
   await processCompressionJob(client, {
-    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine } },
+    job: fixtureJob(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine } },
   })
   assert.equal(runs, 1)
   assert.equal(calls.uploads.length, 1)
   assert.equal(calls.uploads[0]?.[2].mimeType, 'image/avif')
-  assert.deepEqual(calls.completed, [{ ...job(), normalized: true }])
+  assert.deepEqual(calls.completed, [{ ...fixtureJob(), normalized: true, repaired: false, partialFrames: undefined,
+    sourceDigest: createHash('sha256').update(fixtureSource).digest('hex'), outputDigest: createHash('sha256').update(fixtureAvif).digest('hex') }])
 })
 
 test('unsupported and insufficient results are skipped with the exact reason and no retry', async () => {
@@ -199,15 +213,15 @@ test('engine failures, invalid results and insufficient output report fail or sk
 
 test('periodic lease renewal keeps the job alive during long work', async () => {
   const workRoot = await temporary()
-  const { calls, client } = stubClient()
+  const { calls, client } = stubClient({}, fixtureSource)
   const engine: CompressionEngine = async (_input, { output, signal }) => {
     await sleep(60)
     assert.equal(signal.aborted, false)
-    await writeFile(output, Buffer.alloc(100))
+    await writeFile(output, fixtureWebp)
     return 'encoded'
   }
   await processCompressionJob(client, {
-    job: job(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 10 },
+    job: fixtureJob(), signal: new AbortController().signal, options: { workRoot, engines: { image: engine }, renewIntervalMs: 10 },
   })
   assert.ok(calls.renewed.length >= 2, `renewals=${calls.renewed.length}`)
   assert.deepEqual(calls.completed.map(item => item.id), ['job-1'])
@@ -332,7 +346,7 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
     claim: async () => {
       claims++
       if (claims === 1) throw new Error('temporary claim failure')
-      if (claims === 2) return job({ id: 'job-a' })
+      if (claims === 2) return fixtureJob({ id: 'job-a' })
       return null
     },
     complete: async item => {
@@ -340,7 +354,7 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
       events.push(`complete:${item.id}`)
       finishedA()
     },
-  })
+  }, fixtureSource)
   let active = 0, maxActive = 0
   const engine: CompressionEngine = async (_input, { output }) => {
     events.push('engine')
@@ -348,7 +362,7 @@ test('runCompressionWorker advertises only enabled tasks, retries failures, proc
     maxActive = Math.max(maxActive, active)
     try {
       await sleep(20)
-      await writeFile(output, Buffer.alloc(100))
+      await writeFile(output, fixtureWebp)
       return 'encoded'
     } finally { active-- }
   }
@@ -411,17 +425,37 @@ test('runCompressionWorker fails an unexpected unadvertised task and rejects inv
   }), { code: 'INVALID_JOB' })
 })
 
-for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upload and ${normalized ? 'normalized' : 'strict'} completion`, async () => {
+for (const normalized of [true, false]) test(`HTTP worker: signed transfer and ${normalized ? 'normalized' : 'strict'} completion`, async () => {
   const workRoot = await temporary()
-  const source = Buffer.from('source-data-'.repeat(100))
-  const output = Buffer.from('compressed-'.repeat(20))
+  const source = fixtureSource
+  const output = normalized ? fixtureAvif : fixtureWebp
   const outputHash = createHash('sha256').update(output).digest('hex')
   const sessionChunk = 7
-  const serverChunk = 4
   let received = 0
+  let pending = 0
   let uploads = 0
   let completed = 0
   let claims = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = Object.assign(async (request: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof request === 'string' ? request : request instanceof URL ? request.href : request.url)
+    if (url.hostname !== 'storage.example.test') return await originalFetch(request, init)
+    assert.equal(new Headers(init?.headers).has('authorization'), false)
+    assert.equal(init?.redirect, 'error')
+    if (init?.method !== 'PUT') {
+      const verifying = url.pathname === '/output'
+      const etag = verifying ? '"output-etag"' : '"source-etag"'
+      const bytes = verifying ? output : source
+      assert.equal(new Headers(init?.headers).get('if-match'), etag)
+      return new Response(bytes, { headers: { etag, 'content-length': String(bytes.length) } })
+    }
+    const body = Buffer.from(init.body as Uint8Array)
+    assert.deepEqual(body, output.subarray(received, received + body.length))
+    pending = body.length
+    uploads++
+    return new Response(null, { status: 200 })
+  }, { preconnect: originalFetch.preconnect }) as typeof fetch
+  onTestFinished(() => { globalThis.fetch = originalFetch })
   const serverErrors: unknown[] = []
   const server = createServer((req, res) => { void (async () => {
     const chunks: Buffer[] = []
@@ -441,36 +475,40 @@ for (const normalized of [true, false]) test(`HTTP worker: checksum, partial upl
       claims++
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         job: claims === 1 ? { id: 'wire-job', task: 'image.compress', mimeType: 'image/png',
-          sizeBytes: String(source.length), leaseToken: 'wire-lease' } : null,
+          sizeBytes: String(source.length), leaseToken: 'wire-lease', directS3: true } : null,
       }))
     } else {
       assert.equal(req.headers['x-worker-lease'], 'wire-lease')
       if (path === '/jobs/wire-job/renew') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
-      } else if (path === '/jobs/wire-job/input') {
-        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': String(source.length) }).end(source)
+      } else if (path === '/jobs/wire-job/direct') {
+        const ticket = JSON.parse(body.toString())
+        if (ticket.action === 'verify') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            url: 'https://storage.example.test/output?X-Amz-Signature=test&X-Amz-SignedHeaders=host%3Bif-match',
+            etag: '"output-etag"', sizeBytes: String(output.length), sha256: outputHash,
+          }))
+        } else if (ticket.action === 'ack') {
+          assert.equal(ticket.offset, String(received))
+          received += pending
+          pending = 0
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(received) }))
+        } else {
+          if (ticket.action === 'part') assert.equal(ticket.offset, String(received))
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            url: 'https://storage.example.test/object?X-Amz-Signature=test', etag: '"source-etag"',
+          }))
+        }
       } else if (path === '/jobs/wire-job/output' && req.method === 'POST') {
         const decl = JSON.parse(body.toString())
         assert.deepEqual(decl, { sizeBytes: String(output.length), mimeType: normalized ? 'image/avif' : 'image/webp', sha256: outputHash })
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
           offset: String(received), chunkSize: sessionChunk,
         }))
-      } else if (path === '/jobs/wire-job/output' && req.method === 'PUT') {
-        uploads++
-        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(req.headers['content-range']))
-        assert.ok(range)
-        const start = Number(range[1])
-        assert.equal(start, received)
-        assert.equal(Number(range[3]), output.length)
-        assert.ok(body.length <= sessionChunk)
-        assert.deepEqual(body, output.subarray(start, start + body.length))
-        // Acknowledge at most serverChunk bytes to exercise partial progress.
-        const accepted = Math.min(serverChunk, body.length)
-        received += accepted
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ offset: String(received) }))
       } else if (path === '/jobs/wire-job/complete') {
         assert.equal(received, output.length)
-        assert.deepEqual(JSON.parse(body.toString()), normalized ? { normalized: true } : {})
+        assert.deepEqual(JSON.parse(body.toString()), { normalized, repaired: false,
+          sourceDigest: createHash('sha256').update(source).digest('hex'), outputDigest: outputHash })
         completed++
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}')
       } else throw new Error(`unexpected ${req.method} ${path}`)

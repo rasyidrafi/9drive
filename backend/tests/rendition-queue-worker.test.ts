@@ -42,10 +42,10 @@ function account(): ConnectedAccount {
 function dependencies(source: File, overrides: Partial<WorkerDependencies> = {}): WorkerDependencies {
   return {
     loadFile: async () => ({ ...source, connectedAccount: account() }),
-    stageSource: async (_file, { destination }) => { await writeFile(destination, 'abc') },
     dispatch: async ({ task, outputDir }) => {
       const name = task === 'image.rendition' ? 'preview.webp' : 'poster.webp'
-      await writeFile(path.join(outputDir, name), await sharp({ create: { width: 32, height: 32, channels: 3, background: '#336699' } }).webp().toBuffer())
+      const digest = 'a'.repeat(64)
+      await writeFile(path.join(outputDir, name), JSON.stringify({ key: `.9drive-private/processing/00000000-0000-0000-0000-000000000000/${name}/${digest}`, bytes: 100, digest, mime: 'image/webp' }))
       return task === 'image.rendition' ? { state: 'ready', image: name } : { state: 'original', poster: name }
     },
     ...overrides,
@@ -170,7 +170,7 @@ test('worker publishes relative paths atomically and keeps poster when video use
   assert.equal((await requestRendition(image)).state, 'pending')
   await processNext(root, image)
   assert.deepEqual(await requestRendition(image), { state: 'ready', image: 'preview.webp', poster: undefined, storyboard: undefined, hls: undefined, remux: undefined })
-  assert.equal((await sharp(await readFile(path.join(artifactDirectory(image), 'preview.webp'))).metadata()).format, 'webp')
+  assert.equal(JSON.parse(await readFile(path.join(artifactDirectory(image), 'preview.webp'), 'utf8')).mime, 'image/webp')
   assert.equal((await readdir(path.join(root, 'slots'))).length, 0)
   const video = file('video', { mimeType: 'video/mp4' })
   await requestRendition(video)
@@ -178,22 +178,6 @@ test('worker publishes relative paths atomically and keeps poster when video use
   const result = await requestRendition(video)
   assert.equal(result.state, 'ready')
   assert.equal(result.poster, 'poster.webp')
-})
-
-test('non-S3 video stages the full source before dispatch', async () => {
-  const root = await tempRoot()
-  const source = file('video-full', { provider: 'google_drive', mimeType: 'video/mp4', sizeBytes: 2_097_153n })
-  const staged: Array<bigint | undefined> = []
-  const deps = dependencies(source, {
-    stageSource: async (_file, { destination, prefixBytes }) => {
-      staged.push(prefixBytes)
-      await writeFile(destination, Buffer.alloc(Number(source.sizeBytes)))
-    },
-  })
-  await requestRendition(source)
-  await processNext(root, source, deps)
-  assert.deepEqual(staged, [undefined])
-  assert.equal((await requestRendition(source)).state, 'ready')
 })
 
 test('replacement and deletion during work cannot publish stale outputs', async () => {
@@ -253,9 +237,9 @@ test('a worker that loses its lock cannot publish and its job is recoverable', a
 test('failures retry with a bound, release capacity, and recover abandoned running jobs', async () => {
   const root = await tempRoot()
   process.env.RENDITION_MAX_ATTEMPTS = '2'
-  const source = file('relay', { provider: 'google_drive' })
+  const source = file('relay')
   await requestRendition(source)
-  const fail = dependencies(source, { stageSource: async () => { throw new Error('private provider message') } })
+  const fail = dependencies(source, { dispatch: async () => { throw new Error('private provider message') } })
   await processNext(root, source, fail)
   const dir = jobDirectory(root, { kind: 'image', version: renditionVersion(source) })
   let job = await loadJob(dir)
@@ -275,14 +259,14 @@ test('failures retry with a bound, release capacity, and recover abandoned runni
   assert.doesNotMatch(await readFile(path.join(dir, 'job.json'), 'utf8'), /private provider message/)
 })
 
-test('deadline aborts cooperative staging and cannot publish', async () => {
+test('deadline aborts cooperative dispatch and cannot publish', async () => {
   const root = await tempRoot()
   process.env.RENDITION_IMAGE_TIMEOUT_MS = '100'
   process.env.RENDITION_MAX_ATTEMPTS = '1'
-  const source = file('relay', { provider: 'google_drive' })
+  const source = file('relay')
   await requestRendition(source)
   let aborted = false
-  const deps = dependencies(source, { stageSource: async (_file, { signal }) => new Promise<void>((_resolve, reject) => {
+  const deps = dependencies(source, { dispatch: async ({ signal }) => new Promise<never>((_resolve, reject) => {
     signal.addEventListener('abort', () => { aborted = true; reject(new Error('cancelled')) }, { once: true })
   }) })
   await processNext(root, source, deps)
@@ -357,7 +341,7 @@ test('backfill checkpoints and waits for reserved capacity rather than skipping'
 })
 
 
-test('recovery restriction arriving during staging or rendering prevents dispatch or publication', async () => {
+test('recovery restriction arriving before or during rendering prevents dispatch or publication', async () => {
   const { prisma } = await import('../src/config/prisma.js')
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
   const findJob = prisma.mediaRecoveryJob.findFirst
@@ -366,17 +350,14 @@ test('recovery restriction arriving during staging or rendering prevents dispatc
   prisma.mediaRecoveryJob.findFirst = (async () => restricted
     ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null) as typeof findJob
   try {
-    for (const phase of ['stage', 'render'] as const) {
+    for (const phase of ['before', 'render'] as const) {
       restricted = false
       const root = await tempRoot()
-      const source = file(`restricted-${phase}`, { provider: 'google_drive' })
+      const source = file(`restricted-${phase}`)
       await requestRendition(source)
       let dispatched = false
+      if (phase === 'before') restricted = true
       const deps = dependencies(source, {
-        stageSource: async (_file, { destination }) => {
-          await writeFile(destination, 'abc')
-          if (phase === 'stage') restricted = true
-        },
         dispatch: async ({ outputDir }) => {
           dispatched = true
           await writeFile(path.join(outputDir, 'preview.webp'), await sharp({ create: { width: 32, height: 32, channels: 3, background: '#336699' } }).webp().toBuffer())

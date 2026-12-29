@@ -1,12 +1,11 @@
 import { Prisma } from '@prisma/client'
-import { allowsExecutor } from '../workers/executor-mode.js'
 import { online } from '../workers/runtime.js'
 import { WORKER_ONLINE_MS } from './admin-workers.js'
 import { eligibleResultSql } from './media-task-policy-sql.js'
 import { clusterIdentity, fromObservations, observationClusterOn, observationScope } from './people/read-scope.js'
 import type { ownerProfileStatus } from './profile-management.js'
 import type { OwnerProfileKey } from './profile-management-token.js'
-import { isBuiltinAiWorker, parseRouting, permitsWorker, resolveRouting, routeForTask } from './routing.js'
+import { parseRouting, externalMayClaim, resolveRouting, routeForTask } from './routing.js'
 import { permits } from './tasks.js'
 import { progress } from './vector-source.js'
 import { summarizeVectorProgress } from './vector-status.js'
@@ -52,18 +51,17 @@ async function workerDiagnostics(tx: Tx, { key, status }: Pick<Input, 'key' | 's
   const { userId } = key
   const [workers, policy] = await Promise.all([
     tx.registeredWorker.findMany({
-      where: { userId, status: { in: ['active', 'paused'] }, compressionGrants: { equals: Prisma.DbNull }, processingGrants: { equals: Prisma.DbNull } },
+      where: { userId, managedKey: null, status: { in: ['active', 'paused'] }, compressionGrants: { equals: Prisma.DbNull }, processingGrants: { equals: Prisma.DbNull } },
       select: { id: true, status: true, grants: true, managedKey: true, lastSeenAt: true, sessionExpiresAt: true, maxConcurrency: true },
     }),
     tx.workerPolicy.findUnique({ where: { userId }, select: { routing: true } }),
   ])
-  const registered = workers.filter(worker => permits(worker, status))
+  const registered = workers.filter(worker => worker.managedKey === null && permits(worker, status))
   const now = new Date()
   const available = registered.filter(worker => availableForRouting(worker, now))
   const rule = routeForTask(resolveRouting(parseRouting(policy?.routing)), status.task)
   const routable = status.approved && status.disposition === 'available' ? available.filter(worker => {
-    const builtin = isBuiltinAiWorker(worker)
-    return allowsExecutor(builtin) && permitsWorker(rule, { id: worker.id, builtin })
+    return externalMayClaim(rule, worker.id)
   }).length : 0
   const onlineCount = registered.filter(worker => online(worker, WORKER_ONLINE_MS)).length
   return { registered: registered.length, online: onlineCount, routable,

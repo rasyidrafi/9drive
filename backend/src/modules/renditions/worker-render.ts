@@ -1,10 +1,8 @@
 import { sourceVersion } from '../media/version.js'
 import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
-import { lstat } from 'node:fs/promises'
 import { mediaConfig } from '../../config/media.js'
-import { maxInputBytes } from './queue.js'
 import { renderRemoteImage, renderRemoteVideo } from './remote-render.js'
-import { current, removeJob, treeBytes } from './worker-fs.js'
+import { current, removeJob } from './worker-fs.js'
 import { jobLimit } from './worker-settings.js'
 import { hasForegroundMarker } from './worker-schedule.js'
 import type { JobExecutionContext, Rendered, SourceFile } from './worker-types.js'
@@ -41,8 +39,7 @@ async function renderRemote(ctx: JobExecutionContext, source: SourceFile): Promi
     dispatch,
     userId: ctx.job.userId,
     task: ctx.job.kind === 'image' ? 'image.rendition' as const : 'video.rendition' as const,
-    input: ctx.input,
-    ...(source.provider === 's3' && { sourceRef: { id: source.id, version: sourceVersion(source), size: Number(source.sizeBytes) } }),
+    sourceRef: { id: source.id, version: sourceVersion(source), size: Number(source.sizeBytes) },
     scratch: ctx.scratch,
     outputDir: ctx.output,
     params: remoteParams(ctx, source),
@@ -62,21 +59,6 @@ async function sourceStillAllowed(ctx: JobExecutionContext): Promise<boolean> {
   return current(source, ctx.job) && !await ctx.run.guarded(requiresRecoveryPresentation(source))
 }
 
-async function stageFull(ctx: JobExecutionContext, source: SourceFile): Promise<void> {
-  await ctx.run.guarded(
-    ctx.deps.stageSource(source, { destination: ctx.input, signal: ctx.run.signal }),
-  )
-  const staged = await lstat(ctx.input)
-  if (
-    !staged.isFile() ||
-    BigInt(staged.size) !== source.sizeBytes ||
-    staged.size > maxInputBytes(ctx.job.kind)
-  ) {
-    throw new Error('staged source size mismatch')
-  }
-  await treeBytes(ctx.scratch, jobLimit(ctx.job.kind))
-}
-
 function assertRendered(rendered: Rendered): void {
   const state: string = rendered.state
   if (state !== 'ready' && state !== 'original') throw new Error('invalid renderer result')
@@ -85,10 +67,10 @@ function assertRendered(rendered: Rendered): void {
 export async function renderPrepared(
   ctx: JobExecutionContext,
   source: SourceFile,
-): Promise<{ rendered: Rendered; direct: boolean } | undefined> {
-  if (source.provider !== 's3') await stageFull(ctx, source)
+): Promise<{ rendered: Rendered } | undefined> {
+  if (source.provider !== 's3' || !Number.isSafeInteger(Number(source.sizeBytes))) throw new Error('source unavailable')
   if (await loadCurrentSource(ctx) === undefined) return undefined
   const rendered = await ctx.run.guarded(renderRemote(ctx, source))
   assertRendered(rendered)
-  return { rendered, direct: false }
+  return { rendered }
 }

@@ -1,3 +1,4 @@
+import { assertUploadVerified } from '../uploads/integrity.js'
 import type { Response } from 'express'
 import { google } from '../google/google-sdk.js'
 import { env } from '../../config/env.js'
@@ -6,7 +7,7 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { hashToken, randomToken } from '../../utils/crypto.js'
 import { HTTP } from '../../utils/http-status.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
-import { assertLegacyPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { fileDto } from './file-dto.js'
 
 const SHARE_TOKEN_BYTES = 32
@@ -50,6 +51,7 @@ export async function createShareLink(req: AuthRequest, res: Response) {
   const file = await prisma.file.findFirstOrThrow({
     where: { id: String(req.params.id), userId, status: 'active' },
   })
+  assertUploadVerified(file)
   const existingShare = await prisma.fileShare.findFirst({
     where: {
       fileId: file.id,
@@ -107,7 +109,7 @@ export async function makeFilePublic(req: AuthRequest, res: Response) {
       message: 'Only Google Drive files can be made public.',
     })
   }
-  await assertLegacyPreviewAllowed(file)
+  await assertOriginalPreviewAllowed(file)
   try {
     const auth = await getAuthedGoogleClient(file.connectedAccount)
     const drive = google.drive({ version: 'v3', auth })
@@ -139,7 +141,7 @@ export async function getViewUrl(req: AuthRequest, res: Response) {
     include: { connectedAccount: true },
   })
   if (file.provider === 's3') return res.json({ url: null })
-  await assertLegacyPreviewAllowed(file)
+  await assertOriginalPreviewAllowed(file)
   const auth = await getAuthedGoogleClient(file.connectedAccount)
   const drive = google.drive({ version: 'v3', auth })
   const metadata = await drive.files.get({

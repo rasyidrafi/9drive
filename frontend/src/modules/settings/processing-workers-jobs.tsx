@@ -94,7 +94,7 @@ function jobWorkerName({
   workers: readonly ProcessingRegistryWorker[]
 }): string {
   if (job.workerId === null) return 'Unassigned'
-  if (job.workerId === BUILTIN_PROCESSING_WORKER_ID) return 'Built-in'
+  if (job.workerId === BUILTIN_PROCESSING_WORKER_ID) return 'Unavailable worker'
   const worker = workers.find((candidate) => candidate.id === job.workerId)
   return worker?.name ?? job.workerId
 }
@@ -113,8 +113,8 @@ function ProcessingJobRow({
       <div className="settings-processing-job-head">
         <p className="font-semibold">
           {processingTaskLabel(job.task)}{' '}
-          <span className="settings-processing-badge" data-status={job.status}>
-            {processingJobStatusLabel(job.status)}
+          <span className="settings-processing-badge" data-status={job.errorCode === 'RECOVERY_EXHAUSTED' && job.status === 'skipped' ? 'failed' : job.status}>
+            {processingJobStatusLabel(job.status, job.errorCode)}
           </span>
         </p>
         <p className="storage-meta">Worker {jobWorkerName({ job, workers })}</p>

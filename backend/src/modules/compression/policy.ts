@@ -19,10 +19,11 @@ export function outputExtension(mime: string) {
 const bytesPerKiB = 1024n
 const bytesPerMiB = bytesPerKiB * bytesPerKiB
 const bytesPerGiB = bytesPerMiB * bytesPerKiB
-const maxImageMiB = 64n
-const maxVideoGiB = 10n
-export const maxImageBytes = maxImageMiB * bytesPerMiB
-export const maxVideoBytes = maxVideoGiB * bytesPerGiB
+const maxBufferedImageMiB = 64n
+const maxMediaGiB = 10n
+export const maxBufferedImageBytes = maxBufferedImageMiB * bytesPerMiB
+export const maxVideoBytes = maxMediaGiB * bytesPerGiB
+export const maxImageInputBytes = maxMediaGiB * bytesPerGiB
 const chunkMiB = 16
 export const chunkSize = chunkMiB * Number(bytesPerMiB)
 const dayMs = 86_400_000

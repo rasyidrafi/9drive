@@ -5,7 +5,7 @@ import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import { describeGrant, faceDisclosure, isModelAgnosticTask, type AiPolicy, type AiProfile, type Builtins, type ImageWorker, type Task } from './machine-learning'
+import { describeGrant, faceDisclosure, isModelAgnosticTask, type AiPolicy, type AiProfile, type ImageWorker, type Task } from './machine-learning'
 import { taskName } from './task-names'
 import type { BackfillRunner, BackfillView } from './settings-ml-backfill-model'
 import { useBackfillFocus, useBackfillForm, useBackfillLifecycle } from './settings-ml-backfill-hooks'
@@ -142,10 +142,9 @@ export function LibraryBackfillLoading() {
   </div>
 }
 
-export function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, profiles, builtins, hash, active }: {
+export function LibraryBackfill({ workers, runner, unavailable, onFinished, policy, profiles, hash, active }: {
   policy: AiPolicy | null
   profiles: readonly AiProfile[]
-  builtins: Builtins
   workers: ImageWorker[]
   runner: BackfillRunner
   unavailable: boolean
@@ -153,7 +152,7 @@ export function LibraryBackfill({ workers, runner, unavailable, onFinished, poli
   hash: string
   active: boolean
 }) {
-  const form = useBackfillForm({ runner, workers, policy, profiles, builtins, unavailable, onFinished })
+  const form = useBackfillForm({ runner, workers, policy, profiles, unavailable, onFinished })
   useBackfillFocus(hash, active)
   useBackfillLifecycle({ runner, inProgress: form.view.inProgress, needsPause: form.view.needsPause })
   return <div id="ml-queue" className="storage-stack" aria-labelledby="ml-backfill-title">

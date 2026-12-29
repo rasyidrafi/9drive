@@ -248,16 +248,14 @@ test('router export exists and owner routes require an active authenticated acco
   assert.equal(calls.listWorkers.length, 0)
 
   workerRows = [
-    { id: 'builtin', name: 'Built-in', tasks: ['image.compress'], online: true, paused: false, secret: 'strip-me' },
-    { id: randomUUID(), name: 'Desk', tasks: ['image.compress', 'video.compress'], online: false, paused: true },
+    { id: randomUUID(), name: 'Desk', tasks: ['image.compress', 'video.compress'], online: false, paused: true, secret: 'strip-me' },
   ]
   const ok = await call('GET', '', undefined, ownerToken)
   assert.equal(ok.status, 200)
   assert.deepEqual(ok.body, {
     policy: { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' },
     workers: [
-      { id: 'builtin', name: 'Built-in', tasks: ['image.compress'], online: true, paused: false },
-      { id: workerRows[1].id, name: 'Desk', tasks: ['image.compress', 'video.compress'], online: false, paused: true },
+      { id: workerRows[0].id, name: 'Desk', tasks: ['image.compress', 'video.compress'], online: false, paused: true },
     ],
     jobs: [],
     nextCursor: null,
@@ -269,18 +267,21 @@ test('router export exists and owner routes require an active authenticated acco
   assert.deepEqual(calls.listWorkers, [ownerId])
 })
 
-test('external-only waits despite an online built-in worker and routing stays owner-scoped', async () => {
-  workerRows = [{ id: 'builtin', name: 'Built-in', tasks: ['image.compress'], online: true, paused: false }]
+test('external-only waits without a worker and routing stays owner-scoped', async () => {
+  workerRows = []
   const job = addJob()
-  const routing = { 'image.compress': { mode: 'external-only' }, 'video.compress': { mode: 'automatic' } }
+  const routing = { 'image.compress': { mode: 'external-only' }, 'video.compress': { mode: 'external-only' } }
   assert.equal((await call('PATCH', '/routing', { routing }, inactiveToken)).status, 403)
   assert.equal((await call('PATCH', '/routing', { routing }, ownerToken)).status, 200)
   assert.deepEqual((await call('GET', '/routing', undefined, ownerToken)).body, { routing })
-  assert.equal((await call('GET', '/routing', undefined, otherToken)).body.routing['image.compress'].mode, 'prefer-external')
+  assert.equal((await call('GET', '/routing', undefined, otherToken)).body.routing['image.compress'].mode, 'external-only')
   assert.equal((await call('GET', '?status=waiting', undefined, ownerToken)).body.jobs[0].id, job.id)
   assert.equal((await call('GET', '?status=queued', undefined, ownerToken)).body.jobs.length, 0)
   const invalid = { ...routing, 'image.compress': { mode: 'specific' } }
   assert.equal((await call('PATCH', '/routing', { routing: invalid }, ownerToken)).status, 400)
+  for (const rule of [{ mode: 'specific', workerId: 'builtin' }, { mode: 'prefer-builtin' }, { mode: 'automatic' }]) {
+    assert.equal((await call('PATCH', '/routing', { routing: { ...routing, 'image.compress': rule } }, ownerToken)).status, 400)
+  }
 })
 
 test('GET lists only owned jobs with documented fields, status filtering and completed savings', async () => {
@@ -310,7 +311,7 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   assert.equal(response.status, 200)
   assert.deepEqual(response.body.policy, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace' })
   assert.deepEqual(calls.listWorkers, [ownerId])
-  const unknownTiming = { startedAt: null, processingFinishedAt: null, completedAt: null, progressPercent: null, etaSeconds: null }
+  const unknownTiming = { startedAt: null, processingFinishedAt: null, completedAt: null, progressPercent: null, etaSeconds: null, retainedCopy: false }
   assert.deepEqual(response.body.jobs, [
     {
       id: review.id, fileId: review.fileId, name: 'clip.png', task: 'image.compress',

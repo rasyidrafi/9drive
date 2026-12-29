@@ -7,7 +7,7 @@ export function leaseDigest(raw: string): string {
 
 export const mediaTasks = ['image.thumbnail', 'video.thumbnail'] as const
 export type MediaTask = typeof mediaTasks[number]
-export const routingModes = ['prefer-external', 'prefer-built-in', 'external-only', 'built-in-only', 'any'] as const
+export const routingModes = ['external-only'] as const
 export type WorkerIdentity = { id: string; userId: string | null }
 export type MediaClaim = {
   id: string; task: MediaTask; lease: string; expiresAt: string

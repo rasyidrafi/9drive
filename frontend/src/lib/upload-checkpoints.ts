@@ -4,8 +4,6 @@ import { getStoredUser } from '@/lib/auth'
 
 export const BYTES_PER_MIB = 1_048_576
 export const MILLISECONDS_PER_SECOND = 1_000
-const S3_MULTIPART_THRESHOLD_MIB = 16
-export const S3_MULTIPART_THRESHOLD = S3_MULTIPART_THRESHOLD_MIB * BYTES_PER_MIB
 export const CHECKPOINTS_CHANGED = '9drive:upload-checkpoints-changed'
 const SECONDS_PER_DAY = 86_400
 const CHECKPOINT_TTL_MS = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND

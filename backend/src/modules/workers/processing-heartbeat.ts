@@ -1,0 +1,1 @@
+export const PROCESSING_HEARTBEAT_MS = 45_000

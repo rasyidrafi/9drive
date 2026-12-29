@@ -1,5 +1,7 @@
 # 9Drive structure and lint audit
 
+> Historical audit: implementation and test descriptions below record the state at the time of the audit, not the current deployment contract. In particular, form upload and earlier provider transfer paths have been superseded by direct S3 transfers. See the [current overview](../README.md) and [recovery operations](storage/media-recovery.md).
+
 Scope: application TypeScript under `backend/src` and `frontend/src`, including
 optional AI code. Starting revision: `1e86ffa5`. The initial 674-file
 snapshot below is historical, not a baseline that filters or waives future findings. See [linting](linting.md)

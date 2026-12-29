@@ -77,7 +77,7 @@ const routingRuleSchema = z
     workerId: z.string().min(1).max(MAX_ROUTING_WORKER_ID_LENGTH).optional(),
   })
   .superRefine((rule, context) => {
-    if (rule.mode === 'specific' && rule.workerId === undefined) {
+    if (rule.mode === 'specific' && (rule.workerId === undefined || rule.workerId === builtinRoutingId)) {
       context.addIssue({ code: z.ZodIssueCode.custom, message: 'Worker required.' })
     } else if (rule.mode !== 'specific' && rule.workerId !== undefined) {
       context.addIssue({ code: z.ZodIssueCode.custom, message: 'Worker not allowed.' })
@@ -126,7 +126,7 @@ function parseEmptyBody(value: unknown) {
 
 async function validateSpecificRouting(userId: string, routing: ResolvedRouting): Promise<void> {
   const specific = Object.entries(routing)
-    .filter(([, rule]) => rule.mode === 'specific' && rule.workerId !== builtinRoutingId)
+    .filter(([, rule]) => rule.mode === 'specific')
   if (specific.length === 0) return
   const ids = [...new Set(specific.map(([, rule]) => rule.workerId ?? ''))]
   const rows = await prisma.registeredWorker.findMany({

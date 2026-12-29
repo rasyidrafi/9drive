@@ -6,47 +6,12 @@ export const mediaTaskLabels: Record<MediaTask, string> = {
   'video.thumbnail': 'Video thumbnails',
 }
 
-export const routingModes = [
-  'prefer-external',
-  'prefer-built-in',
-  'external-only',
-  'built-in-only',
-  'any',
-] as const
+export const routingModes = ['external-only'] as const
 export type RoutingMode = (typeof routingModes)[number] | `worker:${string}`
 
-export const routingChoices: readonly { value: RoutingMode; label: string; description: string }[] =
-  [
-    {
-      value: 'prefer-external',
-      label: 'Prefer external',
-      description:
-        'Try online external workers first. If none can take the job or one fails, the built-in worker takes over.',
-    },
-    {
-      value: 'prefer-built-in',
-      label: 'Prefer built-in',
-      description:
-        'Try the built-in worker first. If it is offline or busy, external workers can take the job.',
-    },
-    {
-      value: 'external-only',
-      label: 'External only',
-      description:
-        'External workers only. Jobs wait until a matching external worker is online; built-in workers are not used.',
-    },
-    {
-      value: 'built-in-only',
-      label: 'Built-in only',
-      description:
-        'Built-in worker only. Jobs wait until the built-in worker is online; external workers are not used.',
-    },
-    {
-      value: 'any',
-      label: 'Any available',
-      description: 'Any available matching worker can take the job first.',
-    },
-  ]
+export const routingChoices: readonly { value: RoutingMode; label: string; description: string }[] = [
+  { value: 'external-only', label: 'Any external worker', description: 'Jobs wait until a matching external worker is online.' },
+]
 
 export function routingDescription(mode: RoutingMode): string {
   if (mode.startsWith('worker:')) return 'Wait for this worker only. No fallback to other workers.'
@@ -59,13 +24,6 @@ export type MediaPolicy = {
   imageRouting: RoutingMode
   videoRouting: RoutingMode
   backfillActive: boolean
-}
-
-export type MediaBuiltin = {
-  online: boolean
-  lastSeenAt: string | null
-  capacity: number
-  formats: string[]
 }
 
 export type MediaWorkerStatus = 'active' | 'paused' | 'revoked'
@@ -101,7 +59,6 @@ export type MediaJob = {
 
 export type MediaOverview = {
   policy: MediaPolicy
-  builtin: MediaBuiltin
   workers: MediaWorker[]
   counts: Record<string, number>
   outputBytes: number

@@ -118,6 +118,7 @@ function CompressionReviewRow({
         <SettingsFileThumbnail fileId={job.fileId} />
         <span>
           {label}
+          {job.partialFrames != null && <small>Partial recovery · {job.partialFrames} verified frames</small>}
           <small>
             {reviewBytes(job.originalBytes)} → {job.outputBytes !== null && job.outputBytes !== '' ? reviewBytes(job.outputBytes) : '—'}
           </small>
@@ -198,7 +199,7 @@ function CompressionReviewSizes({ job }: { job: CompressionJob }) {
   const expiry = relativeExpiry(job.expiresAt)
   return (
     <span className="settings-review-sizes">
-      {savings && savings.savedBytes > ZERO_BYTES ? `Save ${Math.round(savings.percent)}%` : 'No savings recorded'}
+      {savings && savings.savedBytes > ZERO_BYTES ? `Save ${Math.round(savings.percent)}%` : 'Original kept · no savings recorded'}
       {expiry && <small title={job.expiresAt ?? undefined}>
         {expiry.startsWith('in ') ? `${expiry.replace(/^in /, '')} left` : expiry}
       </small>}

@@ -13,7 +13,27 @@ const file = { id: 'file', userId: 'owner', provider: 's3', connectedAccountId: 
   sizeBytes: 1n, contentSha256: 'a'.repeat(64), pendingSha256: null } as File
 
 describe('recovery registration', () => {
-  test('accepts every MIME and the inclusive 10 GiB boundary only for active files', () => {
+  test('direct claims can restrict owner, provider and input capacity before scanning', async () => {
+    const find = prisma.mediaRecoveryJob.findMany
+    let query: unknown
+    try {
+      Reflect.set(prisma.mediaRecoveryJob, 'findMany', async (args: unknown) => { query = args; return [] })
+      expect(await claimRecoveryJob(60_000, { ownerId: 'owner', s3Only: true, maxInputBytes: 123n })).toBeNull()
+      const where = (query as { where: { userId: string; sourceBytes: { lte: bigint }; file: { provider: string } } }).where
+      expect(where.userId).toBe('owner')
+      expect(where.sourceBytes.lte).toBe(123n)
+      expect(where.file.provider).toBe('s3')
+      await expect(claimRecoveryJob(60_000, { maxInputBytes: 0n })).rejects.toThrow()
+      await expect(claimRecoveryJob(60_000, { maxInputBytes: RECOVERY_MAX_BYTES + 1n })).rejects.toThrow()
+    } finally { Reflect.set(prisma.mediaRecoveryJob, 'findMany', find) }
+  })
+
+  test('accepts visual and unclassified S3 uploads up to 10 GiB', () => {
+    expect(eligibleRecoverySource({ ...file, provider: 'google' })).toBe(false)
+    expect(eligibleRecoverySource({ ...file, mimeType: 'application/pdf' })).toBe(false)
+    expect(eligibleRecoverySource({ ...file, mimeType: 'audio/mp4' })).toBe(false)
+    expect(eligibleRecoverySource({ ...file, mimeType: 'image/jpeg' })).toBe(true)
+    expect(eligibleRecoverySource({ ...file, mimeType: 'video/webm' })).toBe(true)
     expect(eligibleRecoverySource({ ...file, sizeBytes: RECOVERY_MAX_BYTES })).toBe(true)
     expect(eligibleRecoverySource({ ...file, sizeBytes: RECOVERY_MAX_BYTES + 1n })).toBe(false)
     expect(eligibleRecoverySource({ ...file, sizeBytes: 0n })).toBe(false)

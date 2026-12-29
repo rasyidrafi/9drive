@@ -1,7 +1,7 @@
 import type { File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
-import { recoveryDirectory } from '../../config/recovery.js'
+import { recoveryDeliveryEnabled } from '../../config/recovery.js'
 import { recoveryPublication } from '../recovery/publication.js'
 
 export type OwnerPresentation = {
@@ -17,9 +17,8 @@ export async function ownerPresentations(
   userId: string,
   files: File[],
 ): Promise<Map<string, OwnerPresentation>> {
-  const root = recoveryDirectory()
   const result = new Map<string, OwnerPresentation>()
-  if (root === undefined) return result
+  if (!recoveryDeliveryEnabled()) return result
   const eligible = files.filter(
     (file) =>
       file.userId === userId &&

@@ -78,17 +78,20 @@ export function BrowserSectionHeaders({ location, listing, folders, actions, ope
 export function BrowserSelectionBar({ listing, preferences, actions, operations, selection, compression }: Pick<CollectionProps, 'listing' | 'preferences' | 'actions' | 'operations' | 'selection' | 'compression'>) {
   const { selectedFileIds, selecting, allVisibleSelected, toggleAllVisibleFiles, clearSelection } = selection
   const { loading, downloadBatchAsZip, setMoveTarget } = actions
+  const hasMismatch = listing.files.some(file => file.integrityError !== undefined && file.id !== undefined && selectedFileIds.has(file.id))
   return (
     <SelectionBar
-      visible={selectedFileIds.size > 0 || (preferences.fileViewMode === 'list' && listing.showFiles)}
+      visible={actions.batchDownloading || selectedFileIds.size > 0 || (preferences.fileViewMode === 'list' && listing.showFiles)}
       pending={listing.loadingFiles}
       selecting={selecting}
       allVisibleSelected={allVisibleSelected}
       selectedCount={selectedFileIds.size}
-      loading={loading}
-      compressButton={<Button size="sm" variant="outline" disabled={loading} onClick={() => compression.compressSelectedFiles({ loading, selectedFileIds })}><Minimize2 size={16} />Compress</Button>}
+      loading={loading || hasMismatch}
+      batchDownloading={actions.batchDownloading}
+      compressButton={<Button size="sm" variant="outline" disabled={loading || hasMismatch} onClick={() => compression.compressSelectedFiles({ loading, selectedFileIds })}><Minimize2 size={16} />Compress</Button>}
       onToggleAll={toggleAllVisibleFiles}
       onDownloadZip={() => { void downloadBatchAsZip(selectedFileIds) }}
+      onCancelDownload={actions.cancelBatchDownload}
       onMoveSelected={() => setMoveTarget({ ids: [...selectedFileIds] })}
       onDeleteSelected={() => operations.openDeletePrompt({ ids: [...selectedFileIds] })}
       onClear={clearSelection}

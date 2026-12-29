@@ -7,7 +7,7 @@ import { renderRecoveryGif } from './gif-presentation.js'
 import { renderRecoveryRaster } from './raster-presentation.js'
 import { renderRecoveryVideo } from './render-video.js'
 import { renderRecoveryImage } from './render-image.js'
-import type { RenderPresentation } from './execute.js'
+import type { RenderPresentation } from './render-types.js'
 
 export async function identifyRecoveryCandidate(asset: RenderAsset, signal: AbortSignal) {
   const identity = await identifyMedia(asset, signal)
@@ -41,6 +41,7 @@ const terminalReasons = new Map([
   ['DECODE_BUDGET_EXCEEDED', 'DECODE_BUDGET_EXCEEDED'], ['Video decode budget exceeded', 'DECODE_BUDGET_EXCEEDED'],
   ['Movie header too large', 'DECODE_BUDGET_EXCEEDED'], ['VALIDATION_FAILED', 'VALIDATION_FAILED'],
   ['Unsafe or unsupported compression output', 'VALIDATION_FAILED'], ['Invalid container', 'INCOMPLETE_STRUCTURE'],
+  ['Invalid box extent', 'INCOMPLETE_STRUCTURE'], ['AMBIGUOUS_PRESENTATION', 'AMBIGUOUS_PRESENTATION'],
   ['Missing movie header', 'INCOMPLETE_STRUCTURE'], ['Unsupported track inventory', 'UNSUPPORTED_FEATURE'],
   ['Unsupported video stream', 'UNSUPPORTED_FEATURE'], ['Disabled track', 'AMBIGUOUS_PRESENTATION'],
   ['Unproven frame timing', 'TIMELINE_UNPROVEN'], ['Frame timeline mismatch', 'TIMELINE_UNPROVEN'],
