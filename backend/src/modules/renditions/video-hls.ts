@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { VideoVariant as Variant } from './playback-index.js'
 import { mediaConfig } from '../../config/media.js'
 import { HLS_AUDIO_BITRATE, HLS_DEFAULT_TIERS, HLS_SEGMENT_SECONDS, hlsVideoBitrate } from './video-hls-policy.js'
 import {
@@ -15,6 +16,7 @@ const ALIGNMENT_FRAME_TOLERANCE = 1.1
 const MIN_ALIGNMENT_TOLERANCE_SECONDS = 0.1
 const PRIVATE_DIR = 0o700
 const PRIVATE_FILE = 0o600
+const SEGMENT_DIGITS = 4
 const PLAYLIST = 'playlist.m3u8'
 const MASTER = 'master.m3u8'
 const INIT = 'init.mp4'
@@ -22,7 +24,6 @@ const INIT_TAG = '#EXT-X-MAP:URI="init.mp4"'
 const DURATION_TAG = '#EXTINF:'
 const INVALID_DURATION = 'invalid HLS duration'
 
-type Variant = { height: number; width: number; actualHeight: number; durations: number[]; bandwidth: number; average: number; codecs?: string }
 type VariantTarget = { input: string; dir: string; height: number; source: Source; signal: AbortSignal }
 
 export function configuredTiers(value: unknown = mediaConfig.tiers): number[] {
@@ -87,7 +88,7 @@ async function measureSegments(text: string, { dir, initSize }: { dir: string; i
     if (line.startsWith(DURATION_TAG)) {
       pending = readDuration(line, pending)
     } else if (isMediaLine(line)) {
-      if (pending === undefined || !/^segment-\d{4,}\.m4s$/.test(line) || segments.has(line)) throw new Error('invalid HLS segment')
+      if (pending === undefined || line !== `segment-${String(durations.length + 1).padStart(SEGMENT_DIGITS, '0')}.m4s`) throw new Error('invalid HLS segment')
       const size = await nonempty(join(dir, line))
       durations.push(pending)
       segments.add(line)
@@ -184,7 +185,7 @@ async function writeMaster(dir: string, variants: Variant[]): Promise<void> {
   await writeFile(join(dir, MASTER), `${lines.join('\n')}\n`, { flag: 'wx', mode: PRIVATE_FILE })
 }
 
-export async function makeHls({ input, dir, source, signal, requestedTiers }: Omit<VariantTarget, 'height'> & { requestedTiers: number[] }): Promise<void> {
+export async function makeHls({ input, dir, source, signal, requestedTiers }: Omit<VariantTarget, 'height'> & { requestedTiers: number[] }): Promise<Variant[]> {
   await mkdir(dir, { mode: PRIVATE_DIR })
   let gpu = mediaConfig.nvenc
   const variants: Variant[] = []
@@ -199,6 +200,7 @@ export async function makeHls({ input, dir, source, signal, requestedTiers }: Om
   }
   checkAlignment(variants, source.fps)
   await writeMaster(dir, variants)
+  return variants
 }
 
 /* WHY: Move the master last without replacing another job's artifacts. The caller still rechecks

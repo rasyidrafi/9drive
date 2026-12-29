@@ -1,6 +1,18 @@
 // WHY: External writers bypass reservations, so capped snapshots must stay fresh.
 export const QUOTA_SNAPSHOT_STALE_MS = 300_000
 
+const refreshAheadMs = 60_000
+
+export function quotaRefreshCutoff(now: Date) {
+  return new Date(now.getTime() - QUOTA_SNAPSHOT_STALE_MS + refreshAheadMs)
+}
+
+export function freshQuotaTime(synced: Date | null | undefined, now = Date.now()) {
+  if (!synced) return false
+  const time = synced.getTime()
+  return time >= now - QUOTA_SNAPSHOT_STALE_MS && time <= now
+}
+
 export type QuotaScanAccount = {
   id: string
   provider: string
@@ -18,14 +30,15 @@ export function isCappedS3Account(account: QuotaScanAccount) {
 
 export function isQuotaSnapshotStale(account: QuotaScanAccount, now = Date.now()) {
   const lastSyncedAt = account.storageAccount?.lastSyncedAt
-  return !lastSyncedAt || lastSyncedAt.getTime() < now - QUOTA_SNAPSHOT_STALE_MS
+  return !freshQuotaTime(lastSyncedAt, now)
 }
 
 export function accountNeedsQuotaScan(account: QuotaScanAccount, now = Date.now()) {
   if (account.provider === 's3') {
     const config = account.s3StorageConfig
     if (config?.status !== 'active' || config.quotaBytes === null) return false
-    if (account.storageAccount?.totalBytes !== config.quotaBytes || account.storageAccount.availableBytes === null) return true
+    if (account.storageAccount?.totalBytes !== config.quotaBytes || account.storageAccount.availableBytes === null ||
+      account.storageAccount.availableBytes > config.quotaBytes) return true
   }
   return isQuotaSnapshotStale(account, now)
 }
@@ -35,6 +48,10 @@ export function accountsNeedingQuotaScan<T extends QuotaScanAccount>(accounts: r
 }
 
 const inFlightQuotaScans = new Map<string, Promise<void>>()
+
+export function quotaScanInProgress(accountId: string) {
+  return inFlightQuotaScans.has(accountId)
+}
 
 export function coalesceQuotaScan(accountId: string, scan: () => Promise<void>) {
   const existing = inFlightQuotaScans.get(accountId)

@@ -134,5 +134,6 @@ export function relativeOutputs(output: string, result: Rendered): OutputNames {
   if (hls !== undefined) mapped.hls = hls
   const remux = relativeOutput(output, result.remux)
   if (remux !== undefined) mapped.remux = remux
+  if (result.playback) mapped.playback = result.playback
   return mapped
 }

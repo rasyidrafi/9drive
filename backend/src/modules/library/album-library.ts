@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { ownerPresentations, type OwnerPresentation, type PresentationSource } from '../files/file-route-presentation.js'
 import { type ThumbnailSource, thumbnailVersion } from '../media/version.js'
 
 // DESIGN: Album membership counts and additions use the same active, owned media definition as kind=media.
@@ -10,10 +11,17 @@ const mediaFilter: Prisma.FileWhereInput = {
 }
 
 type AlbumCover = ThumbnailSource & {
+  presentation?: OwnerPresentation
   albumId: string
   mediaCount: bigint
   thumbnailPositionX: number
   thumbnailPositionY: number
+}
+
+function coverVersion(cover: AlbumCover) {
+  const version = thumbnailVersion(cover)
+  const { presentation } = cover
+  return presentation && presentation.outcome !== 'NORMAL' ? `${version}.${presentation.version}` : version
 }
 
 export function serializeAlbum(album: { id: string; name: string }, cover?: AlbumCover) {
@@ -22,7 +30,7 @@ export function serializeAlbum(album: { id: string; name: string }, cover?: Albu
     name: album.name,
     count: Number(cover?.mediaCount ?? 0),
     coverFileId: cover?.id ?? null,
-    coverThumbnailVersion: cover ? thumbnailVersion(cover) : null,
+    coverThumbnailVersion: cover ? coverVersion(cover) : null,
     coverThumbnailPositionX: cover?.thumbnailPositionX ?? null,
     coverThumbnailPositionY: cover?.thumbnailPositionY ?? null,
   }
@@ -31,10 +39,11 @@ export function serializeAlbum(album: { id: string; name: string }, cover?: Albu
 /* DESIGN: One bounded result per album in /gallery order. Rank only keys so count and cover
  * share a snapshot without a second file scan; owner-scope both sides to hide corrupt links. */
 export async function albumCovers(userId: string, albumId?: string) {
-  const covers = await prisma.$queryRaw<AlbumCover[]>(Prisma.sql`
+  const covers = await prisma.$queryRaw<(AlbumCover & PresentationSource)[]>(Prisma.sql`
     SELECT ranked.albumId, ranked.mediaCount, cover.id, cover.user_id AS userId, cover.provider,
            cover.connected_account_id AS connectedAccountId, cover.provider_file_id AS providerFileId,
            cover.checksum, cover.size_bytes AS sizeBytes, cover.mime_type AS mimeType,
+           cover.status, cover.deleted_at AS deletedAt, cover.pending_sha256 AS pendingSha256, cover.content_sha256 AS contentSha256,
            cover.thumbnailOverrideVersion, cover.thumbnailOverrideSource, cover.thumbnailPositionX, cover.thumbnailPositionY
     FROM (
       SELECT af.album_id AS albumId, f.id,
@@ -49,7 +58,8 @@ export async function albumCovers(userId: string, albumId?: string) {
     INNER JOIN files cover ON cover.id = ranked.id
     WHERE ranked.coverRank = 1
   `)
-  return new Map(covers.map((cover) => [cover.albumId, cover]))
+  const presentations = await ownerPresentations(userId, [...new Map(covers.map(cover => [cover.id, cover])).values()])
+  return new Map(covers.map(cover => [cover.albumId, { ...cover, presentation: presentations.get(cover.id) }]))
 }
 
 export function albumNotFound() {

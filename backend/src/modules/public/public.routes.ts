@@ -40,7 +40,7 @@ publicRouter.get('/files/:token/preview/*asset', async (req, res) => {
     if (thumbnail === null || thumbnail === '') return res.status(HTTP.ACCEPTED).set('Retry-After', '2').end()
     return res.set('Referrer-Policy', 'no-referrer').status(HTTP.FOUND).set('Location', thumbnail).end()
   }
-  return await deliverMedia(file, { parts: req.params.asset, res, thumbnail: 'thumbnail' })
+  return await deliverMedia(file, { parts: req.params.asset, res })
 })
 
 publicRouter.get('/files/:token/preview', async (req, res) => {

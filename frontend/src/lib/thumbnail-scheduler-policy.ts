@@ -1,7 +1,7 @@
 export type ThumbnailResponse = { blob: Blob | null; retryAfter: string | null }
 export type Budget = { limit: number; prefetch: boolean }
 export type Timer = ReturnType<typeof setTimeout>
-type RequestThumbnail = (path: string, signal: AbortSignal) => Promise<ThumbnailResponse>
+export type RequestThumbnail = (path: string, signal: AbortSignal) => Promise<ThumbnailResponse>
 
 export type SchedulerOptions = {
   request: RequestThumbnail
@@ -38,8 +38,8 @@ function connectionInfo() {
   return typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { connection?: Connection }).connection
 }
 
-// WHY: Keep the existing ceiling until measured device/network budgets justify raising it.
-const REQUEST_CEILING = 3
+// WHY: Direct GETs occupy separate storage connections. Reserve capacity for the visible row.
+const REQUEST_CEILING = 8
 const LOW_MEMORY_GB = 4
 const MS_PER_SECOND = 1000
 const RETRYABLE_STATUS = { timeout: 408, tooEarly: 425, rateLimited: 429, internal: 500, badGateway: 502, unavailable: 503, gatewayTimeout: 504 }
@@ -56,7 +56,7 @@ function isConstrained(connection: Connection | undefined) {
   return Boolean(connection?.saveData) || connection?.effectiveType === '2g' || connection?.effectiveType === 'slow-2g'
 }
 
-function deviceBudget(): Budget {
+export function deviceBudget(): Budget {
   if (typeof navigator === 'undefined') return { limit: REQUEST_CEILING, prefetch: true }
   const connection = connectionInfo()
   if (isConstrained(connection)) return { limit: 1, prefetch: false }

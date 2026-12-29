@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import type { StoryboardGrid } from './playback-index.js'
 import type { RenderOptions } from './render-options.js'
 import { checkAbort, inputSecurityArgs, probe, run } from './storyboard-process.js'
 import { webpSize } from './storyboard-webp.js'
@@ -203,10 +204,10 @@ async function readSource(
 
 export async function renderStoryboard(
   input: string,
-  { outputDir, signal }: RenderOptions,
+  { outputDir, signal, onGrid }: RenderOptions & { onGrid?: (grid: StoryboardGrid) => void },
 ): Promise<string | undefined> {
   checkAbort(signal)
-  if (!isLocalPath(input) || !isLocalPath(outputDir)) return undefined
+  if (![input, outputDir].every(isLocalPath)) return undefined
   const inputPath = resolve(input)
   const source = await readSource(inputPath, signal)
   if (!source) return undefined
@@ -224,5 +225,7 @@ export async function renderStoryboard(
   if (!(await unchanged(inputPath, source))) return undefined
 
   await publish(outputDir, { sprite, vtt, signal })
+  onGrid?.({ durationMs: info.durationMs, intervalMs: plan.intervalMs, tileCount: plan.tileCount,
+    columns: plan.columns, width: TILE_WIDTH, height: TILE_HEIGHT })
   return VTT_NAME
 }

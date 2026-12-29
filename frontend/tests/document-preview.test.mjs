@@ -75,8 +75,24 @@ test('switching document identity aborts the old request and never paints its ca
   await show(undefined, null)
   assert.ok(frame() === null)
   await show('new', 'document')
-  assert.equal(requests.length, 6)
+  assert.equal(requests.length, 7)
   assert.ok(frame() === null)
+})
+
+test('the preview grant starts in parallel but cannot open a document before availability succeeds', async () => {
+  const { show, respond, requests, frame, container } = mount()
+  await show('pending', 'document')
+  assert.deepEqual(requests.map(request => request.path), ['/files/pending/availability', '/files/pending/preview-token'])
+  await respond(requests[1], '/fixture-early')
+  assert.ok(frame() === null)
+  await act(async () => requests[0].resolve(Response.json({ available: false })))
+  assert.match(container.textContent, /File unavailable/)
+  assert.ok(frame() === null)
+  await act(async () => [...container.querySelectorAll('button')].find(button => /retry|try again/i.test(button.textContent)).click())
+  await act(async () => requests[2].resolve(Response.json({ available: true })))
+  assert.ok(frame() === null)
+  await respond(requests[3], '/fixture-retried')
+  assert.equal(new URL(frame().data).pathname, '/fixture-retried')
 })
 
 test('unsupported documents never request a token and failed previews never mount a frame', async () => {

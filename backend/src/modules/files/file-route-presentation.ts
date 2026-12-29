@@ -1,9 +1,10 @@
 import type { File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { sourceVersion } from '../media/version.js'
+import { type MediaSource, sourceVersion } from '../media/version.js'
 import { recoveryDeliveryEnabled } from '../../config/recovery.js'
 import { recoveryPublication } from '../recovery/publication.js'
 
+export type PresentationSource = MediaSource & Pick<File, 'status' | 'deletedAt' | 'pendingSha256' | 'contentSha256'>
 export type OwnerPresentation = {
   mimeType: string
   outcome: 'NORMAL' | 'REPAIRED' | 'PARTIAL'
@@ -15,7 +16,7 @@ const maxPoliciesPerFile = 8
 // WHY: Listing hints are not authorization; delivery independently rechecks source and session.
 export async function ownerPresentations(
   userId: string,
-  files: File[],
+  files: PresentationSource[],
 ): Promise<Map<string, OwnerPresentation>> {
   const result = new Map<string, OwnerPresentation>()
   if (!recoveryDeliveryEnabled()) return result

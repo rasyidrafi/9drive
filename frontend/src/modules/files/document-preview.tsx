@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Dialog } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
@@ -13,21 +13,29 @@ type DocumentPreviewProps = {
   onClose: () => void
 }
 
-type DocumentSource = { fileId: string; name: string; kind: 'document' | 'office' }
+type DocumentSource = { result?: PreviewResult; name: string; kind: 'document' | 'office' }
 type PreviewResult = { url: string } | { error: string }
 
-function PreviewFrame({ fileId, name, kind }: DocumentSource) {
-  const [result, setResult] = useState<PreviewResult>()
+function useDocumentAccess({ fileId, kind, generation }: {
+  fileId?: string; kind: PreviewKind | null; generation: number
+}) {
+  const scope = useMemo(() => ({ fileId, kind, generation }), [fileId, kind, generation])
+  const [result, setResult] = useState<{ scope: typeof scope; value: PreviewResult }>()
   useEffect(() => {
+    if (fileId === undefined || fileId === '') return
     const request = createLatestDriveRequest()
     void request.run({
       load: (signal) => requestPreviewAccess(fileId, { signal }),
-      onSuccess: ({ url }) => setResult({ url }),
-      onError: (error) =>
-        setResult({ error: error instanceof Error ? error.message : 'Failed to load preview' }),
+      onSuccess: ({ url }) => setResult({ scope, value: { url } }),
+      onError: (error) => setResult({ scope,
+        value: { error: error instanceof Error ? error.message : 'Failed to load preview' } }),
     })
     return request.cancel
-  }, [fileId])
+  }, [fileId, scope])
+  return result?.scope === scope ? result.value : undefined
+}
+
+function PreviewFrame({ name, kind, result }: DocumentSource) {
   if (!result) return <Skeleton variant="preview" label="Loading preview…" />
   if ('error' in result)
     return (
@@ -76,7 +84,10 @@ export function DocumentPreview({ previewFile, selectedKind, onClose }: Document
 
 function AvailableDocument({ file, kind }: { file: FileItem; kind: PreviewKind | null }) {
   const availability = useFileAvailability(file.id)
+  const supported = kind === 'office' || kind === 'document'
+  const checking = availability.status === 'loading' || availability.status === 'available'
+  const result = useDocumentAccess({ fileId: supported && checking ? file.id : undefined, kind, generation: availability.generation })
   if (availability.status !== 'available') return <FileAvailabilityState {...availability} />
-  if ((kind === 'office' || kind === 'document') && file.id !== undefined && file.id !== '') return <PreviewFrame key={kind} fileId={file.id} kind={kind} name={file.name} />
+  if (supported) return <PreviewFrame key={kind} result={result} kind={kind} name={file.name} />
   return <div className="p-6 text-center text-sm text-slate-500">Preview not available for this file type. Use Download instead.</div>
 }

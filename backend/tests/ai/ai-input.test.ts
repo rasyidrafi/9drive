@@ -271,6 +271,7 @@ test('real S3 metadata HEAD and signed GET produce a short-lived HTTPS receipt U
     expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[a-f0-9]{64}$/)
     expect(Number(url.searchParams.get('X-Amz-Expires'))).toBeLessThanOrEqual(45)
     expect(result!.frames[0]).toMatchObject({ bytes: 42, sha256: DIGEST, mimeType: 'image/webp' })
+    expect(send).toHaveBeenCalledTimes(1)
     headBytes = 41
     signs = 0
     await expect(leasedArtifact(request())).rejects.toMatchObject({ code: 'AI_PREVIEW_PENDING' })

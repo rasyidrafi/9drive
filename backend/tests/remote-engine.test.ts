@@ -78,8 +78,13 @@ test.skipIf(!available)('remote video uses job tiers rather than executor tier s
     const previous = process.env.RENDITION_TIERS
     process.env.RENDITION_TIERS = '1080'
     try {
-      const result = await execute({ task: 'video.rendition', input, outputDir, params: { tiers: '720' }, signal: signal() })
+      const result = await execute({ task: 'video.rendition', input, outputDir, params: { tiers: '720', storyboard: true }, signal: signal() })
       assert.equal(result.hls, 'master.m3u8')
+      assert.ok(Array.isArray(result.variants))
+      assert.equal(result.variants.length, 1)
+      assert.equal(result.variants[0].height, 720)
+      assert.deepEqual(result.variants[0].durations, [1])
+      assert.deepEqual(result.grid, { durationMs: 1000, intervalMs: 5000, tileCount: 1, columns: 1, width: 160, height: 90 })
       const master = await readFile(path.join(outputDir, 'master.m3u8'), 'utf8')
       assert.match(master, /720p-playlist\.m3u8/)
       assert.doesNotMatch(master, /1080p-playlist\.m3u8/)

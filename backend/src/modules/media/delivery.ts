@@ -1,5 +1,3 @@
-import { z } from 'zod'
-import { processingObjectKey } from '../workers/processing-object.js'
 import { recoveredPin, thumbnailPresentationPin } from './recovered-input.js'
 import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -10,7 +8,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { manualFrameKind } from '../renditions/queue.js'
 import { enqueue, taskFor } from './queue.js'
 import { randomBytes } from 'node:crypto'
-import { thumbnailArtifact } from './artifact.js'
+import { overrideArtifact, thumbnailArtifact } from './artifact.js'
 import { artifactNeedsRepair, signArtifactGet } from '../s3/direct-artifact.js'
 import {
   activeThumbnailOverride, sourceVersion, thumbnailSourceSelect, thumbnailVersion,
@@ -65,12 +63,6 @@ export async function lookupThumbnail(userId: string, fileId: string) {
   return { file, job }
 }
 
-// DESIGN: Only read stored output for an already-authorized active file.
-const MAX_FRAME_KEY_LENGTH = 512
-const MAX_FRAME_BYTES = 8_388_608
-const frameReceipt = z.strictObject({ key: z.string().max(MAX_FRAME_KEY_LENGTH), mime: z.literal('image/webp'),
-  bytes: z.number().int().positive().max(MAX_FRAME_BYTES), digest: z.string().regex(/^[a-f0-9]{64}$/) })
-
 const frameRequestBytes = 32
 
 async function repairOverride(file: ThumbnailSource, version: string) {
@@ -95,12 +87,9 @@ async function readOverride(file: QueueSource & ThumbnailSource, kind: 'thumbnai
   if (version === undefined) throw staleThumbnail()
   const row = await prisma.thumbnailOverride.findUnique({ where: { fileId: file.id, version },
     select: { thumbnailReceipt: true, posterReceipt: true } })
-  const receipt = frameReceipt.safeParse(kind === 'thumbnail' ? row?.thumbnailReceipt : row?.posterReceipt)
-  if (!receipt.success) throw staleThumbnail()
-  const { key, digest } = receipt.data
-  const id = key.split('/')[2]
-  if (!id || key !== processingObjectKey({ jobId: id, name: `${kind}.webp`, digest })) throw staleThumbnail()
-  const url = await signArtifactGet(file, receipt.data).catch(async (error: unknown) => {
+  const receipt = overrideArtifact(kind, kind === 'thumbnail' ? row?.thumbnailReceipt : row?.posterReceipt)
+  if (!receipt) throw staleThumbnail()
+  const url = await signArtifactGet(file, receipt).catch(async (error: unknown) => {
     if (!artifactNeedsRepair(error)) throw error
     await repairOverride(file, version)
     throw staleThumbnail()

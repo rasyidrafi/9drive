@@ -117,26 +117,34 @@ async function renderCrop(item: CropIdentity, signal: AbortSignal) {
     },
   })
   if (!receipt) throw unavailable()
-  await verifyArtifactHead(file, receipt)
-  return receipt
+  return { receipt, verified: await verifyArtifactHead(file, receipt) }
 }
 
 export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } = {}) {
-  const crops = new Map<string, Flight<WebpReceipt>>()
+  const crops = new Map<string, Flight<Awaited<ReturnType<typeof renderCrop>>>>()
 
   function generate(item: CropIdentity, { previous, signal }: { previous: string | null; signal: AbortSignal }) {
     return coalesceFlight({
       map: crops, limit: maxFlights, key: fingerprint([item.key, item.cropKey, item.source]), callerSignal: signal,
       produce: async (workSignal, beginCommit) => {
-        const receipt = await renderCrop(item, workSignal)
+        const rendered = await renderCrop(item, workSignal)
         await checkCurrent(item, workSignal)
         if (!item.source.transient) {
           beginCommit()
-          await saveCrop(item, { receipt, previous, signal: workSignal })
+          await saveCrop(item, { receipt: rendered.receipt, previous, signal: workSignal })
         }
-        return receipt
+        return rendered
       },
     })
+  }
+
+  async function deliverStored(item: CropIdentity, { receipt, background, signal }: {
+    receipt: WebpReceipt; background?: boolean; signal: AbortSignal
+  }) {
+    const url = background ? await verifyArtifactHead(item.file, receipt).then(() => null)
+      : await signArtifactGet(item.file, receipt)
+    await checkCurrent(item, signal)
+    return url
   }
 
   async function resolve(request: FaceRequest, ready: boolean) {
@@ -144,24 +152,24 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
     signal.throwIfAborted()
     const item = await identity(request)
     let stored = await lookup(item)
-    if (!stored.receipt && ready) {
-      await checkCurrent(item, signal)
-      hintVisibleCovers(request.userId, [request.faceId])
-      return null
-    }
     if (stored.receipt) {
       try {
-        await verifyArtifactHead(item.file, stored.receipt)
+        return await deliverStored(item, { receipt: stored.receipt, background: request.background, signal })
       } catch (error) {
         if (!artifactNeedsRepair(error)) throw error
         await prisma.aiPeopleThumbnail.deleteMany({ where: { ...rowKey(item), identity: item.cropKey, objectKey: stored.receipt.key } })
         stored = { receipt: null, previous: null }
       }
     }
-    const receipt = stored.receipt ?? await generate(item, { previous: stored.previous, signal })
+    if (ready) {
+      await checkCurrent(item, signal)
+      hintVisibleCovers(request.userId, [request.faceId])
+      return null
+    }
+    const { receipt, verified } = await generate(item, { previous: stored.previous, signal })
     await checkCurrent(item, signal)
     if (request.background) return null
-    const url = await signArtifactGet(item.file, receipt)
+    const url = await signArtifactGet(item.file, { ...receipt, verified })
     await checkCurrent(item, signal)
     return url
   }

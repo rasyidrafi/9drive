@@ -9,7 +9,7 @@ import type { DeliveryFixture } from './direct-release-delivery.js'
 export async function uploadForHls({ call, root, storage, outputs, accountId }: DeliveryFixture) {
   const input = join(root, 'mpeg4.mp4')
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12',
-    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '10', '-c:v', 'mpeg4', '-q:v', '3', '-threads', '1', '-c:a', 'aac', input])
+    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '18', '-c:v', 'mpeg4', '-q:v', '3', '-threads', '1', '-c:a', 'aac', input])
   const bytes = await readFile(input)
   outputs.push(bytes)
   const sha256 = createHash('sha256').update(bytes).digest('hex')
@@ -35,7 +35,7 @@ async function waitManifest(path: string, manual = false) {
       response = await read()
     }
     assert.equal(response.status, 200)
-    const body = await response.json() as { state: string; hls?: string; poster?: string; storyboard?: string }
+    const body = await response.json() as { state: string; hls?: string; poster?: string; storyboard?: string; playback?: { revision: string; variants: { durations: number[] }[]; grid: { tileCount: number } }; posterGrant?: { revision: string }; spriteGrant?: { digest: string } }
     if (body.state === 'ready' && (!manual || body.poster?.startsWith('manual-poster-'))) return body
     assert.notEqual(body.state, 'failed', 'Video dispatch failed')
     assert.ok(Date.now() < deadline, (manual ? 'Manual frame' : 'Video') + ' in state ' + body.state)
@@ -69,6 +69,11 @@ export async function verifyVideo(fixture: DeliveryFixture, options: {
   }
   const sharp = (await import('sharp')).default
   assert.ok(video.hls, 'Missing HLS master playlist')
+  assert.ok(video.playback)
+  assert.equal(video.playback.variants.length, 1)
+  assert.equal(video.playback.variants[0].durations.length, 5)
+  assert.equal(video.playback.grid.tileCount, 4)
+  assert.ok(video.posterGrant && video.spriteGrant)
   assert.ok(video.poster, 'Missing video poster')
   assert.ok(video.storyboard, 'Missing video storyboard')
   assert.equal((await sharp(await artifact(video.poster)).metadata()).format, 'webp')
@@ -91,6 +96,8 @@ export async function verifyVideo(fixture: DeliveryFixture, options: {
   await call(route + '/thumbnail-settings', { x: 0.5, y: 0.5, timestampMs: 2000 }, 'PUT')
   const manual = await waitManifest(path, true)
   assert.ok(manual.poster)
+  assert.ok(manual.posterGrant)
+  assert.notEqual(manual.posterGrant.revision, video.posterGrant.revision)
   assert.equal((await sharp(await artifact(manual.poster)).metadata()).format, 'webp')
   assert.equal((await fetch(path + '/' + video.poster, { redirect: 'manual' })).status, 404)
   console.log('Verified direct HLS audio and video, storyboard and selected poster')

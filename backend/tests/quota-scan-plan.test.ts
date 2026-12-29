@@ -38,10 +38,19 @@ test('capped buckets keep the original freshness bound: stale scans even when th
   assert.deepEqual(plan([cappedS3('c')]), [])
 })
 
+test('capped snapshots reject invalid, future and expired timestamps at the freshness boundary', () => {
+  for (const lastSyncedAt of [null, new Date(NaN), new Date(NOW + 1), new Date(NOW - 300_001)]) {
+    assert.deepEqual(plan([cappedS3('c', { storageAccount: { totalBytes: 100n, availableBytes: 90n, lastSyncedAt } })]), ['c'])
+  }
+  const lastSyncedAt = new Date(NOW - 300_000)
+  assert.deepEqual(plan([cappedS3('c', { storageAccount: { totalBytes: 100n, availableBytes: 90n, lastSyncedAt } })]), [])
+})
+
 test('newly capped or mismatched snapshots scan even when fresh', () => {
   for (const storageAccount of [
     { totalBytes: 200n, availableBytes: 90n, lastSyncedAt: freshAt }, // cap changed under the counters
     { totalBytes: null, availableBytes: null, lastSyncedAt: freshAt }, // synced while uncapped
+    { totalBytes: 100n, availableBytes: 101n, lastSyncedAt: freshAt },
     { totalBytes: 100n, availableBytes: null, lastSyncedAt: freshAt }, // unknown availability
     null, // never synced
   ]) {

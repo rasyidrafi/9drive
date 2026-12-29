@@ -16,7 +16,8 @@ export async function stagePrepared(
   ctx: JobExecutionContext,
   prepared: RenderedJob,
 ): Promise<StagedJob> {
-  const bytes = (await treeBytes(ctx.output, jobLimit(ctx.job.kind))) + MANIFEST_OVERHEAD_BYTES
+  const indexBytes = prepared.rendered.playback ? Buffer.byteLength(JSON.stringify(prepared.rendered.playback)) : 0
+  const bytes = (await treeBytes(ctx.output, jobLimit(ctx.job.kind))) + MANIFEST_OVERHEAD_BYTES + indexBytes
   await treeBytes(ctx.scratch, jobLimit(ctx.job.kind))
   const outputs = relativeOutputs(ctx.output, prepared.rendered)
   const publishedAt = Date.now()

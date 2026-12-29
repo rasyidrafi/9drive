@@ -134,6 +134,25 @@ async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { n
   assert.ok(job.outputKey && url.pathname.endsWith(job.outputKey))
 }
 
+async function verifyGalleryCovers({ call }: Fixture) {
+  const gallery = await call('/gallery', undefined, 'GET')
+  const repaired = gallery.files.find((file: { name: string }) => file.name === 'repairable.png')
+  assert.equal(repaired?.presentation?.outcome, 'REPAIRED')
+  const { album } = await call('/library/albums', { name: 'Recovery previews' })
+  await call('/library/albums/' + album.id + '/files', { fileIds: [repaired.id], action: 'add' }, 'PATCH')
+  const library = await call('/library/albums', undefined, 'GET')
+  const cover = library.albums.find((item: { id: string }) => item.id === album.id)
+  assert.equal(cover?.coverFileId, repaired.id)
+  assert.equal(cover.coverThumbnailVersion, repaired.thumbnailVersion + '.' + repaired.presentation.version)
+  const numbered = await call('/gallery?page=1&albumId=' + album.id, undefined, 'GET')
+  assert.equal(numbered.files.length, 1)
+  assert.deepEqual(numbered.files[0].presentation, repaired.presentation)
+  const { items } = await call('/files/batch/thumbnails', { items: [{ id: repaired.id, version: cover.coverThumbnailVersion }] })
+  assert.equal(items[0].state, 'ready')
+  assert.equal(items[0].version, cover.coverThumbnailVersion)
+  console.log('Verified Gallery, numbered album and batch authorization share the exact recovered thumbnail')
+}
+
 async function verifyRenditions(fixture: Fixture, route: string, videoId: string) {
   const { runtime, base, controlDir, controlEnv, token, workerEnv, workers, prisma, children, ownerId } = fixture
   const { tokenHash } = await import('../src/modules/workers/runtime.js')
@@ -149,6 +168,7 @@ async function verifyRenditions(fixture: Fixture, route: string, videoId: string
   await recoveredThumbnail(fixture, { name: 'repairable.png', worker: thumbnail, width: 384 })
   await recoveredThumbnail(fixture, { name: 'repairable.mp4', worker: thumbnail, width: 64 })
   await stop(thumbnail)
+  await verifyGalleryCovers(fixture)
   console.log('Direct thumbnails decoded from original, repaired PNG and repaired MP4')
   const processor = spawn(runtime, ['src/scripts/processing-worker.ts'], { cwd: join(workers, 'processing'),
     env: { ...workerEnv, WORKER_TASKS: 'image.rendition,video.rendition,video.frame', WORKER_URL: base + '/worker/v2/processing', WORKER_TOKEN: token }, stdio: 'ignore' })

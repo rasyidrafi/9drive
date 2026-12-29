@@ -303,7 +303,7 @@ test('actual network hints disable prefetch on data saver and a change event res
   await p.ready
 })
 
-test('3g and low-memory devices start at two requests rather than the normal three', async () => {
+test('3G, low-memory and low-core devices limit thumbnail reads to two', async () => {
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   onTestFinished(() => {
     if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator)

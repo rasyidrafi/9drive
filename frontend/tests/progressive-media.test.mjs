@@ -147,9 +147,10 @@ test('a decoded warm thumbnail is visible immediately while the medium request i
   harness.availabilityGate = Promise.withResolvers()
   await act(async () => root.render(createElement(MediaViewer, props([photo('a')]))))
   assert.deepEqual(harness.availability, ['/files/a/availability'])
-  assert.equal(lease('thumbnail', 'a'), undefined)
+  assert.ok(lease('thumbnail', 'a'))
   assert.equal(lease('medium', 'a'), undefined)
-  assert.ok(container.querySelector('img[src="blob:warm"]') === null)
+  assert.equal(container.querySelector('img[src="blob:warm"]').dataset.visible, 'true')
+  assert.ok(container.querySelector('fieldset').disabled)
   await act(async () => harness.availabilityGate.resolve())
   assert.equal(container.querySelector('img[src="blob:warm"]').dataset.visible, 'true')
   assert.equal(container.querySelector('.media-stage').dataset.ready, 'true')
@@ -161,7 +162,9 @@ test('viewer blocks media for a missing file and loads it after a successful ret
   harness.available = false
   await act(async () => root.render(createElement(MediaViewer, props([photo('a')]))))
   assert.match(container.textContent, /File unavailable/)
-  assert.equal(harness.leases.length, 0)
+  assert.ok(lease('thumbnail', 'a').released)
+  assert.equal(lease('medium', 'a'), undefined)
+  assert.ok(container.querySelector('.media-stage') === null)
   assert.equal(harness.requests.length, 0)
   harness.available = true
   await click('Try again')
@@ -281,6 +284,41 @@ test('public images use manifest media before original and public videos have no
   assert.equal(harness.player.onRefresh, undefined)
 })
 
+
+test('a repaired thumbnail can paint during the availability check without mounting the original or medium', async () => {
+  setup()
+  const recovery = { mimeType: 'image/jpeg', outcome: 'REPAIRED', version: 'b'.repeat(64) }
+  const file = { ...photo('a'), thumbnailVersion: 'a'.repeat(64), presentation: recovery }
+  const path = '/files/a/thumbnail?v=' + file.thumbnailVersion + '.' + recovery.version
+  harness.warm['thumbnail:' + path] = 'blob:repaired'
+  harness.availabilityGate = Promise.withResolvers()
+  await act(async () => root.render(createElement(MediaViewer, { ...props([file]), preferRecovery: true })))
+  assert.equal(harness.requests.length, 1)
+  assert.equal(lease('thumbnail', 'a').path, path)
+  assert.ok(container.querySelector('img[src="blob:repaired"]') === null)
+  await act(async () => harness.requests[0].resolve({ url: '/preview/recovery', version: 'source', recovery }))
+  assert.equal(container.querySelector('img[src="blob:repaired"]').dataset.visible, 'true')
+  assert.ok(container.querySelector('img[src="/preview/recovery"]') === null)
+  await act(async () => harness.availabilityGate.resolve())
+  assert.ok(container.querySelector('img[src="/preview/recovery"]'))
+  assert.equal(lease('medium', 'a'), undefined)
+  assert.equal(container.querySelector('img[src="blob:repaired"]').dataset.visible, 'true')
+  await load(container.querySelector('img[src="/preview/recovery"]'))
+  assert.equal(container.querySelector('img[src="blob:repaired"]').dataset.visible, 'false')
+})
+
+test('normal presentations retain the base thumbnail and the medium layer', async () => {
+  setup()
+  const recovery = { mimeType: 'image/jpeg', outcome: 'NORMAL', version: 'c'.repeat(64) }
+  const file = { ...photo('a'), presentation: recovery }
+  await act(async () => root.render(createElement(MediaViewer, { ...props([file]), preferRecovery: true })))
+  assert.equal(lease('thumbnail', 'a').path, '/files/a/thumbnail?v=v1')
+  await act(async () => harness.requests[0].resolve({ url: '/preview/normal', version: 'source', recovery }))
+  await act(async () => lease('medium', 'a').resolve('blob:medium-a'))
+  const medium = container.querySelector('img[src="blob:medium-a"]')
+  await load(medium)
+  assert.equal(medium.dataset.visible, 'true')
+})
 
 test('owner viewer automatically uses a partial recovered image without original fallback', async () => {
   setup()

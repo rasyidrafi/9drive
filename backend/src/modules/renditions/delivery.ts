@@ -16,6 +16,7 @@ import {
   requestRendition,
   touchArtifact,
 } from './queue.js'
+import { privatePlayback, segmentWindow, type RefreshPreview } from './playback-delivery.js'
 import { hlsResource, readReceipt } from './remote-artifacts.js'
 
 const types = new Map([
@@ -90,12 +91,14 @@ async function currentManualPoster(file: File) {
     : `manual-poster-${thumbnailVersion(file)}.webp`
 }
 
-async function sendManifest(file: File, res: Response) {
-  const { state, image, poster, remux, hls, storyboard } = await requestRendition(file)
+async function sendManifest(file: File, { res, refresh }: { res: Response; refresh?: RefreshPreview }) {
+  const rendition = await requestRendition(file)
+  const { state, image, poster, remux, hls, storyboard } = rendition
   if ((hls ?? '') !== '' || (remux ?? '') !== '')
     await refreshPlaybackPin(file).catch(() => undefined)
   const manual = await currentManualPoster(file)
-  // WHY: Send only public artifact names, and bypass Express's conditional 304 handling.
+  const assets = refresh && (manual ?? poster ?? rendition.playback) !== undefined ? await privatePlayback(file, { rendition, refresh }) : undefined
+  // WHY: Bypass Express's conditional 304 handling. Never return internal object keys or job IDs.
   const body = Buffer.from(
     JSON.stringify({
       state,
@@ -104,6 +107,7 @@ async function sendManifest(file: File, res: Response) {
       remux,
       hls,
       storyboard,
+      ...assets,
     }),
   )
   return res.type('application/json').set('Content-Length', String(body.length)).end(body)
@@ -111,14 +115,18 @@ async function sendManifest(file: File, res: Response) {
 
 export async function deliverMedia(
   file: File,
-  { parts, res }: { parts: readonly string[]; res: Response; thumbnail?: string },
+  { parts, res, refresh }: { parts: readonly string[]; res: Response; refresh?: RefreshPreview },
 ) {
   res.set('Cache-Control', 'private, no-store')
   await assertOriginalPreviewAllowed(file)
   const name = parts.length === 1 ? parts[0] : undefined
-  if (name === 'media.json') return await sendManifest(file, res)
-  const manualPoster = name === undefined ? null : /^manual-poster-([a-f0-9]{64})\.webp$/.exec(name)
-  if (manualPoster?.[1] !== undefined && manualPoster[1] !== '') return res.set('Referrer-Policy', 'no-referrer').status(HTTP_FOUND).set('Location', await getOverridePoster(file, manualPoster[1])).end()
+  if (name === 'media.json') return await sendManifest(file, { res, refresh })
+  if (refresh && parts[0] === 'segments') {
+    const body = await segmentWindow(file, { parts, refresh })
+    return res.type('application/json').end(JSON.stringify(body))
+  }
+  const manualPoster = /^manual-poster-([a-f0-9]{64})\.webp$/.exec(name ?? '')
+  if (manualPoster !== null) return res.set('Referrer-Policy', 'no-referrer').status(HTTP_FOUND).set('Location', await getOverridePoster(file, manualPoster[1])).end()
   // WHY: An old automatic-poster URL must not bypass a newly installed override.
   if (name === 'poster.webp' && (await currentManualPoster(file)) !== undefined)
     throw mediaUnavailable()

@@ -1,5 +1,8 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from 'react'
 import type Hls from 'hls.js'
+import type { PlaybackIndex } from '@/lib/video-index'
+import { fragmentLoader } from './video-fragment-loader'
+import { indexedPlaylists } from './video-playlist-index'
 import { playlistLoader } from './video-playlist-loader'
 import {
   bandwidthCapIndex,
@@ -15,6 +18,7 @@ type HlsPlaybackInput = {
   hlsRef: RefObject<Hls | null>
   url: string
   kind: SourceKind
+  playback?: PlaybackIndex
   saveBandwidth: boolean
   onError: (code?: number) => void
   onQualities: () => void
@@ -24,6 +28,7 @@ type AttachOptions = {
   video: HTMLVideoElement
   hlsRef: RefObject<Hls | null>
   url: string
+  playback?: PlaybackIndex
   saveBandwidth: boolean
   fail: (code: number) => void
   restore: () => void
@@ -38,6 +43,7 @@ function attachHlsEngine({
   video,
   hlsRef,
   url,
+  playback,
   saveBandwidth,
   fail,
   restore,
@@ -52,7 +58,14 @@ function attachHlsEngine({
         fail(hlsNativeError)
         return
       }
-      engine = new Hls({ enableWorker: true, pLoader: playlistLoader(Hls.DefaultConfig.loader) })
+      const master = new URL(url, document.baseURI).href
+      const playlists = indexedPlaylists(master, playback)
+      const loader = Hls.DefaultConfig.loader
+      engine = new Hls({
+        enableWorker: true,
+        pLoader: playlistLoader(loader, playlists),
+        ...(playlists && playback && { fLoader: fragmentLoader(loader, { url: master, playback }) }),
+      })
       hlsRef.current = engine
       engine.on(Hls.Events.MANIFEST_PARSED, () => {
         if (!engine || disposed) return
@@ -67,7 +80,7 @@ function attachHlsEngine({
         if (!disposed && data.fatal)
           fail(data.type === Hls.ErrorTypes.NETWORK_ERROR ? hlsNetworkError : hlsFatalError)
       })
-      engine.loadSource(url)
+      engine.loadSource(playlists ? master : url)
       engine.attachMedia(video)
     })
     .catch(() => {
@@ -85,6 +98,7 @@ export function useHlsPlayback({
   hlsRef,
   url,
   kind,
+  playback,
   saveBandwidth,
   onError,
   onQualities,
@@ -100,6 +114,7 @@ export function useHlsPlayback({
       video,
       hlsRef,
       url,
+      playback,
       saveBandwidth,
       fail,
       restore,
@@ -109,6 +124,6 @@ export function useHlsPlayback({
         setQuality(engine.manualLevel)
       },
     })
-  }, [url, kind, nativeRef, hlsRef, saveBandwidth])
+  }, [url, kind, nativeRef, hlsRef, saveBandwidth, playback])
   return { levels, quality, setQuality }
 }

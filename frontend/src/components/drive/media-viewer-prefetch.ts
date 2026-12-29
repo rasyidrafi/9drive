@@ -65,6 +65,11 @@ function useMediumPrefetch(prefetchPath: string) {
   }, [prefetchPath])
 }
 
+function mediumCandidate(file: Media | undefined) {
+  return thumbnailReuse && hasThumbnailVersion(file) && file.mimeType?.startsWith('image/') &&
+    (!file.presentation || file.presentation.outcome === 'NORMAL') ? mediumPath(file) : ''
+}
+
 export function useMediaPrefetch(
   { index, count, fileAt }: Pick<MediaViewerProps, 'index' | 'count'> & { fileAt: (index: number) => Media | undefined },
   direction: Direction,
@@ -72,16 +77,15 @@ export function useMediaPrefetch(
   const prefetchPaths: string[] = []
   for (const position of directionalPrefetchIndices({ index, count, direction })) {
     const candidate = fileAt(position)
-    if (hasThumbnailVersion(candidate)) prefetchPaths.push(thumbnailPath(candidate))
+    if (hasThumbnailVersion(candidate)) {
+      const path = thumbnailPath(candidate)
+      if (path) prefetchPaths.push(path)
+    }
   }
   const prefetchKey = prefetchPaths.join('\n')
   useThumbnailPrefetch(prefetchKey)
   const adjacentIndex = index + direction
   const adjacent = isMediaPosition(adjacentIndex, count) ? fileAt(adjacentIndex) : undefined
   // WHY: Videos must not cause speculative body or playback-token requests.
-  const mediumPrefetch =
-    thumbnailReuse && hasThumbnailVersion(adjacent) && adjacent.mimeType?.startsWith('image/')
-      ? mediumPath(adjacent)
-      : ''
-  useMediumPrefetch(mediumPrefetch)
+  useMediumPrefetch(mediumCandidate(adjacent))
 }

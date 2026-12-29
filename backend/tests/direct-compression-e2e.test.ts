@@ -95,7 +95,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         if (ui && req.headers.origin === ui.origin) {
           res.setHeader('Access-Control-Allow-Origin', ui.origin)
           res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, PUT')
-          res.setHeader('Access-Control-Allow-Headers', 'content-type, x-amz-checksum-sha256')
+          res.setHeader('Access-Control-Allow-Headers', 'content-type, x-amz-checksum-sha256, if-match')
           res.setHeader('Access-Control-Expose-Headers', 'ETag, x-amz-checksum-sha256')
           if (req.method === 'OPTIONS') return res.writeHead(204).end()
         }
@@ -398,7 +398,8 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     if (ui && workers && !lossless) {
       await verifyReleaseDelivery({ runtime, controlDir, workers, workerEnv, controlEnv, children, base, auth, call, token,
         root, prisma, ownerId: owner.id, accountId: account.id, png, movie, outputs, storage: 'https://127.0.0.1:' + address.port })
-      await verifyBrowserThumbnails({ origin: ui.origin, email: owner.email, password, storageOrigin: 'https://127.0.0.1:' + address.port })
+      await verifyBrowserThumbnails({ origin: ui.origin, email: owner.email, password, storageOrigin: 'https://127.0.0.1:' + address.port,
+        requests, batches: () => api.filter(entry => entry.path === '/files/batch/thumbnails').length })
       if (omitChecksums) {
         for (const namespace of ['thumb', 'archives', 'processing']) {
           assert.ok(lostReplies.has(namespace))

@@ -1,6 +1,7 @@
 import type { BigIntStats } from 'node:fs'
 import { chmod, link, lstat, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
+import type { VideoVariant } from './playback-index.js'
 import type { RenderOptions } from './render-options.js'
 import { configuredTiers, makeHls, outputTiers, publishHls } from './video-hls.js'
 import { preflightVideoOutput, videoOutputLimits } from './video-output-budget.js'
@@ -10,7 +11,7 @@ import {
 } from './video-source.js'
 
 export { inspectVideo, runVideoTool, videoInputOptions }
-export type VideoResult = { state: 'ready' | 'original'; hls?: string; remux?: string; poster?: string }
+export type VideoResult = { state: 'ready' | 'original'; hls?: string; remux?: string; poster?: string; variants?: VideoVariant[] }
 
 const POSTER = 'poster.webp'
 const PREVIEW = 'preview.mp4'
@@ -126,10 +127,10 @@ async function renditionPlan(source: Source, file: { input: string; size: number
 
 type VideoWork = { input: string; work: string; source: Source; signal: AbortSignal; requestedTiers: number[]; plan: RenditionPlan }
 
-async function renderArtifacts({ input, work, source, signal, requestedTiers, plan }: VideoWork): Promise<void> {
+async function renderArtifacts({ input, work, source, signal, requestedTiers, plan }: VideoWork): Promise<VideoVariant[] | undefined> {
   await poster({ input, path: join(work, POSTER), source, signal })
   if (plan.needsRemux) await remux({ input, path: join(work, PREVIEW), source, signal })
-  if (plan.needsHls) await makeHls({ input, dir: join(work, HLS), source, signal, requestedTiers })
+  if (plan.needsHls) return await makeHls({ input, dir: join(work, HLS), source, signal, requestedTiers })
 }
 
 function videoResult({ needsHls, needsRemux }: RenditionPlan): VideoResult {
@@ -154,10 +155,10 @@ export async function renderVideo(input: string, { outputDir, signal, tiers, rem
   const work = await mkdtemp(join(outputDir, '.video-'))
   const published: Artifact[] = []
   try {
-    await renderArtifacts({ input, work, source, signal, requestedTiers, plan })
+    const variants = await renderArtifacts({ input, work, source, signal, requestedTiers, plan })
     await assertUnchanged(input, before)
     await publish({ work, outputDir, signal, published }, plan)
-    return videoResult(plan)
+    return { ...videoResult(plan), ...(remoteBudget && variants && { variants }) }
   } catch (error) {
     await rollback(outputDir, published)
     throw error

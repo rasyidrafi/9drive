@@ -3,6 +3,7 @@ import { compressionHolds } from '../s3/quota-holds.js'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { freshQuotaTime } from './quota-scan-plan.js'
 import { admitUpload, assertUploadAdmission, type UploadAdmission } from './upload-admission.js'
 
 type Space = { accountId: string; quota: bigint | null; size: bigint }
@@ -20,9 +21,9 @@ export async function reserveSpace<T>(
   return await prisma.$transaction(
     async (tx) => {
       const rows = await tx.$queryRaw<
-        { totalBytes: bigint | null; availableBytes: bigint | null }[]
+        { totalBytes: bigint | null; availableBytes: bigint | null; lastSyncedAt: Date | null }[]
       >`
-      SELECT total_bytes AS totalBytes, available_bytes AS availableBytes FROM storage_accounts
+      SELECT total_bytes AS totalBytes, available_bytes AS availableBytes, last_synced_at AS lastSyncedAt FROM storage_accounts
       WHERE connected_account_id = ${accountId} FOR UPDATE
     `
       // WHY: Publication also takes the storage lock before touching the user via the file FK.
@@ -39,7 +40,9 @@ export async function reserveSpace<T>(
       if (
         storage === undefined ||
         storage.totalBytes !== quota ||
+        !freshQuotaTime(storage.lastSyncedAt) ||
         storage.availableBytes === null ||
+        storage.availableBytes > quota ||
         storage.availableBytes -
           (held._sum.sizeBytes ?? BigInt(0)) -
           (compression._sum.bytes ?? BigInt(0)) <

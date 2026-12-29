@@ -7,13 +7,14 @@ import {
   resolveSchedulerOptions,
   retryDelayMs,
   watchAttemptAbort,
+  type RequestThumbnail,
   type ResolvedSchedulerOptions,
   type SchedulerOptions,
   type Timer,
 } from './thumbnail-scheduler-policy.ts'
 
 export type ThumbnailPriority = 'visible' | 'prefetch'
-export type ThumbnailScheduleRequest = { path: string; priority: ThumbnailPriority; readyOnly?: boolean }
+export type ThumbnailScheduleRequest = { path: string; priority: ThumbnailPriority; readyOnly?: boolean; request?: RequestThumbnail }
 
 export type ThumbnailSchedulerStats = {
   requestsStarted: number
@@ -42,6 +43,7 @@ type Job = {
   lastError?: unknown
   controller?: AbortController
   readyOnly: boolean
+  request?: RequestThumbnail
   cold: boolean
   preempted: boolean
   timer?: Timer
@@ -179,7 +181,7 @@ class ThumbnailScheduler {
     })
     try {
       // WHY: Release the slot even when the transport does not settle on abort.
-      const request = job.readyOnly && this.options.requestReady ? this.options.requestReady : this.options.request
+      const request = job.readyOnly && this.options.requestReady ? this.options.requestReady : job.request ?? this.options.request
       const result = await Promise.race([request(job.path, controller.signal), attempt.aborted])
       if (!isInterrupted(job)) this.receive(job, result)
     } catch (error) {
@@ -282,7 +284,7 @@ class ThumbnailScheduler {
   readonly pump = () => {
     const { active } = this
     const { limit, prefetch: allowPrefetch } = this.networkBudget.current()
-    const prefetchLimit = allowPrefetch ? Math.max(1, limit - 1) : 0
+    const prefetchLimit = allowPrefetch ? Math.min(2, Math.max(1, limit - 1)) : 0
     this.reclaimSlots(limit, prefetchLimit)
     while (active.size < limit) {
       const job = this.takeNext(prefetchLimit)
@@ -295,13 +297,13 @@ class ThumbnailScheduler {
     }
   }
 
-  readonly schedule = ({ path, priority, readyOnly = false }: ThumbnailScheduleRequest) => {
+  readonly schedule = ({ path, priority, readyOnly = false, request }: ThumbnailScheduleRequest) => {
     const { now } = this.config
     let resolve!: (blob: Blob) => void
     let reject!: (reason: unknown) => void
     const ready = new Promise<Blob>((accept, decline) => { resolve = accept; reject = decline })
     const job: Job = {
-      path, priority, state: 'queued', queuedAt: now(), attempts: 0,
+      path, priority, request, state: 'queued', queuedAt: now(), attempts: 0,
       readyOnly: readyOnly && this.options.requestReady !== undefined,
       cold: false, preempted: false, resolve, reject,
     }

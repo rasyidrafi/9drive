@@ -59,22 +59,14 @@ function VideoIcon({ mime, visible }: { mime: string; visible: boolean }) {
   return <span className="file-cover-video-icon absolute bottom-2 left-2 rounded-md bg-black/65 p-1.5 text-white"><Film size={15} /></span>
 }
 
-function coverThumbnailVersion(version: string | null, recovery?: FilePresentation) {
-  if (version === null || version === '') return undefined
-  if (recovery === undefined || recovery.outcome === 'NORMAL') return version
-  if (!/^[a-f0-9]{64}$/.test(recovery.version)) return undefined
-  // WHY: A repair must never reuse a cached thumbnail of the original or an earlier repair.
-  return `${version}.${recovery.version}`
-}
-
 function coverThumbnailPath({ file, thumbnailVersion, suppressThumbnail }: {
   file: CoverFile; thumbnailVersion: string | null; suppressThumbnail: boolean
 }) {
   if (suppressThumbnail || file.integrityError !== undefined || file.verificationPending === true || file.id === undefined || file.id === '') return undefined
   const mime = file.mimeType ?? ''
   if (!/^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)) return undefined
-  const version = coverThumbnailVersion(thumbnailVersion, file.presentation)
-  return version === undefined ? undefined : thumbnailPath({ id: file.id, thumbnailVersion: version })
+  if (thumbnailVersion === null) return undefined
+  return thumbnailPath({ id: file.id, thumbnailVersion, presentation: file.presentation }) || undefined
 }
 
 export function FileCover({ file, showVideoIcon = true, suppressThumbnail = false }: { file: CoverFile; showVideoIcon?: boolean; suppressThumbnail?: boolean }) {

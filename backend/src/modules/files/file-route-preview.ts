@@ -22,9 +22,10 @@ export async function redirectPreview(req: Request, res: Response) {
 
 export async function deliverPreviewAsset(req: Request, res: Response) {
   res.set(cacheControl, privateNoStore)
-  const file = await resolvePreview(String(req.params.token))
+  const refresh = () => resolvePreview(String(req.params.token))
+  const file = await refresh()
   const asset = Array.isArray(req.params.asset) ? req.params.asset : [req.params.asset]
-  return await deliverMedia(file, { parts: asset, res })
+  return await deliverMedia(file, { parts: asset, res, refresh })
 }
 
 export async function deliverFileMedium(req: AuthRequest, res: Response) {

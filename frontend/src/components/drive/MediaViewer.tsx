@@ -46,11 +46,9 @@ function MediaViewerDialog({ viewer, availability, initial, preferRecovery }: { 
       ref={dialog}
     >
       <div className="media-player-host" tabIndex={-1} ref={host}>
-      {ready ? <AvailableViewer viewer={viewer} preferRecovery={preferRecovery} initialTimestampMs={viewer.mediaKey === initial.mediaKey ? initial.timestampMs : undefined} /> : availability.status === 'loading' ? <MediaCompression file={viewer.file}>
-        <MediaViewerHeader viewer={viewer} pending />
-        <div className="media-stage" role="status"><span className="media-loading-spinner" aria-hidden="true" /><span className="sr-only">Checking file…</span></div>
-        <MediaViewerRail viewer={viewer} pending />
-      </MediaCompression> : <>
+      {ready || availability.status === 'loading'
+        ? <ViewerContent key={availability.generation} viewer={viewer} checking={!ready} preferRecovery={preferRecovery} initialTimestampMs={viewer.mediaKey === initial.mediaKey ? initial.timestampMs : undefined} />
+        : <>
         <div className="absolute right-4 top-4 z-10"><button type="button" onClick={viewer.close} className="rounded-md p-2" aria-label="Close viewer">Close</button></div>
         <h2 id={title} className="sr-only">File viewer</h2>
         <div className="col-span-full row-start-2 self-center px-14"><FileAvailabilityState {...availability} /></div>
@@ -62,13 +60,13 @@ function MediaViewerDialog({ viewer, availability, initial, preferRecovery }: { 
   )
 }
 
-function AvailableViewer({ viewer, initialTimestampMs, preferRecovery }: { viewer: MediaViewerController; initialTimestampMs?: number; preferRecovery: boolean }) {
+function ViewerContent({ viewer, initialTimestampMs, preferRecovery, checking }: { viewer: MediaViewerController; checking: boolean; initialTimestampMs?: number; preferRecovery: boolean }) {
   return <MediaCompression file={viewer.file}>
           <TimedDetectionsProvider key={viewer.mediaKey} playable={viewer.playable} video={viewer.video} initialTimestampMs={initialTimestampMs}>
-            <MediaViewerHeader viewer={viewer} />
-            <MediaStage key={viewer.mediaKey} viewer={viewer} preferRecovery={preferRecovery} />
-            <MediaViewerDetails viewer={viewer} />
+            <MediaViewerHeader viewer={viewer} pending={checking} />
+            <MediaStage key={viewer.mediaKey} viewer={viewer} checking={checking} preferRecovery={preferRecovery} />
+            {!checking && <MediaViewerDetails viewer={viewer} />}
           </TimedDetectionsProvider>
-          <MediaViewerRail viewer={viewer} />
+          <MediaViewerRail key={checking ? 'checking' : 'ready'} viewer={viewer} pending={checking} />
       </MediaCompression>
 }

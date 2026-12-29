@@ -38,13 +38,13 @@ function QualitySelect({ levels, quality, hlsRef, onQuality }: QualitySelectProp
 
 export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
   const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback, handledSeek } = props
-  const storyboard = useStoryboard(props.storyboard)
+  const storyboard = useStoryboard(props.storyboard, { playback: props.playback, spriteGrant: props.spriteGrant })
   const frames = useVideoFrameControls({ nativeRef, source: `${kind}:${url}`, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(nativeRef, {
     onAction: props.onThumbnailAction, sourceKey: `${kind}:${url}`, captureRef: props.captureRef,
   })
   const { levels, quality, setQuality } = useHlsPlayback({
-    nativeRef, hlsRef, url, kind, saveBandwidth, onError: props.onError, onQualities: props.onQualities,
+    nativeRef, hlsRef, url, kind, saveBandwidth, playback: props.playback, onError: props.onError, onQualities: props.onQualities,
   })
   const { volume, muted, rate } = props.settings
   useEffect(() => {
@@ -233,6 +233,7 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
   const engine: EngineProps = {
     navigation, tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, onDownloadOriginal: props.onDownloadOriginal, captureRef: props.captureRef,
     url: sources.currentUrl, kind: sources.kind, captions: captions.captions, poster: sources.posterUrl, title: props.title,
+    playback: props.playback, spriteGrant: props.spriteGrant,
     storyboard: sources.storyboardUrl, downloadUrl, saveBandwidth: sources.effective === 'bandwidth',
     settings: settings.settings, hlsRef: refs.hlsEngine, nativeRef: refs.native, onReady: events.ready, onProgress: events.onProgress,
     onPause: events.paused, onEnded: () => { if (progress.revision === refs.revisionRef.current) progress.saveProgress(true) },

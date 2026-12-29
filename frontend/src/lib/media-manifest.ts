@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 
-export type MediaManifest = {
+import { privateAssets, type PreviewAssets } from './video-index'
+
+export type MediaManifest = PreviewAssets & {
   state: 'pending' | 'ready' | 'failed' | 'original'
   image?: string
   hls?: string
@@ -57,7 +59,7 @@ function parseManifest(previewUrl: string, value: unknown): MediaManifest {
   >(([key, path]) =>
     typeof path === 'string' && path !== '' ? [[key, resolveMediaResource(previewUrl, path)]] : [],
   )
-  return { state, ...Object.fromEntries(resources) }
+  return { state, ...Object.fromEntries(resources), ...privateAssets(directory(previewUrl), value) }
 }
 
 function delay(ms: number, signal: AbortSignal) {
@@ -202,18 +204,18 @@ export function useMediaManifest(
   previewUrl?: string,
   posterVersion?: string | null,
 ): ManifestResult {
-  const [current, setCurrent] = useState<{ url: string; result: ManifestResult }>()
+  const [current, setCurrent] = useState<{ url: string; posterVersion?: string | null; result: ManifestResult }>()
   useEffect(() => {
     if (previewUrl === undefined || previewUrl === '') return
     const controller = new AbortController()
     void pollMediaManifest({
       previewUrl,
       signal: controller.signal,
-      onUpdate: (result) => setCurrent({ url: previewUrl, result }),
+      onUpdate: (result) => setCurrent({ url: previewUrl, posterVersion, result }),
     })
     return () => controller.abort()
   }, [previewUrl, posterVersion])
-  return current && current.url === previewUrl ? current.result : { state: 'loading' }
+  return current && current.url === previewUrl && current.posterVersion === posterVersion ? current.result : { state: 'loading' }
 }
 
 export function useInitialVideoSources(previewUrl: string | undefined, manifest: ManifestResult) {

@@ -137,6 +137,7 @@ async function videoTask(options: VideoOptions): Promise<Record<string, unknown>
     const storyboard = await renderStoryboard(options.input, {
       outputDir: options.outputDir,
       signal: options.signal,
+      onGrid: grid => { flattened.grid = grid },
     })
     if (storyboard !== undefined) flattened.storyboard = storyboard
   }

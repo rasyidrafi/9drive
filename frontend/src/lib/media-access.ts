@@ -9,6 +9,7 @@ export type RecoveryState = {
 
 export type PreviewAccess = {
   url: string
+  posterPreviewUrl?: string
   animationDelaysMs?: number[]
   driveUrl?: string
   directUrl?: string
@@ -43,6 +44,7 @@ export async function requestPreviewAccess(
       driveUrl: undefined,
       directUrl: undefined,
       recovery: presentation,
+      ...(presentation.outcome === 'NORMAL' && presentation.mimeType.startsWith('video/') && { posterPreviewUrl: `${API_URL}${path}` }),
       url: `${API_URL}${recoveryPath}`,
     }
   }

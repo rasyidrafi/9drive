@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { requireAuth } from '../../middleware/auth.middleware.js'
+import { authenticatedUser, requireAuth } from '../../middleware/auth.middleware.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
 import { deliverRecovery } from '../recovery/delivery.js'
 import { getFileAvailability } from './file-route-availability.js'
@@ -24,6 +24,7 @@ import {
   makeFilePublic,
   revokeShareLink,
 } from './file-route-sharing.js'
+import { authorizeThumbnails, thumbnailBatchSchema } from '../media/thumbnail-batch.js'
 import { getFileThumbnail } from './file-route-thumbnail.js'
 import { listTrash, restoreBatchFiles, trashFile } from './file-route-trash.js'
 import { thumbnailSettingsRouter } from './thumbnail-settings.routes.js'
@@ -38,6 +39,7 @@ fileRouter.get('/preview/:token', redirectPreview)
 fileRouter.get('/preview/:token/recovery/:artifactKey', deliverRecovery)
 fileRouter.get('/preview/:token/*asset', deliverPreviewAsset)
 fileRouter.use('/:id/thumbnail', cacheGuard)
+fileRouter.use('/batch/thumbnails', cacheGuard)
 fileRouter.use('/:id/availability', cacheGuard)
 
 fileRouter.use(requireAuth)
@@ -49,6 +51,11 @@ fileRouter.patch('/batch', moveBatchFiles)
 fileRouter.delete('/batch', trashBatchFiles)
 fileRouter.get('/trash', listTrash)
 fileRouter.post('/batch/verification', verifiedUploads)
+fileRouter.post('/batch/thumbnails', async (req, res) => {
+  const { items } = thumbnailBatchSchema.parse(req.body)
+  const results = await authorizeThumbnails(authenticatedUser(req), items)
+  if (!res.destroyed) res.set('Referrer-Policy', 'no-referrer').json({ items: results })
+})
 fileRouter.post('/batch/restore', restoreBatchFiles)
 fileRouter.delete('/batch/permanent', deleteBatchFilesPermanently)
 fileRouter.get('/shared-links', listSharedLinks)

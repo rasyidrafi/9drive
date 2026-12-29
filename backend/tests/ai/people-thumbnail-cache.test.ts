@@ -374,7 +374,7 @@ test('cold receipt is stored and warm cache revalidates access before signing', 
   assert.equal(dispatches, 1)
   assert.ok(loads() > priorLoads)
   assert.equal(signs, 2)
-  assert.equal(heads, 2)
+  assert.equal(heads, 1)
   state.peopleEnabled = false
   await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }))
   assert.equal(signs, 2)

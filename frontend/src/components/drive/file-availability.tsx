@@ -43,9 +43,9 @@ export function useFileAvailability(id: string | undefined) {
   const session = useSyncExternalStore(subscribeSession, getSessionId, () => null)
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ id: string; session: string | null; attempt: number; status: Status }>()
-  const [previous, setPrevious] = useState({ id, session })
+  const [previous, setPrevious] = useState({ id, session, generation: 0 })
   if (previous.id !== id || previous.session !== session) {
-    setPrevious({ id, session })
+    setPrevious({ id, session, generation: previous.generation + Number(previous.session !== session) })
     setResult(undefined)
   }
   useEffect(() => {
@@ -56,7 +56,8 @@ export function useFileAvailability(id: string | undefined) {
     return () => { active = false; request.release() }
   }, [id, session, attempt])
   const status: Status = id === undefined || id === '' ? 'missing' : result !== undefined && result.id === id && result.session === session && result.attempt === attempt ? result.status : 'loading'
-  return { status, retry: () => setAttempt(value => value + 1) }
+  // WHY: Key parallel requests to retries and session changes without exposing session IDs.
+  return { status, generation: previous.generation + attempt, retry: () => setAttempt(value => value + 1) }
 }
 
 export function FileAvailabilityState({ status, retry }: { status: Status; retry: () => void }) {

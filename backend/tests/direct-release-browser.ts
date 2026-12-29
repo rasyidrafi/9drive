@@ -99,24 +99,78 @@ export async function queueFromBrowser(input: BrowserSession & { cases: readonly
   assert.equal(uploads, expected)
 }
 
-export async function verifyBrowserThumbnails(input: BrowserSession) {
-  const uploads = await withBrowser(input, async page => {
-    const statuses: number[] = []
-    page.on('response', response => {
-      const url = new URL(response.url())
-      if (url.pathname.endsWith('/thumbnail') || url.origin === input.storageOrigin) statuses.push(response.status())
+type StorageRequest = { key: string; method: string }
+type ThumbnailSession = BrowserSession & { requests: StorageRequest[]; batches(): number }
+
+async function visibleCovers(page: Page) {
+  for (const [name, width] of [['healthy.png', 384], ['repairable.png', 384], ['repairable.mp4', 64]] as const) {
+    const card = page.locator('article').filter({ has: page.getByText(name, { exact: true }) })
+    await card.scrollIntoViewIfNeeded()
+    const image = card.locator('.private-thumbnail[data-ready="true"] img')
+    await image.waitFor({ state: 'visible' }).catch(async () => {
+      const tiles = await card.locator('.private-thumbnail').count()
+      assert.fail(`${name} missing in Chromium, tiles=${tiles}`)
     })
-    for (const [name, width] of [['healthy.png', 384], ['repairable.png', 384], ['repairable.mp4', 64]] as const) {
-      const card = page.locator('article').filter({ has: page.getByText(name, { exact: true }) })
-      await card.scrollIntoViewIfNeeded()
-      const image = card.locator('.private-thumbnail[data-ready="true"] img')
-      await image.waitFor({ state: 'visible' }).catch(async () => {
-        const tiles = await card.locator('.private-thumbnail').count()
-        assert.fail(`${name} missing in Chromium, tiles=${tiles}, thumbnail responses=${statuses.join(',')}`)
-      })
-      assert.equal(await image.evaluate(element => (element as { naturalWidth: number }).naturalWidth), width)
-    }
+    assert.equal(await image.evaluate(element => (element as { naturalWidth: number }).naturalWidth), width)
+  }
+}
+
+async function previewVideo(page: Page, input: ThumbnailSession) {
+  await page.evaluate(`localStorage.setItem('9drive:video:v1:settings:' + encodeURIComponent(JSON.parse(localStorage.getItem('9drive.user')).id),
+    JSON.stringify({preference:'bandwidth', muted:true}))`)
+  let windows = 0
+  page.on('request', request => { if (new URL(request.url()).pathname.includes('/segments/')) windows++ })
+  const open = () => page.locator('article').filter({ has: page.getByText('mpeg4.mp4', { exact: true }) }).locator('.folio-open').click()
+  const before = input.requests.length
+  await open()
+  const player = page.locator('.folio-video-native')
+  await player.waitFor({ state: 'visible' })
+  await page.waitForFunction(`document.querySelector('.folio-video-native')?.readyState >= 2`)
+  await page.evaluate(`(async () => {
+    const video = document.querySelector('.folio-video-native')
+    video.muted = true
+    await video.play()
+    video.currentTime = 16
+  })()`)
+  await page.waitForFunction(`(() => {
+    const video = document.querySelector('.folio-video-native')
+    return video && !video.seeking && video.currentTime > 16.05 && video.videoWidth === 320
+  })()`)
+  await page.waitForFunction(`document.querySelector('.folio-video-native')?.poster.startsWith('blob:')`)
+  await page.waitForFunction(`document.querySelector('.folio-video-native track[kind=metadata]')?.track?.cues?.length === 4`)
+  const playback = input.requests.slice(before).filter(r => r.key.startsWith('.9drive-private/processing/'))
+  assert.ok(windows >= 2, 'playback and seek must request bounded grants')
+  assert.ok(playback.some(r => r.key.includes('segment-0005.m4s/')))
+  assert.ok(playback.some(r => r.key.includes('init.mp4/')))
+  assert.equal(playback.filter(r => r.method === 'HEAD').length, 0)
+  assert.equal(playback.filter(r => /\.(?:m3u8|vtt)\//.test(r.key)).length, 0)
+  assert.equal(playback.filter(r => r.key.includes('/poster.webp/')).length, 1)
+  assert.equal(playback.filter(r => r.key.includes('/storyboard.webp/')).length, 1)
+  await page.getByRole('button', { name: 'Close preview', exact: true }).click()
+  await player.waitFor({ state: 'detached' })
+  const reopen = input.requests.length
+  await open()
+  await page.waitForFunction(`(() => {
+    const video = document.querySelector('.folio-video-native')
+    return video?.readyState >= 2 && video.poster.startsWith('blob:') && video.querySelector('track[kind=metadata]')
+  })()`)
+  assert.equal(input.requests.slice(reopen).filter(r => r.key.includes('/poster.webp/')).length, 0)
+  console.log('Chrome played and sought HLS with no playlist, VTT or media HEAD, and reused the selected poster')
+}
+
+export async function verifyBrowserThumbnails(input: ThumbnailSession) {
+  const uploads = await withBrowser(input, async page => {
+    await visibleCovers(page)
+    const before = input.requests.length
+    const batches = input.batches()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await visibleCovers(page)
+    const repeats = input.requests.slice(before).filter(r => r.key.startsWith('.9drive-private/thumb/') || r.key.includes('/thumbnail.webp/'))
+    assert.ok(input.batches() > batches, 'reload did not reauthorize')
+    assert.equal(repeats.filter(r => r.method === 'GET').length, 0, 'reload downloaded a cached thumbnail')
+    assert.equal(repeats.filter(r => r.method === 'HEAD').length, 0, 'reload issued a thumbnail HEAD')
+    console.log('Chromium displayed original and recovered thumbnails with zero S3 GET/HEAD on reauthorized refresh')
+    await previewVideo(page, input)
   })
   assert.equal(uploads, 0)
-  console.log('Chromium displayed the original and recovered thumbnails')
 }

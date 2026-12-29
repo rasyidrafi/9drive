@@ -1,6 +1,7 @@
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactSegment, MAX_ARTIFACT_PATH_DEPTH } from './artifact-name.js'
+import { playbackIndex } from './playback-index.js'
 import type { Job, Manifest } from './queue.js'
 
 const MAX_ARTIFACT_NAME_LENGTH = 240
@@ -94,7 +95,8 @@ export async function readManifest(
     !['ready', 'original'].includes(manifest.state ?? '') ||
     !Number.isSafeInteger(manifest.bytes) ||
     (manifest.bytes as number) < 0 ||
-    !Number.isFinite(manifest.publishedAt)
+    !Number.isFinite(manifest.publishedAt) ||
+    !playbackIndex.optional().safeParse(manifest.playback).success
   )
     return undefined
   return (await hasValidArtifacts(directory, manifest)) ? (manifest as Manifest) : undefined

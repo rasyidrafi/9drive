@@ -1,6 +1,8 @@
 import { prisma } from '../../config/prisma.js'
 import { cleanPrivateArtifacts } from '../s3/private-artifacts.js'
 import { syncS3Quota } from '../s3/s3.service.js'
+import { coalesceQuotaScan, quotaRefreshCutoff, quotaScanInProgress } from '../uploads/quota-scan-plan.js'
+import { randomUUID } from 'node:crypto'
 import { reconcile } from './object-journal.js'
 import { decide, endAttempt } from './publication.js'
 
@@ -8,9 +10,36 @@ const JOURNAL_RETRY_MS = 120_000
 const PUBLICATION_RETRY_MS = 60_000
 const MAINTENANCE_INTERVAL_MS = 10_000
 
+const refreshBatch = 2
+const recentSessionMs = 1_800_000
+
+// WHY: Warm only active, capped buckets. A unique account marker lets multiple API
+// WHY: instances share work without overwriting retries or newer accounting changes.
+async function queueExpiringQuotas(now: Date) {
+  const due = await prisma.storageAccount.findMany({
+    where: {
+      lastSyncedAt: { lte: quotaRefreshCutoff(now) },
+      connectedAccount: {
+        status: 'connected', provider: 's3', compressionQuotaRefresh: null,
+        s3StorageConfig: { status: 'active', quotaBytes: { not: null } },
+        user: { status: 'active', sessions: { some: { revokedAt: null, expiresAt: { gt: now },
+          updatedAt: { gte: new Date(now.getTime() - recentSessionMs) } } } },
+      },
+    },
+    orderBy: [{ lastSyncedAt: 'asc' }, { connectedAccountId: 'asc' }],
+    select: { connectedAccountId: true },
+    take: refreshBatch,
+  })
+  if (!due.length) return
+  await prisma.compressionQuotaRefresh.createMany({
+    data: due.map(row => ({ accountId: row.connectedAccountId, revision: randomUUID(), nextCheck: now })),
+    skipDuplicates: true,
+  })
+}
+
 async function refreshS3Quotas() {
   const pending = await prisma.compressionQuotaRefresh.findMany({
-    where: { nextCheck: { lte: new Date() } },
+    where: { nextCheck: { lte: new Date() }, account: { provider: 's3', status: 'connected', s3StorageConfig: { status: 'active' } } },
     take: 50,
     orderBy: { nextCheck: 'asc' },
   })
@@ -22,7 +51,9 @@ async function refreshS3Quotas() {
     })
     if (!claimed.count) continue
     try {
-      await syncS3Quota(marker.accountId)
+      // WHY: An existing foreground scan may predate this marker. Keep it for a later pass.
+      if (quotaScanInProgress(marker.accountId)) continue
+      await coalesceQuotaScan(marker.accountId, async () => { await syncS3Quota(marker.accountId) })
       // WHY: A concurrent reconciliation can dirty the account again while LIST is in flight.
       await prisma.compressionQuotaRefresh.deleteMany({ where: { ...marker, nextCheck } })
     } catch {
@@ -76,6 +107,7 @@ export async function maintainCompression() {
         console.warn('[compression] Object reconciliation deferred.'),
       )
   }
+  await queueExpiringQuotas(now).catch(() => console.warn('[storage] Proactive quota refresh deferred.'))
   await refreshS3Quotas()
 }
 export function startCompression() {

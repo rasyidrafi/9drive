@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode 
 import './shared-video.css'
 import './video-player.css'
 import type { VideoPlayerProps as SharedVideoProps } from './VideoPlayer'
+import { useVideoPoster } from './video-poster'
 import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 
@@ -50,7 +51,9 @@ class PlayerBoundary extends Component<{ children: ReactNode; fallback: ReactNod
 }
 
 // DESIGN: Opening a video is the first point that needs the large player chunk.
-export function SharedVideoPlayer(props: SharedVideoProps) {
+export function SharedVideoPlayer(input: SharedVideoProps) {
+  const poster = useVideoPoster(input)
+  const props = { ...input, poster }
   const root = useRef<HTMLDivElement>(null)
   const generation = useRef(0)
   useEffect(() => {

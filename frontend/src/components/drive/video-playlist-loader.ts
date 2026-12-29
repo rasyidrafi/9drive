@@ -24,11 +24,29 @@ export function safePlaylist(text: unknown): boolean {
   })
 }
 
-export function playlistLoader(Base: HlsConfig['loader']) {
+export function playlistLoader(Base: HlsConfig['loader'], playlists?: Map<string, string>) {
   const PlaylistBase = Base as unknown as new (config: HlsConfig) => Loader<PlaylistLoaderContext>
   return class extends PlaylistBase {
+    private disposed = false
+
+    abort() { this.disposed = true; super.abort() }
+    destroy() { this.disposed = true; super.destroy() }
+
     load(...args: Parameters<Loader<PlaylistLoaderContext>['load']>) {
       const [context, config, callbacks] = args
+      const data = playlists?.get(context.url)
+      if (data !== undefined && safePlaylist(data)) {
+        this.context = context
+        const stats = this.stats
+        stats.loading.start = performance.now()
+        queueMicrotask(() => {
+          if (this.disposed) return
+          stats.loaded = stats.total = data.length
+          stats.loading.first = stats.loading.end = performance.now()
+          callbacks.onSuccess({ url: context.url, data }, stats, context, null)
+        })
+        return
+      }
       super.load(context, config, {
         ...callbacks,
         onSuccess: (...successArgs: Parameters<LoaderCallbacks<PlaylistLoaderContext>['onSuccess']>) => {

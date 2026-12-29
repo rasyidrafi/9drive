@@ -53,7 +53,7 @@ function Workspace() {
   return h('div', { 'data-route-search': search }, h(Outlet, { context: { accounts: [] } }))
 }
 
-async function mount(onMutation, initialPath = '/all-files', initialRootFiles = [file('guide', 'Guide.pdf')], starredIds = []) {
+async function mount(onMutation, initialPath = '/all-files', initialRootFiles = [file('guide', 'Guide.pdf')], starredIds = [], availability) {
   const requests = []
   const rootFiles = [...initialRootFiles]
   const folderFiles = [file('draft', 'Draft.pdf', 'reports')]
@@ -82,7 +82,7 @@ async function mount(onMutation, initialPath = '/all-files', initialRootFiles = 
     }
     if (method === 'POST' && url.pathname === '/files/guide/preview-token') return Response.json({ path: '/fixture-preview' })
     if (method === 'GET' && [...rootFiles, ...folderFiles].some(row => url.pathname === `/files/${row.id}/availability`)) {
-      return Response.json({ available: true })
+      return availability ? await availability() : Response.json({ available: true })
     }
     const detailFile = rootFiles.find(row => url.pathname === `/files/${row.id}`)
     if (method === 'GET' && detailFile) return Response.json({ file: detailFile })
@@ -130,6 +130,22 @@ test('file details show stored original resolution without loading the source', 
   await click(container, 'dialog[open] [aria-label="Close dialog"]')
   assert.equal(await openDetails(old.name), 'Not available yet')
   assert.deepEqual(requests.filter(({ url }) => url.pathname.startsWith('/files/')).map(({ url }) => url.pathname), ['/files/video/availability', '/files/old/availability', '/files/old'])
+})
+
+test('a detail request can overlap the storage check but missing files never display its result', async () => {
+  let finish
+  const availability = new Promise(resolve => { finish = resolve })
+  const video = { ...file('old', 'Old.mp4'), mimeType: 'video/mp4', thumbnailVersion: '' }
+  const { container, requests } = await mount(undefined, '/all-files', [video], [], () => availability)
+  await click(container, '[aria-label="Open Old.mp4 menu"]')
+  const details = [...container.querySelectorAll('dialog[open] button')].find(button => button.textContent === 'Details')
+  await act(async () => details.click())
+  assert.deepEqual(requests.filter(({ url }) => url.pathname.startsWith('/files/')).map(({ url }) => url.pathname),
+    ['/files/old/availability', '/files/old'])
+  assert.ok(container.querySelector('dialog[open] dl') === null)
+  await act(async () => finish(Response.json({ available: false })))
+  assert.match(container.querySelector('dialog[open]').textContent, /File unavailable/)
+  assert.ok(container.querySelector('dialog[open] dl') === null)
 })
 
 test('already-compressed media has no compress action in its menu or details', async () => {

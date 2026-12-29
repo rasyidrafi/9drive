@@ -53,6 +53,18 @@ function fixture(accounts: string[]) {
     const index = rows.findIndex(row => row.id === where.id && row.state === where.state)
     return { count: index < 0 ? 0 : rows.splice(index, 1).length }
   })
+  const candidates = new Map<string, Date>()
+  stub(prisma.storageAccount, 'findMany', async ({ where, take }) => {
+    assert.equal(where.connectedAccount.status, 'connected')
+    assert.equal(where.connectedAccount.user.sessions.some.revokedAt, null)
+    assert.equal(where.connectedAccount.s3StorageConfig.quotaBytes.not, null)
+    return [...candidates].filter(([id, sync]) => !markers.has(id) && sync <= where.lastSyncedAt.lte)
+      .slice(0, take).map(([connectedAccountId]) => ({ connectedAccountId }))
+  })
+  stub(prisma.compressionQuotaRefresh, 'createMany', async ({ data, skipDuplicates }) => {
+    assert.equal(skipDuplicates, true)
+    for (const marker of data) if (!markers.has(marker.accountId)) markers.set(marker.accountId, marker)
+  })
   stub(prisma.compressionQuotaRefresh, 'upsert', async ({ where, create, update }) => {
     const marker = markers.get(where.accountId)
     markers.set(where.accountId, marker ? { ...marker, ...update } : create)
@@ -84,7 +96,7 @@ function fixture(accounts: string[]) {
     if (ContinuationToken) await duringList?.()
     return ContinuationToken ? { Contents: [{ Size: 2 }] } : { Contents: [{ Size: 1 }], NextContinuationToken: 'second' }
   })
-  return { rows, markers, events, onList: (fn?: typeof duringList) => { duringList = fn } }
+  return { rows, markers, events, candidates, onList: (fn?: typeof duringList) => { duringList = fn } }
 }
 
 const scan = (account: string) => [`list:${account}:first`, `list:${account}:second`, `quota:${account}`]
@@ -136,6 +148,30 @@ test('a quota scan cannot clear a newer reconciliation marker for the same accou
   await maintainCompression()
   assert.deepEqual(events, scan('a'))
   assert.equal(markers.size, 0)
+})
+
+test('proactive refresh is bounded, starts before expiry and preserves an existing deferred marker', async () => {
+  const { markers, events, candidates } = fixture([])
+  const now = Date.now()
+  const retry = { accountId: 'retry', revision: 'keep', nextCheck: new Date(now + 120000) }
+  markers.set('retry', retry)
+  candidates.set('recent', new Date(now - 10000))
+  for (const id of ['retry', 'a', 'b', 'c']) candidates.set(id, new Date(now - 250000))
+  await maintainCompression()
+  assert.deepEqual(events, [...scan('a'), ...scan('b')])
+  assert.deepEqual(markers.get('retry'), retry)
+})
+
+test('concurrent upload admission joins the proactive scan without another LIST', async () => {
+  const { coalesceQuotaScan } = await import('../src/modules/uploads/quota-scan-plan.js')
+  const { events, candidates, onList } = fixture([])
+  candidates.set('bucket', new Date(Date.now() - 245000))
+  let join: Promise<void> | undefined
+  onList(() => { join = coalesceQuotaScan('bucket', async () => { throw Error('duplicate scan') }) })
+  await maintainCompression()
+  assert.ok(join)
+  await join
+  assert.deepEqual(events, scan('bucket'))
 })
 
 afterEach(() => { mock.restore() })

@@ -17,7 +17,7 @@ function validKey(file: ArtifactSource, key: string): boolean {
     !key.split('/').some((segment) => segment === '.' || segment === '..') && key !== file.providerFileId
 }
 
-function validate(file: ArtifactSource, options: ArtifactOptions) {
+export function validateArtifact(file: ArtifactSource, options: ArtifactOptions) {
   if (!validKey(file, options.key)) throw new Error('Invalid artifact parameters')
   if (!Number.isSafeInteger(options.bytes) || options.bytes < 0 ||
     !/^[0-9a-f]{64}$/.test(options.digest) || options.mime.length === 0 || /[\r\n]/.test(options.mime)) {
@@ -28,11 +28,11 @@ function validate(file: ArtifactSource, options: ArtifactOptions) {
 
 async function storage(file: ArtifactSource) {
   const config = await getS3ConfigForAccount(file.connectedAccountId, file.userId)
-  return { ...acquireS3Client(config), bucket: config.bucket }
+  return { ...acquireS3Client(config), bucket: config.bucket, configId: config.id, changed: config.updatedAt }
 }
 
 export async function signArtifactPut(file: ArtifactSource, options: ArtifactOptions & { expiresAt: Date | null }): Promise<{ url: string; headers: Record<string, string> }> {
-  const checksum = validate(file, options)
+  const checksum = validateArtifact(file, options)
   const store = await storage(file)
   try {
     const headers = { 'content-length': String(options.bytes), 'content-type': options.mime,
@@ -99,7 +99,7 @@ async function inspectMetadata(store: Storage, key: string) {
 }
 
 async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
-  const checksum = validate(file, options)
+  const checksum = validateArtifact(file, options)
   const store = await storage(file)
   try {
     const head = await inspectMetadata(store, options.key)
@@ -141,7 +141,7 @@ async function checkedGeneration(file: ArtifactSource, { options, store, checksu
 }
 
 export async function signArtifactInput(file: ArtifactSource, options: Retrieval & { expiresAt: Date | null; range?: string }) {
-  const checksum = validate(file, options)
+  const checksum = validateArtifact(file, options)
   const store = await storage(file)
   try {
     const generation = await checkedGeneration(file, { options, store, checksum })
@@ -161,16 +161,33 @@ export async function signArtifactInput(file: ArtifactSource, options: Retrieval
   } finally { store.release() }
 }
 
-export async function verifyArtifactHead(file: ArtifactSource, options: Retrieval) {
-  const checksum = validate(file, options)
+const verifiedRead = Symbol('verifiedRead')
+const proofLifetimeMs = 10_000
+type VerifiedRead = {
+  [verifiedRead]: string
+  generation: ArtifactGeneration
+  until: number
+}
+
+function readIdentity(file: ArtifactSource, { options, store }: { options: Retrieval; store: Storage }) {
+  return JSON.stringify([file.userId, file.connectedAccountId, file.id, file.providerFileId, store.configId, store.changed,
+    store.bucket, options.key, options.digest, options.bytes, options.mime])
+}
+
+// WHY: A single AI input request checks frames before committing a lease. Retain the exact
+// WHY: observation only for that operation, never across jobs or storage configuration changes.
+export async function verifyArtifactHead(file: ArtifactSource, options: Retrieval): Promise<VerifiedRead> {
+  const checksum = validateArtifact(file, options)
   const store = await storage(file)
-  try { await checkedGeneration(file, { options, store, checksum }) }
-  finally { store.release() }
+  try {
+    const generation = await checkedGeneration(file, { options, store, checksum })
+    return { [verifiedRead]: readIdentity(file, { options, store }), generation, until: Date.now() + proofLifetimeMs }
+  } finally { store.release() }
 }
 
 const MAX_ARTIFACT_TTL_SECONDS = 45
 const SECOND_MS = 1_000
-function signingWindow(expiresAt: Date | null | undefined) {
+export function signingWindow(expiresAt: Date | null | undefined) {
   const signingDate = new Date()
   const expiresIn = expiresAt === undefined ? MAX_ARTIFACT_TTL_SECONDS :
     Math.min(MAX_ARTIFACT_TTL_SECONDS, Math.floor(((expiresAt?.getTime() ?? 0) - signingDate.getTime()) / SECOND_MS))
@@ -178,11 +195,14 @@ function signingWindow(expiresAt: Date | null | undefined) {
   return { signingDate, expiresIn }
 }
 
-export async function signArtifactGet(file: ArtifactSource, options: Retrieval & { expiresAt?: Date | null }): Promise<string> {
-  const checksum = validate(file, options)
+export async function signArtifactGet(file: ArtifactSource, options: Retrieval & { expiresAt?: Date | null; verified?: VerifiedRead }): Promise<string> {
+  const checksum = validateArtifact(file, options)
   const store = await storage(file)
   try {
-    const { version } = await checkedGeneration(file, { options, store, checksum })
+    const proof = options.verified
+    const { [verifiedRead]: identity } = proof ?? {}
+    const { version } = proof && proof.until > Date.now() && identity === readIdentity(file, { options, store })
+      ? proof.generation : await checkedGeneration(file, { options, store, checksum })
     return signedStorageUrl(await getSignedUrl(store.client, new GetObjectCommand({ Bucket: store.bucket, Key: options.key,
       VersionId: version ?? undefined, ResponseContentType: options.mime, ResponseCacheControl: 'private, no-store',
       ...(options.key.startsWith('.9drive-private/recovery-v1/') && { ResponseContentDisposition: 'inline' }),

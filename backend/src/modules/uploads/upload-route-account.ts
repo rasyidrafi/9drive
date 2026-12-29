@@ -1,7 +1,7 @@
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { chooseAccount, eligibleAccounts } from './routing-policy.js'
-import { isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
+import { accountNeedsQuotaScan, isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
 import { prisma } from '../../config/prisma.js'
 import { syncS3Quota } from '../s3/s3.service.js'
 import { s3SpaceHolds } from './s3-multipart.js'
@@ -48,6 +48,7 @@ async function refreshAccountQuota(account: { id: string; provider: string }) {
         data: { lastError: 'Quota sync failed' },
       })
       .catch(() => undefined)
+    throw new Error('Quota sync failed')
   }
 }
 
@@ -67,10 +68,12 @@ export async function selectAccount(options: SelectAccountOptions) {
     return null
   }
   // WHY: An empty reload may mean the last account disconnected during the scan.
-  const { accounts: fresh } = await refreshStaleQuotas(accounts, {
+  const { accounts: latest } = await refreshStaleQuotas(accounts, {
     scan: refreshAccountQuota,
     reload: () => fetchConnectedAccounts(options),
   })
+  // WHY: A failed or superseded LIST cannot authorize a capped upload with stale figures.
+  const fresh = latest.filter(account => !accountNeedsQuotaScan(account))
   const cappedS3Ids = fresh.filter(isCappedS3Account).map(({ id }) => id)
   const holds =
     cappedS3Ids.length > 0

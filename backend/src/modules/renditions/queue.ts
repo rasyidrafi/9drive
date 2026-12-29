@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { File } from '@prisma/client'
 import { imageFormats, renditionVideoFormats } from '../media/profile.js'
 import { sourceVersion } from '../media/version.js'
+import type { PlaybackIndex } from './playback-index.js'
 import { loadJob, readJson, readManifest, renditionVersionPattern } from './queue-records.js'
 
 export { loadJob, readJson, readManifest }
@@ -15,8 +16,8 @@ export { loadJob, readJson, readManifest }
 const renditionOutputIdentity = 'preview-1'
 const videoOutputIdentity = ['720,1080', false] as const
 export type RenditionKind = 'image' | 'video'
-export type Rendition = { state: 'pending' | 'ready' | 'original' | 'failed'; image?: string; poster?: string; storyboard?: string; hls?: string; remux?: string }
-export type OutputNames = Pick<Rendition, 'image' | 'poster' | 'storyboard' | 'hls' | 'remux'>
+export type Rendition = { state: 'pending' | 'ready' | 'original' | 'failed'; image?: string; poster?: string; storyboard?: string; hls?: string; remux?: string; playback?: PlaybackIndex }
+export type OutputNames = Pick<Rendition, 'image' | 'poster' | 'storyboard' | 'hls' | 'remux' | 'playback'>
 export type Manifest = OutputNames & {
   version: string; state: 'ready' | 'original'; bytes: number; publishedAt: number
   account: string; queueMs: number; renderMs: number
@@ -194,8 +195,8 @@ async function publishJob(file: File, placement: JobPlacement): Promise<Renditio
   }
 }
 
-function manifestRendition({ state, image, poster, storyboard, hls, remux }: Manifest): Rendition {
-  return { state, image, poster, storyboard, hls, remux }
+function manifestRendition({ state, image, poster, storyboard, hls, remux, playback }: Manifest): Rendition {
+  return { state, image, poster, storyboard, hls, remux, ...(playback && { playback }) }
 }
 
 async function getOrQueue(file: File, placement: JobPlacement): Promise<Rendition> {

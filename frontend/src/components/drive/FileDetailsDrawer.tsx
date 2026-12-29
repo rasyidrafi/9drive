@@ -28,25 +28,30 @@ export function FileDetailsDrawer({ open, file, onClose }: { open: boolean; file
 
 function AvailableDetails({ file }: { file: FileItem }) {
   const availability = useFileAvailability(file.id)
-  return availability.status === 'available' ? <MediaCompression file={file}>
-    <FileDetails file={file} />
-  </MediaCompression> : <FileAvailabilityState {...availability} />
+  const checking = availability.status === 'loading' || availability.status === 'available'
+  const id = checking ? metadataId(file) : undefined
+  const result = useFileMetadata(id, availability.generation)
+  if (availability.status !== 'available') return <FileAvailabilityState {...availability} />
+  return <MediaCompression file={file}>
+    <FileDetails file={file} info={id === undefined ? undefined : <MetadataRows file={file} result={result} />} />
+  </MediaCompression>
 }
 
 type DetailsFile = Pick<FileItem, 'name'> & Partial<FileItem> & { capturedAt?: string | null; galleryAt?: string | null; dimensions?: string }
 type Metadata = Pick<FileItem, 'mediaWidth' | 'mediaHeight' | 'compressed'> & { name: string; mimeType: string; capturedAt?: string | null; sizeBytes: string; createdAt: string; folder?: { id: string; name: string } | null; connectedAccount?: { email: string; provider: string } }
 
-function useFileMetadata(fileId: string) {
-  const [result, setResult] = useState<{ fileId: string; meta?: Metadata; failed?: true }>()
+function useFileMetadata(fileId: string | undefined, generation = 0) {
+  const [result, setResult] = useState<{ fileId: string; generation: number; meta?: Metadata; failed?: true }>()
   useEffect(() => {
+    if (fileId === undefined) return
     const controller = new AbortController()
     const { signal } = controller
     void apiFetch<{ file: Metadata }>(`/files/${encodeURIComponent(fileId)}`, { signal, cache: 'no-store' })
-      .then(data => { if (!signal.aborted) setResult({ fileId, meta: data.file }) })
-      .catch(() => { if (!signal.aborted) setResult({ fileId, failed: true }) })
+      .then(data => { if (!signal.aborted) setResult({ fileId, generation, meta: data.file }) })
+      .catch(() => { if (!signal.aborted) setResult({ fileId, generation, failed: true }) })
     return () => controller.abort()
-  }, [fileId])
-  return result?.fileId === fileId ? result : undefined
+  }, [fileId, generation])
+  return result && result.fileId === fileId && result.generation === generation ? result : undefined
 }
 
 type DetailFields = { file: DetailsFile; meta?: Metadata; fallback: string }
@@ -122,14 +127,22 @@ function StorageProperties({ file, meta, fallback }: DetailFields) {
   </>
 }
 
-function FileInfo({ file }: { file: DetailsFile }) {
+function metadataId(file: DetailsFile) {
   const missingResolution = isVisualMedia(file.mimeType) && storedResolution(file) === undefined
-  if ((file.sizeBytes === undefined || file.galleryAt !== undefined || missingResolution) && hasText(file.id)) return <FetchedFileInfo key={file.id} fileId={file.id} file={file} />
+  if ((file.sizeBytes === undefined || file.galleryAt !== undefined || missingResolution) && hasText(file.id)) return file.id
+}
+
+function FileInfo({ file }: { file: DetailsFile }) {
+  const id = metadataId(file)
+  if (id !== undefined) return <FetchedFileInfo key={id} fileId={id} file={file} />
   return <FileInfoRows file={file} fallback={file.sizeBytes === undefined ? '…' : 'Unknown'} />
 }
 
 export function FetchedFileInfo({ fileId, file }: { fileId: string; file: DetailsFile }) {
-  const result = useFileMetadata(fileId)
+  return <MetadataRows file={file} result={useFileMetadata(fileId)} />
+}
+
+function MetadataRows({ file, result }: { file: DetailsFile; result: ReturnType<typeof useFileMetadata> }) {
   return <FileInfoRows file={file} meta={result?.meta} fallback={result === undefined ? '…' : 'Unknown'} failed={result?.failed} />
 }
 
@@ -143,22 +156,22 @@ function FileInfoRows({ file, meta, fallback, failed }: DetailFields & { failed?
   </>
 }
 
-type DetailsProps = { file: DetailsFile; onBoxes?: ImageTaskProps['onBoxes'] }
+type DetailsProps = { file: DetailsFile; info?: ReactNode; onBoxes?: ImageTaskProps['onBoxes'] }
 
-export function FileDetails({ file, onBoxes }: DetailsProps) {
+export function FileDetails({ file, info = <FileInfo key={file.id} file={file} />, onBoxes }: DetailsProps) {
   const { id } = file
   const available = useMediaResultsAvailable(file)
-  if (id === undefined || id === '' || !available) return <FileInfo key={id} file={file} />
-  return <ImageDetails key={id} file={file} fileId={id} onBoxes={onBoxes} />
+  if (id === undefined || id === '' || !available) return info
+  return <ImageDetails key={id} info={info} fileId={id} onBoxes={onBoxes} />
 }
 
-function ImageDetails({ file, fileId, onBoxes }: DetailsProps & { fileId: string }) {
+function ImageDetails({ info, fileId, onBoxes }: Pick<DetailsProps, 'info' | 'onBoxes'> & { fileId: string }) {
   const [section, setSection] = useState<'File info' | 'AI results'>('File info')
   return <>
     <div role="group" aria-label="File details sections" className="sticky top-0 z-10 flex gap-5 bg-surface text-[13px] font-semibold">
       {(['File info', 'AI results'] as const).map(label => <button type="button" key={label} aria-pressed={section === label}
         onClick={() => setSection(label)} className="border-b-2 border-transparent py-3 text-dim aria-pressed:border-accent aria-pressed:text-accent">{label}</button>)}
     </div>
-    {section === 'AI results' ? <FileImageTasks fileId={fileId} onBoxes={onBoxes} /> : <FileInfo file={file} />}
+    {section === 'AI results' ? <FileImageTasks fileId={fileId} onBoxes={onBoxes} /> : info}
   </>
 }

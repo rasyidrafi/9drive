@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { open, readdir, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { isArtifactSegment } from './artifact-name.js'
+import { publishedIndex } from './playback-index.js'
 import { videoOutputLimits } from './video-output-budget.js'
 import type { Rendered } from './worker-types.js'
 
@@ -117,7 +118,7 @@ export async function validateImageResult({
 }
 
 export function hlsResource(name: string): boolean {
-  return /^\d{2,4}p-(?:playlist\.m3u8|init\.mp4|segment-\d{4,8}\.m4s)$/.test(name)
+  return /^\d{1,4}p-(?:playlist\.m3u8|init\.mp4|segment-\d{4,8}\.m4s)$/.test(name)
 }
 
 async function hlsResources(directory: string): Promise<string[]> {
@@ -153,8 +154,11 @@ export async function validateVideoResult({
   const names = [poster, remux].filter((name): name is string => name !== undefined)
   if (hls !== undefined) names.push(hls, ...await hlsResources(directory))
   if (storyboard !== undefined) names.push(storyboard, 'storyboard.webp')
-  await validateVideoReceipts(directory, { names, poster, maxBytes, signal })
-  return { rendered: videoRendered({ state: resultState, poster, remux, hls, storyboard }), names }
+  const job = await validateVideoReceipts(directory, { names, poster, maxBytes, signal })
+  const rendered = videoRendered({ state: resultState, poster, remux, hls, storyboard })
+  const index = publishedIndex({ result, names, job })
+  if (index) rendered.playback = index
+  return { rendered, names }
 }
 
 function videoRendered({ state, poster, remux, hls, storyboard }: {
@@ -166,7 +170,7 @@ function videoRendered({ state, poster, remux, hls, storyboard }: {
 
 async function validateVideoReceipts(directory: string, { names, poster, maxBytes, signal }: {
   names: string[]; poster: string | undefined; maxBytes: number; signal: AbortSignal
-}): Promise<void> {
+}): Promise<string | undefined> {
   const limits = videoOutputLimits()
   if (names.length > limits.files || new Set(names).size !== names.length) throw new Error('invalid video output count')
   let jobId: string | undefined
@@ -183,6 +187,7 @@ async function validateVideoReceipts(directory: string, { names, poster, maxByte
     total += receipt.bytes
     if (total > limits.totalBytes) throw new Error('remote video output budget exceeded')
   }
+  return jobId
 }
 
 export type FrameReceipts = { thumbnail: ArtifactReceipt; poster: ArtifactReceipt }

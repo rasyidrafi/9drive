@@ -242,20 +242,22 @@ async function currentLease(before: LeaseSnapshot, request: RenderRequest) {
   })
 }
 
-async function cachedFrames({ file, job, profile }: LeaseSnapshot): Promise<PreviewFrame[] | null> {
+type VerifiedFrame = { frame: PreviewFrame; verified: Awaited<ReturnType<typeof verifyArtifactHead>> }
+
+async function cachedFrames({ file, job, profile }: LeaseSnapshot): Promise<VerifiedFrame[] | null> {
   if (job.task !== 'face.analysis') return null
   const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
   if (!samples.length) return null
-  const frames: PreviewFrame[] = []
+  const frames: VerifiedFrame[] = []
   for (const { digest, timestampMs } of samples) {
     const receipt = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
     if (!receipt) return null
-    try { await verifyArtifactHead(file, receipt) }
-    catch (error) {
+    try {
+      frames.push({ frame: { ...receipt, timestampMs }, verified: await verifyArtifactHead(file, receipt) })
+    } catch (error) {
       if (artifactNeedsRepair(error)) return null
       throw error
     }
-    frames.push({ ...receipt, timestampMs })
   }
   return frames
 }
@@ -301,18 +303,22 @@ async function initialFrameProof(snapshot: LeaseSnapshot, request: RenderRequest
 async function bindFrames(snapshot: LeaseSnapshot, { request, beginCommit }: { request: RenderRequest; beginCommit: () => void }) {
   const { file } = snapshot
   const cached = await cachedFrames(snapshot)
-  if (cached) return withinFrameBudget(cached) && await currentLease(snapshot, request) ? cached : null
+  if (cached) return withinFrameBudget(cached.map(item => item.frame)) && await currentLease(snapshot, request) ? cached : null
   const proof = await initialFrameProof(snapshot, request)
   const frames = await renderFrames(snapshot, request)
   if (!withinFrameBudget(frames)) return null
-  for (const frame of frames) await verifyArtifactHead(file, frame)
+  const inspected: VerifiedFrame[] = []
+  for (const frame of frames) {
+    request.signal.throwIfAborted()
+    inspected.push({ frame, verified: await verifyArtifactHead(file, frame) })
+  }
   if (proof !== null && await captureProviderProof(file, request.signal) !== proof) return null
   if (!await currentLease(snapshot, request)) return null
   beginCommit()
-  return await persistFrames(snapshot, { request, frames, proof }) ? frames : null
+  return await persistFrames(snapshot, { request, frames, proof }) ? inspected : null
 }
 
-const inputFlights = new Map<string, Flight<PreviewFrame[] | null>>()
+const inputFlights = new Map<string, Flight<VerifiedFrame[] | null>>()
 const MAX_INPUT_FLIGHTS = 32
 async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
   const key = JSON.stringify([request.id, before.job.attempt, before.job.sourceVersion, request.leaseHash])
@@ -325,8 +331,8 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
 async function signedFrames(before: LeaseSnapshot, request: RenderRequest) {
   const selected = await sharedInput(before, request)
   if (!selected || !await currentLease(before, request)) return null
-  const frames = await Promise.all(selected.map(async frame => ({
-    url: await signArtifactGet(before.file, { ...frame, expiresAt: before.job.leaseExpiresAt }),
+  const frames = await Promise.all(selected.map(async ({ frame, verified }) => ({
+    url: await signArtifactGet(before.file, { ...frame, verified, expiresAt: before.job.leaseExpiresAt }),
     bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
   })))
   return await currentLease(before, request) ? { frames } : null

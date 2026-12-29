@@ -1,3 +1,4 @@
+import { authorizedThumbnails } from './thumbnail-batch'
 import { canReuseSession, thumbnailReuse } from './thumbnail-policy'
 import { getSessionId } from './auth'
 import { scheduleThumbnail } from './thumbnail-queue'
@@ -14,9 +15,16 @@ type ScheduledThumbnail = ReturnType<typeof scheduleThumbnail>
  * dimensions and reserve RGBA plus blob bytes before decoding. */
 const PROFILE_EDGE = 384
 const BYTES_PER_MIB = 1_048_576
-const MAX_RESIDENT_MIB = 32
+const MAX_RESIDENT_MIB = 64
+const COMPACT_RESIDENT_MIB = 24
+const LOW_MEMORY_GB = 4
 const MAX_RESIDENT_BYTES = MAX_RESIDENT_MIB * BYTES_PER_MIB
-const MAX_RESIDENT_ENTRIES = 160
+const MAX_RESIDENT_ENTRIES = 320
+
+function residentBudget() {
+  const memory = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+  return memory !== undefined && memory < LOW_MEMORY_GB ? COMPACT_RESIDENT_MIB * BYTES_PER_MIB : MAX_RESIDENT_BYTES
+}
 
 type CacheOptions = {
   schedule: (request: ThumbnailScheduleRequest) => ScheduledThumbnail
@@ -155,7 +163,9 @@ class ThumbnailCache {
     return subscribeLease(entry, this.leaseHooks)
   }
 
-  private createEntry(path: string, { id, priority, inflight }: { id: EntryIdentity | null; priority: Priority; inflight: boolean }): ThumbnailLease {
+  private createEntry(path: string, { id, priority, inflight, schedule }: {
+    id: EntryIdentity | null; priority: Priority; inflight: boolean; schedule?: CacheOptions['schedule']
+  }): ThumbnailLease {
     const sessionId = inflight ? this.currentSessionId() : undefined
     const target: Entry = {
       path, identity: id, state: 'fetching', priority, job: null,
@@ -168,7 +178,7 @@ class ThumbnailCache {
       this.lifecycle.shared.set(path, target)
     }
     const lease = subscribeLease(target, this.leaseHooks)
-    this.startRequest(target)
+    this.startRequest(target, schedule)
     return lease
   }
 
@@ -181,7 +191,7 @@ class ThumbnailCache {
     return identity(path, this.options.endpoint ?? 'thumbnail')
   }
 
-  acquire(path: string, priority: Priority): ThumbnailLease {
+  acquire(path: string, { priority, schedule }: { priority: Priority; schedule?: CacheOptions['schedule'] }): ThumbnailLease {
     this.lifecycle.counts.acquisitions++
     const face = this.options.endpoint === 'face'
     const id = this.pathIdentity(path)
@@ -192,7 +202,7 @@ class ThumbnailCache {
     const inflight = this.joinableInflight(path, versioned)
     const entry = versioned ? this.reusableEntry(path) : inflight ? this.inflightEntry(path) : undefined
     if (entry) return this.joinEntry(entry, priority)
-    return this.createEntry(path, { id, priority, inflight: inflight || (face && versioned) })
+    return this.createEntry(path, { id, priority, schedule, inflight: inflight || (face && versioned) || schedule !== undefined })
   }
 
   private receiveIfCurrentSession(target: Entry, blob: Blob): void {
@@ -205,12 +215,12 @@ class ThumbnailCache {
     void this.lifecycle.receive(target, blob)
   }
 
-  private startRequest(target: Entry): void {
+  private startRequest(target: Entry, schedule = this.options.schedule): void {
     const priority = target.priority
     try {
       this.lifecycle.counts.requestsStarted++
       const readyOnly = this.options.endpoint === 'face' && isCanonicalFaceThumbnailPath(target.path)
-      const job = this.options.schedule({ path: target.path, priority, readyOnly })
+      const job = schedule({ path: target.path, priority, readyOnly })
       void job.ready.then(
         blob => this.receiveIfCurrentSession(target, blob),
         error => this.lifecycle.fail(target, error),
@@ -259,7 +269,8 @@ class ThumbnailCache {
 export function createThumbnailCache(options: CacheOptions) {
   const cache = new ThumbnailCache(options)
   return {
-    acquire: (path: string, priority: Priority) => cache.acquire(path, priority),
+    acquire: (path: string, priority: Priority) => cache.acquire(path, { priority }),
+    acquireFrom: (path: string, options: { priority: Priority; schedule: CacheOptions['schedule'] }) => cache.acquire(path, options),
     hasReady: (path: string) => cache.hasReady(path),
     clear: () => cache.clear(),
     invalidate: (fileId: string) => cache.invalidate(fileId),
@@ -268,14 +279,15 @@ export function createThumbnailCache(options: CacheOptions) {
   }
 }
 
-const cache = createThumbnailCache({ schedule: scheduleThumbnail, reuse: thumbnailReuse, canReuse: canReuseSession })
+const cache = createThumbnailCache({ schedule: scheduleThumbnail, reuse: thumbnailReuse, canReuse: canReuseSession, maxBytes: residentBudget() })
 
-export const acquireThumbnail = cache.acquire
+const authorized = authorizedThumbnails(cache)
+export const acquireThumbnail = authorized.acquire
 export function hasReadyThumbnail(path: string) {
-  return isFaceThumbnailPath(path) ? peopleCache.hasReady(path) : cache.hasReady(path)
+  return isFaceThumbnailPath(path) ? peopleCache.hasReady(path) : authorized.hasReady(path)
 }
-export const clearThumbnails = cache.clear
-export const invalidateThumbnail = cache.invalidate
+export const clearThumbnails = () => authorized.clear()
+export const invalidateThumbnail = (id: string) => authorized.invalidate(id)
 export const getThumbnailCacheStats = cache.stats
 export const resetThumbnailCacheStats = cache.resetStats
 

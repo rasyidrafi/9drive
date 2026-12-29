@@ -8,12 +8,10 @@ import type { StageMediaState } from './media-viewer-stage-state'
 
 const thumbnailConflictStatus = 409
 
-export function useStagePaths(file: Media) {
+export function useStagePaths(file: Media, recovery?: Media['presentation']) {
   const presentation = useThumbnailPresentation(file)
-  const thumbnail =
-    presentation.thumbnailVersion == null
-      ? thumbnailPath(file)
-      : thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion })
+  const thumbnail = thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion ?? file.thumbnailVersion,
+    presentation: recovery })
   const medium = mediumPath(file)
   return { presentation, thumbnail, medium }
 }
@@ -91,7 +89,9 @@ export function useThumbnailLease({
 }) {
   const { setThumb, setThumbReady } = state
   useLayoutEffect(() => {
-    if (invalidated) return
+    setThumb('')
+    setThumbReady(false)
+    if (invalidated || !thumbnail) return
     return subscribeThumbnailLease({ thumbnail, invalidate, setThumb, setThumbReady })
   }, [invalidate, invalidated, setThumb, setThumbReady, thumbnail])
 }

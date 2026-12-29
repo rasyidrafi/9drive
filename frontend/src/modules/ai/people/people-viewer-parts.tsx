@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { apiBlob } from '@/lib/api'
+import { acquireThumbnail } from '@/lib/thumbnail-cache'
 import { cn } from '@/lib/utils'
 import type { Face } from './api'
 import { faceStateText, plural } from './people-format'
@@ -11,18 +11,13 @@ import Thumbnail from './thumbnail'
 export function ReducedPhotoPreview({ fileId, alt }: { fileId: string; alt: string }) {
   const [src, setSrc] = useState<string | null>(null)
   useEffect(() => {
-    const controller = new AbortController()
-    let url: string | undefined
-    apiBlob(`/files/${encodeURIComponent(fileId)}/thumbnail`, { signal: controller.signal })
-      .then((blob) => {
-        if (controller.signal.aborted) return
-        url = URL.createObjectURL(blob)
-        setSrc(url)
-      })
-      .catch(() => { if (!controller.signal.aborted) setSrc('') })
+    let active = true
+    const lease = acquireThumbnail(`/files/${encodeURIComponent(fileId)}/thumbnail`, 'visible')
+    void lease.ready.then(url => { if (active && lease.url === url) setSrc(url) }, () => { if (active) setSrc('') })
+    void lease.invalidated.then(() => { if (active) setSrc('') })
     return () => {
-      controller.abort()
-      if (url !== undefined) URL.revokeObjectURL(url)
+      active = false
+      lease.release()
     }
   }, [fileId])
 

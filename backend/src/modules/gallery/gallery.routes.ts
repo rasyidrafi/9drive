@@ -8,6 +8,7 @@ import {
   requireAuth,
 } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
+import { ownerPresentations, type PresentationSource } from '../files/file-route-presentation.js'
 import { galleryEvidence } from '../files/search.js'
 import { isCurrentSourceCompressed, type ThumbnailSource, thumbnailVersion } from '../media/version.js'
 import { decodeAttributeCursor, decodeGalleryCursor, encodeAttributeCursor, encodeGalleryCursor } from './cursor.js'
@@ -88,7 +89,7 @@ function escapeLikeTerm(term: string): string {
   return term.replace(/[!%_]/g, (character) => `!${character}`)
 }
 
-type GalleryRow = ThumbnailSource & {
+type GalleryRow = ThumbnailSource & PresentationSource & {
   sizeBytes: bigint
   id: string
   name: string
@@ -219,6 +220,7 @@ export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.S
            files.user_id AS userId, files.provider AS provider,
            files.connected_account_id AS connectedAccountId, files.provider_file_id AS providerFileId,
            files.checksum AS checksum, files.size_bytes AS sizeBytes,
+           files.status, files.deleted_at AS deletedAt, files.pending_sha256 AS pendingSha256, files.content_sha256 AS contentSha256,
            files.thumbnailPositionX, files.thumbnailPositionY,
            files.thumbnailOverrideVersion, files.thumbnailOverrideSource, files.compressedVersion
     FROM files ${hint}
@@ -250,6 +252,14 @@ function toGalleryFile(file: GalleryRow) {
   }
 }
 
+async function galleryFiles(userId: string, rows: GalleryRow[]) {
+  const presentations = await ownerPresentations(userId, rows)
+  return rows.map(file => {
+    const presentation = presentations.get(file.id)
+    return { ...toGalleryFile(file), ...(presentation && { presentation }) }
+  })
+}
+
 galleryRouter.get('/', async (req: AuthRequest, res) => {
   const query = galleryQuerySchema.parse(req.query)
   const userId = authenticatedUser(req).id
@@ -261,14 +271,14 @@ galleryRouter.get('/', async (req: AuthRequest, res) => {
     const total = Number(count.total)
     const pageNumber = Math.min(query.page, Math.max(1, Math.ceil(total / query.limit)))
     const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page: pageNumber }))
-    return res.json({ files: rows.map(toGalleryFile), total, page: pageNumber, nextCursor: null })
+    return res.json({ files: await galleryFiles(userId, rows), total, page: pageNumber, nextCursor: null })
   }
   const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
   const hasMore = rows.length > query.limit
   const page = hasMore ? rows.slice(0, query.limit) : rows
   return res.json({
-    files: page.map(toGalleryFile),
+    files: await galleryFiles(userId, page),
     nextCursor: hasMore ? nextCursor(page[page.length - 1], query.order) : null,
   })
 })

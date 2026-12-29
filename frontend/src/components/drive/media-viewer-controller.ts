@@ -80,7 +80,8 @@ function useViewerActionFlow({
   useMediaPrefetch({ index, count, fileAt: position => {
     const candidate = (availableAt ?? fileAt)(position)
     if (candidate?.id === view.file.id) return undefined
-    return props.preferRecovery !== false && candidate?.presentation !== undefined ? undefined : candidate
+    if (candidate?.presentation && candidate.presentation.mimeType !== candidate.mimeType) return undefined
+    return candidate
   } }, direction)
   return { zoom, resize, choose, move, saving, favorite, downloading, download, toggleFullscreen }
 }

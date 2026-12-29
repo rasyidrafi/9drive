@@ -22,11 +22,13 @@ type StageViewProps = {
 export function MediaStage({
   viewer,
   preferRecovery,
+  checking,
 }: {
   viewer: MediaViewerController
+  checking: boolean
   preferRecovery: boolean
 }) {
-  const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom, preferRecovery, onRecoveryMime: viewer.onRecoveryMime })
+  const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom, preferRecovery, checking, onRecoveryMime: viewer.onRecoveryMime })
   const edit = viewer.editingNow ? viewer.editing : undefined
   return (
     <>
@@ -43,13 +45,15 @@ export function MediaStage({
         ref={runtime.refs.stage}
         inert={!!edit}
         className="media-stage"
+        role={checking ? 'status' : undefined}
         data-ready={runtime.ready}
         data-zoomed={viewer.zoom > 1}
       >
+        {checking && <span className="sr-only">Checking file…</span>}
         {runtime.state.invalidated ? (
           <p role="alert">This preview is no longer available. Close and reopen it to try again.</p>
         ) : (
-          <MediaStageContent viewer={viewer} runtime={runtime} />
+          checking ? <MediaVideoPoster runtime={runtime} checking /> : <MediaStageContent viewer={viewer} runtime={runtime} />
         )}
       </div>
       {edit && <StageThumbnailEditor viewer={viewer} runtime={runtime} edit={edit} />}
@@ -133,10 +137,10 @@ function MediaStageContent({ viewer, runtime }: StageViewProps) {
   )
 }
 
-function MediaVideoPoster({ runtime }: { runtime: StageRuntime }) {
+function MediaVideoPoster({ runtime, checking = false }: { runtime: StageRuntime; checking?: boolean }) {
   const { state, initialVideo } = runtime
   const { thumb } = state
-  if (state.access?.recovery || (state.access && initialVideo) || thumb === '') return null
+  if (!runtime.recoveryChecked || (!checking && state.access && initialVideo) || thumb === '') return null
   return (
     <img
       className="media-video-poster"
@@ -157,9 +161,7 @@ function videoSources(runtime: StageRuntime, access: NonNullable<StageRuntime['s
   const recovered = !!access.recovery
   return {
     downloadUrl: recovered ? null : undefined,
-    poster: recovered
-      ? undefined
-      : (runtime.manifestSources.poster ?? runtime.state.thumb) || undefined,
+    poster: (runtime.manifestSources.poster ?? runtime.state.thumb) || undefined,
     driveUrl: recovered ? undefined : access.driveUrl,
     directUrl: recovered ? undefined : (access.directUrl ?? runtime.initialVideo?.remux),
   }
@@ -185,6 +187,10 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       src={access.url}
       onDownloadOriginal={access.recovery ? () => void viewer.download() : undefined}
       hls={initialVideo.hls}
+      initialPoster={state.thumb || undefined}
+      posterGrant={manifestSources.posterGrant}
+      playback={manifestSources.playback}
+      spriteGrant={manifestSources.spriteGrant}
       storyboard={manifestSources.storyboard}
       title={viewer.file.name}
       resumeKey={`${viewer.file.id}:${access.version}`}
@@ -207,16 +213,14 @@ function MediaImageLayers({ viewer, runtime }: StageViewProps) {
   const { state } = runtime
   return (
     <>
-      {!state.access?.recovery && (
-        <MediaImageLayer
-          viewer={viewer}
-          runtime={runtime}
-          src={state.thumb}
-          layerRank={layerRanks.thumbnail}
-          loaded={state.thumbReady}
-        />
-      )}
-      {!state.access?.recovery && (
+      <MediaImageLayer
+        viewer={viewer}
+        runtime={runtime}
+        src={state.thumb}
+        layerRank={layerRanks.thumbnail}
+        loaded={state.thumbReady}
+      />
+      {!runtime.restricted && (
         <MediaImageLayer
           viewer={viewer}
           runtime={runtime}
@@ -331,7 +335,7 @@ function StageThumbnailEditor({
     ? undefined
     : state.originalReady
       ? state.access?.url
-      : state.previewReady
+      : state.previewReady && !runtime.restricted
         ? state.preview
         : undefined
   return (

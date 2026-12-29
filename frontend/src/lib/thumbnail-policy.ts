@@ -1,9 +1,18 @@
+import type { FilePresentation } from '@/data/drive-data'
 import { getAccessToken, getSessionId, getStoredUser } from './auth'
 
 export const thumbnailReuse = import.meta.env.VITE_THUMBNAIL_REUSE !== 'false'
 
-export function thumbnailPath(file: { id: string; thumbnailVersion: string }) {
-  return `/files/${encodeURIComponent(file.id)}/thumbnail?v=${encodeURIComponent(file.thumbnailVersion)}`
+export function presentationVersion(version: string, recovery?: FilePresentation) {
+  if (!recovery || recovery.outcome === 'NORMAL') return version
+  if (!/^[a-f0-9]{64}$/.test(recovery.version)) return ''
+  return `${version}.${recovery.version}`
+}
+
+export function thumbnailPath(file: { id: string; thumbnailVersion: string; presentation?: FilePresentation }) {
+  const version = presentationVersion(file.thumbnailVersion, file.presentation)
+  if (!version) return ''
+  return `/files/${encodeURIComponent(file.id)}/thumbnail?v=${encodeURIComponent(version)}`
 }
 
 const MS_PER_SECOND = 1000
@@ -11,8 +20,8 @@ const MS_PER_SECOND = 1000
 function hasFreshOwnerClaim(payload: string, expectedOwner: string) {
   const claims: unknown = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
   if (claims === null || typeof claims !== 'object') return false
-  const { sub, exp } = claims as Record<string, unknown>
-  return sub === expectedOwner && typeof exp === 'number' && exp * MS_PER_SECOND > Date.now()
+  const { sub, exp, sid } = claims as Record<string, unknown>
+  return sub === expectedOwner && (sid === undefined || sid === session) && typeof exp === 'number' && exp * MS_PER_SECOND > Date.now()
 }
 
 export function canReuseSession() {

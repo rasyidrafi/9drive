@@ -3,6 +3,7 @@
 // Serves the built React app from frontend/dist and intercepts every /api request
 // with deterministic synthetic data. No backend, database, provider or production
 // resource is contacted.
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, resolve, sep } from 'node:path'
@@ -18,6 +19,9 @@ const require = createRequire(import.meta.url)
 // Small valid WebP image (64x64) used for every mocked thumbnail and preview.
 const IMAGE_BYTES = Buffer.from('UklGRtwAAABXRUJQVlA4INAAAADQBwCdASpAAEAAPrVQn0s/pKKirAgD8BaJYjOBf/9YMTywgD/WhTgV9QHC/8/zxwpwFz3e///hgNYQ7D//8qngFnj/7QQaoAD+/tAY9vZB2thWG0CfMuaypqdJffYazMrbn9ukV2ls6LbUzGh8sTx0x0N+eIDl8l1+NYfpw36EgaLEOeQfebc8l1UH4zFpmS6Svnfi+CwQgySoEUsf3hz/FekScHbcI/kuqO7Y6ynYZwTUVl+Fj8jolWsDR6+Akp/pU7H+KiSICIQWYoAZ4QAA', 'base64')
 
+const hash = value => createHash('sha256').update(value).digest('hex')
+const imageDigest = hash(IMAGE_BYTES)
+const fixtureOrigin = 'https://storage.invalid'
 const SETTLE_MS = 100
 const TIMEOUT_MS = 20000
 const SCROLL_AWAY_PX = 1200
@@ -36,6 +40,7 @@ const HELP = `Usage: bun e2e/thumbnail-bench.mjs [options]
   --playwright <path>    playwright-core/playwright package or module path
   --chrome <path>        Chromium/Chrome executable path
   --check-files          Check windowing, selection, focus and last row in grid and list
+  --check-storage        Exercise real IndexedDB, logout, integrity and fallback in a fresh context
   --skip-mobile          Skip the mobile viewport pass
   --help                 Show this help
 
@@ -59,6 +64,7 @@ try {
       playwright: { type: 'string' },
       chrome: { type: 'string' },
       'check-files': { type: 'boolean', default: false },
+      'check-storage': { type: 'boolean', default: false },
       'skip-mobile': { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
@@ -198,7 +204,7 @@ const media = Array.from({ length: config.items }, (_, index) => {
     starred: index % 29 === 0, folderId: null,
     connectedAccount: { email: 'bench-storage@example.invalid', provider: 's3' },
     folder: null,
-    thumbnailVersion: 'bench-v1',
+    thumbnailVersion: hash(id),
   }
 })
 const docs = [
@@ -214,6 +220,7 @@ const noContent = () => ({ status: 204, body: undefined })
 
 function slugCategory(path) {
   if (path === '/gallery') return 'gallery'
+  if (path === '/files/batch/thumbnails') return 'authorization'
   if (path === '/files/trash') return 'trash'
   if (path === '/files' || path.startsWith('/files/') && !/\/thumbnail$|\/preview$|\/preview-token$/.test(path)) return 'files'
   if (path === '/folders') return 'folders'
@@ -240,7 +247,21 @@ function mockApi(ctx, request, url) {
   if (path === '/folders' && method === 'GET') return json({ folders: [] })
   if (path === '/files/shared-links' && method === 'GET') return json({ shares: [] })
   if (path === '/invites' && method === 'GET') return json({ sent: [], received: [] })
-  if (path === '/files' && method === 'GET') return json({ files: allFiles })
+  if (path === '/files' && method === 'GET') return json({ files: allFiles, total: allFiles.length, page: 1 })
+  if (path === '/files/batch/thumbnails' && method === 'POST') {
+    const { items } = request.postDataJSON()
+    if (items.length > 40 || request.headers().authorization !== 'Bearer ' + accessToken) throw Error('Invalid authorization batch')
+    return json({ items: items.map(({ id, version, known }) => {
+      if (version !== hash(id)) return { id, state: 'denied' }
+      const revision = hash('receipt-' + id)
+      const delivery = known === revision ? { cached: true } :
+        { url: fixtureOrigin + '/files/' + id + '/thumbnail?versionId=fixture&X-Amz-Signature=synthetic' }
+      return { id, version, revision, state: 'ready', digest: imageDigest, bytes: IMAGE_BYTES.length, ...delivery }
+    }) })
+  }
+  if (/^\/files\/[^/]+\/availability$/.test(path)) return json({ available: true })
+  if (/^\/files\/[^/]+\/medium$/.test(path)) return { status: 200, contentType: 'image/webp', body: IMAGE_BYTES }
+  if (path.endsWith('/media.json')) return json({ state: 'original' })
   if (path === '/gallery' && method === 'GET') {
     const kind = query.get('kind') ?? 'all'
     const q = (query.get('q') ?? '').toLowerCase()
@@ -251,8 +272,9 @@ function mockApi(ctx, request, url) {
     if (q) list = list.filter(file => file.name.toLowerCase().includes(q))
     if (query.get('order') === 'asc') list = [...list].reverse()
     const limit = Math.max(1, Math.min(240, Number(query.get('limit')) || 60))
-    const start = Math.max(0, Number(query.get('cursor')) || 0)
-    return json({ files: list.slice(start, start + limit), nextCursor: start + limit < list.length ? String(start + limit) : null })
+    const page = Math.max(1, Number(query.get('page')) || 1)
+    const start = (page - 1) * limit
+    return json({ files: list.slice(start, start + limit), total: list.length, page, nextCursor: null })
   }
   const tokenMatch = path.match(/^\/files\/([^/]+)\/preview-token$/)
   if (tokenMatch && method === 'POST') {
@@ -343,12 +365,14 @@ async function routeContext(context, ctx) {
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (url.origin !== ctx.origin) {
+    const direct = url.origin === fixtureOrigin
+    if (direct && (request.headers().authorization || request.headers().cookie)) throw Error('Credentials sent to storage')
+    if (url.origin !== ctx.origin && !direct) {
       ctx.externalRequests.push(url.origin)
       await route.abort().catch(() => {})
       return
     }
-    if (!url.pathname.startsWith('/api/')) {
+    if (!direct && !url.pathname.startsWith('/api/')) {
       await route.continue().catch(() => {})
       return
     }
@@ -357,7 +381,7 @@ async function routeContext(context, ctx) {
     if (thumbMatch) {
       const record = {
         step: ctx.currentStepName, category: 'thumbnail', fileId: decodeURIComponent(thumbMatch[1]),
-        versioned: url.searchParams.has('v'), fulfilled: false, aborted: false, bytes: 0,
+        versioned: direct || url.searchParams.has('v'), fulfilled: false, aborted: false, bytes: 0,
       }
       ctx.requests.push(record)
       ctx.inFlightThumbs++
@@ -365,7 +389,7 @@ async function routeContext(context, ctx) {
         if (config.thumbLatencyMs) await sleep(config.thumbLatencyMs)
         await route.fulfill({
           status: 200, contentType: 'image/webp',
-          headers: { 'Cache-Control': 'private, no-store', 'Content-Length': String(IMAGE_BYTES.length) },
+          headers: { 'Access-Control-Allow-Origin': ctx.origin, 'Cache-Control': 'private, no-store', 'Content-Length': String(IMAGE_BYTES.length) },
           body: IMAGE_BYTES,
         })
         record.fulfilled = true
@@ -433,6 +457,7 @@ async function waitIdle(ctx) {
 async function waitVisible(page, scope, timeoutMs = TIMEOUT_MS) {
   return page.evaluate(({ scope, timeout }) => new Promise(done => {
     const deadline = performance.now() + timeout
+    let firstRowMs
     const check = () => {
       const root = document.querySelector(scope)
       if (!root) {
@@ -460,8 +485,14 @@ async function waitVisible(page, scope, timeoutMs = TIMEOUT_MS) {
         const image = element.querySelector('img')
         return element.dataset.ready === 'true' || Boolean(image?.complete && image.naturalWidth > 0)
       })
+      if (visible.length && firstRowMs === undefined) {
+        const top = visible[0].getBoundingClientRect().top
+        if (visible.filter(tile => Math.abs(tile.getBoundingClientRect().top - top) < 4).every(tile => ready.includes(tile))) {
+          firstRowMs = Math.round(window.__bench.elapsed())
+        }
+      }
       if (visible.length > 0 && ready.length === visible.length) {
-        return done({ ok: true, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, total: all.length })
+        return done({ ok: true, firstRowMs, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, total: all.length })
       }
       if (performance.now() > deadline) {
         return done({ ok: false, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, total: all.length, reason: 'not-ready' })
@@ -679,6 +710,13 @@ async function runDevice(browser, device, origin) {
       scope: '.gallery',
     })
 
+    const refresh = await runStep(ctx, page, 'hard_refresh', {
+      action: () => page.reload({ waitUntil: 'domcontentloaded' }),
+      scope: '.gallery',
+    })
+    if (initial.apiRequests.byCategory.authorization && (refresh.thumbnailRequests.initiated || !refresh.apiRequests.byCategory.authorization)) {
+      ctx.failures.push(device.name + ': hard refresh must reauthorize without image transfers')
+    }
     await runStep(ctx, page, 'preview_open', {
       action: () => page.evaluate(() => document.querySelector('.gallery-item .gallery-open').click()),
       ready: async () => {
@@ -694,20 +732,13 @@ async function runDevice(browser, device, origin) {
     })
 
     for (let index = 1; index <= config.loadMorePages; index++) {
-      const beforeHeight = await page.evaluate(() => document.documentElement.scrollHeight)
       const expectedPages = ctx.galleryPages + 1
       await runStep(ctx, page, `load_more_${index}`, {
-        action: () => page.evaluate(() => {
-          const button = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Show more')
-          if (!button) throw new Error('Show more button missing')
-          button.click()
-        }),
+        action: () => page.getByRole('navigation', { name: 'Gallery pages' }).getByRole('button', { name: 'Next' }).evaluate(node => node.click()),
         ready: async () => {
           await waitFor(() => ctx.galleryPages >= expectedPages, TIMEOUT_MS, `gallery page ${expectedPages}`)
-          await page.waitForFunction(height => document.documentElement.scrollHeight > height + 100, beforeHeight).catch(() => {})
-          await page.evaluate(height => {
-            window.scrollTo(0, Math.min(Math.max(0, document.documentElement.scrollHeight - innerHeight - 40), height + 260))
-          }, beforeHeight)
+          await page.getByText(new RegExp('Page ' + (index + 1) + ' of')).waitFor()
+          await page.evaluate(() => window.scrollTo(0, 0))
           await settleScroll()
           return waitVisible(page, '.gallery')
         },
@@ -890,7 +921,7 @@ async function main() {
   const browser = await playwright.chromium.launch({
     headless: true,
     executablePath: chromePath,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
+    args: ['--renderer-process-limit=1', '--num-raster-threads=1', '--disable-gpu', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
   })
   const devices = [{
     name: 'desktop', viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1,
@@ -925,6 +956,10 @@ async function main() {
     failures: [],
   }
   try {
+    if (args['check-storage']) {
+      const { checkStorage } = await import('./thumbnail-storage.mjs')
+      await checkStorage(browser, IMAGE_BYTES)
+    }
     for (const device of devices) {
       process.stderr.write(`[thumbnail-bench] ${device.name} ${device.viewport.width}x${device.viewport.height}...\n`)
       const result = await runDevice(browser, device, server.origin)

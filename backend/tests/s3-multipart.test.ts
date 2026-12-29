@@ -91,7 +91,7 @@ function fixture(quotaBytes: bigint | null = null) {
   mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, accountId: string) => {
     assert.match(sql.join(''), /FOR UPDATE/)
     assert.equal(accountId, 'account')
-    return [{ totalBytes: quotaBytes, availableBytes: state.availableBytes }]
+    return [{ totalBytes: quotaBytes, availableBytes: state.availableBytes, lastSyncedAt: new Date() }]
   })
   mock(prisma.storageAccount, 'updateMany', async ({ data }: { data: { availableBytes?: { decrement: bigint } } }) => {
     if (state.availableBytes !== null) state.availableBytes -= data.availableBytes!.decrement
@@ -160,6 +160,21 @@ test('capped multipart sessions reserve across requests and abort releases the h
   assert.deepEqual(calls, ['create', 'abort', 'create'])
 })
 
+test('the locked quota row must still be fresh and consistent when reserving a multipart upload', async () => {
+  const { sessions, mock } = fixture(size)
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => { throw new Error('unexpected storage request') })
+  for (const row of [
+    { availableBytes: size, lastSyncedAt: new Date(Date.now() - 300_001) },
+    { availableBytes: size, lastSyncedAt: null },
+    { availableBytes: size + 1n, lastSyncedAt: new Date() },
+  ]) {
+    mock(prisma, '$queryRaw', async () => [{ totalBytes: size, ...row }])
+    await assert.rejects(initS3Multipart(input, 'account'), { code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE' })
+  }
+  assert.equal(sessions.size, 0)
+  assert.equal(send.mock.calls.length, 0)
+})
+
 test('capped multipart admits only one concurrent session for a hash', async () => {
   const quota = size
   const { sessions, mock } = fixture(quota)
@@ -168,7 +183,7 @@ test('capped multipart admits only one concurrent session for a hash', async () 
   mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, id: string) => {
     assert.match(sql.join(''), /FOR UPDATE/)
     locks.push(id)
-    return [{ totalBytes: quota, availableBytes: quota }]
+    return [{ totalBytes: quota, availableBytes: quota, lastSyncedAt: new Date() }]
   })
   mock(prisma.file, 'findFirst', async () => null)
   mock(prisma.uploadSession, 'findFirst', async ({ where }: { where: { expectedSha256: string; userId: string } }) => {

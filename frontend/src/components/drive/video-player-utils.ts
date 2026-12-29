@@ -1,4 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
+import type { PreviewAssets } from '@/lib/video-index'
 import type Hls from 'hls.js'
 import type { ThumbnailActionHandler } from './video-thumbnail'
 
@@ -8,7 +9,7 @@ export type SourceKind = 'hls' | 'direct' | 'proxy'
 export type Settings = { preference: Preference; volume: number; muted: boolean; rate: number }
 export type Quality = { height: number; width: number; bitrate: number | null }
 export type Snapshot = { time: number; playing: boolean; quality?: Quality }
-export type EngineProps = {
+export type EngineProps = Omit<PreviewAssets, 'posterGrant'> & {
   navigation: ReactNode; tools: ReactNode; subtitleTools: ReactNode
   loop: boolean
   captions?: string
@@ -20,7 +21,8 @@ export type EngineProps = {
   onThumbnailAction?: ThumbnailActionHandler
   onDownloadOriginal?: () => void
 }
-export type VideoPlayerProps = {
+export type VideoPlayerProps = PreviewAssets & {
+  initialPoster?: string
   src: string
   downloadUrl?: string | null
   hls?: string
