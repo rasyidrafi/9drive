@@ -1,3 +1,4 @@
+import { matchesSource, sourceHeaders, verifiedSourceTicket, checkSourceDigest } from '../workers/source-ticket.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { discard, parseOutputOffset, type PutOutputOptions } from './client-protocol.js'
 import { receiveInput, verifyOutputBody } from './client-transfer.js'
@@ -26,14 +27,16 @@ async function storage(options: DirectOptions, { url, ...init }: RequestInit & {
 export async function downloadDirect(options: DirectOptions & { expected: bigint; destination: string; onBytes?: (bytes: number) => void }) {
   const ticket = await options.ticket({ action: 'input' })
   const url = signedUrl(ticket)
-  if (!url || !record(ticket) || typeof ticket.etag !== 'string') return false
+  const parsed = verifiedSourceTicket.safeParse(ticket)
+  if (!url || !parsed.success) return false
+  const condition = parsed.data
   try {
-    const response = await storage(options, { url, headers: { 'If-Match': ticket.etag, 'Accept-Encoding': 'identity' } })
-    if (response.headers.get('etag') !== ticket.etag) {
+    const response = await storage(options, { url, headers: { ...sourceHeaders(condition), 'Accept-Encoding': 'identity' } })
+    if (!matchesSource(response, condition)) {
       await discard(response)
       return false
     }
-    await receiveInput(response, options)
+    await receiveInput(condition.sha256 !== undefined ? checkSourceDigest(response, condition.sha256) : response, options)
     return true
   } catch (error) {
     if (workerCapacityCode(error)) throw error

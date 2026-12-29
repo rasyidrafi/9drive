@@ -261,13 +261,13 @@ test('media and processing tickets bind the requested range and revision without
   const { signedInput } = await import('../src/modules/workers/signed-input.js')
   mockConfig()
   const job = directJob()
-  const grant = { file: job.file, leaseExpiresAt: job.leaseExpiresAt, range: 'bytes=2-5', etag: 'revision' }
+  const grant = { file: job.file, leaseExpiresAt: job.leaseExpiresAt, range: 'bytes=2-5', etag: '"revision"' }
   spyOn(S3Client.prototype, 'send').mockImplementation(() => assert.fail('signing must not download'))
   const ticket = await signedInput(grant)
   assert.ok(ticket)
   const url = new URL(ticket.url)
   assert.equal(url.pathname, '/original')
-  assert.equal(ticket.etag, 'revision')
+  assert.equal(ticket.etag, '"revision"')
   assert.deepEqual(url.searchParams.get('X-Amz-SignedHeaders')?.split(';'), ['host','if-match','range'])
   assert.equal(await signedInput({ ...grant, leaseExpiresAt: new Date(0) }), null)
   assert.equal(await signedInput({ ...grant, file: { ...grant.file, provider: 'google_drive' } }), null)

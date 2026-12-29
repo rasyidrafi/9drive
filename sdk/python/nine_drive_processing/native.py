@@ -17,7 +17,7 @@ from urllib.parse import quote, urlsplit
 from .client import (API_TIMEOUT, CHUNK_SIZE, MAX_ERROR_BYTES, MAX_JSON_BYTES,
     TRANSFER_TIMEOUT, ApiError, Config, LeaseLost, ProtocolError, TransportError,
     ValidationError, _encode_json, _extract_code, _is_secret, _parse_json_object,
-    _read_bounded, _normalize_url, _read_input_length, _conditional_create_conflict, _verify_upload, Client)
+    _read_bounded, _normalize_url, _read_input_length, _conditional_create_conflict, _verify_upload, _dated_input, Client)
 
 MEDIA_TASKS = ("image.thumbnail", "video.thumbnail")
 COMPRESSION_TASKS = ("image.compress", "video.compress")
@@ -244,16 +244,25 @@ class NativeClient:
         etag = ticket.get("etag")
         if etag is not None and (not isinstance(etag, str) or not etag or len(etag) > 2048 or any(ord(c) < 32 or ord(c) == 127 for c in etag)):
             raise ProtocolError()
+        modified, source_digest = _dated_input(ticket)
+        if modified is not None:
+            if digest is not None or self.namespace == "ai":
+                raise ProtocolError()
+            digest = source_digest
         connection, path = Client._storage(self, ticket.get("url"), TRANSFER_TIMEOUT)
         headers = {"Accept-Encoding": "identity", "Connection": "close"}
         if etag is not None:
             headers["If-Match"] = etag
+        if modified is not None:
+            headers["If-Unmodified-Since"] = modified
         hashed = hashlib.sha256()
         count = 0
         try:
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             check()
+            if modified is not None and response.getheader("Last-Modified") != modified:
+                raise ProtocolError()
             if response.status != 200 or (etag is not None and response.getheader("ETag") != etag):
                 raise ProtocolError()
             _read_input_length(response, expected)
@@ -319,7 +328,7 @@ class NativeClient:
             return self._json("GET", self._path(lease, "/input"), lease=lease)
         if self.namespace == "compression":
             ticket = self._json("POST", self._path(lease, "/direct"), {"action": "input"}, lease)
-            if not isinstance(ticket.get("etag"), str) or not ticket["etag"]:
+            if "lastModified" not in ticket and (not isinstance(ticket.get("etag"), str) or not ticket["etag"]):
                 raise ProtocolError()
             return ticket
         raise ValidationError("AI input uses frame descriptors.")

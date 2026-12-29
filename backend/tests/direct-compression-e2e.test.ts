@@ -59,6 +59,10 @@ test.skipIf(!database)('browser upload and external compressor publish through d
   const objects = new Map<string, Buffer>()
   const metadata = new Map<string, Record<string, string>>()
   const omitChecksums = process.env.DIRECT_E2E_OMIT_CHECKSUMS === '1'
+  const datedSources = process.env.DIRECT_E2E_DATED_SOURCES === '1'
+  const datedKeys = new Set<string>()
+  const datedReads = new Set<string>()
+  const lastModified = new Date('2025-01-01T00:00:00Z').toUTCString()
   const lostReplies = new Set<string>()
   const verifiedKeys = new Set<string>()
   const uploads = new Map<string, { key: string; parts: Map<number, Buffer> }>()
@@ -100,6 +104,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         const part = url.searchParams.get('partNumber')
         const xml = (value: string) => res.writeHead(200, { 'content-type': 'application/xml' }).end(value)
         if (req.method === 'POST' && url.searchParams.has('uploads')) {
+          if (datedSources && req.headers['x-amz-meta-9drive-upload-session']) datedKeys.add(objectKey)
           metadata.set(objectKey, { 'content-type': String(req.headers['content-type']), 'x-amz-meta-sha256': String(req.headers['x-amz-meta-sha256']) })
           const uploadId = randomUUID(); uploads.set(uploadId, { key: objectKey, parts: new Map() })
           return xml(`<InitiateMultipartUploadResult><Bucket>fixture</Bucket><Key>${objectKey}</Key><UploadId>${uploadId}</UploadId></InitiateMultipartUploadResult>`)
@@ -142,14 +147,21 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         if (id && req.method === 'DELETE') { uploads.delete(id); return res.writeHead(204).end() }
         const data = objects.get(objectKey)
         if (!data) return res.writeHead(404).end()
-        if (req.headers['if-match'] && req.headers['if-match'] !== etag(data)) return res.writeHead(412).end()
+        const dated = datedKeys.has(objectKey)
+        if (req.headers['if-unmodified-since']) {
+          if (!dated || req.headers['if-unmodified-since'] !== lastModified ||
+            !url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-unmodified-since')) return res.writeHead(412).end()
+          datedReads.add(objectKey)
+        }
+        if (req.headers['if-match'] && (dated || req.headers['if-match'] !== etag(data))) return res.writeHead(412).end()
         if (req.method === 'GET' && req.headers['if-match'] === etag(data) &&
           url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) verifiedKeys.add(objectKey)
         const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
         const start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1
         if (start > end) return res.writeHead(416).end()
         const payload = data.subarray(start, end + 1)
-        res.writeHead(range && !(omitChecksums && req.headers['if-match']) ? 206 : 200, { etag: etag(data), 'content-length': payload.length, 'content-type': 'application/octet-stream', ...metadata.get(objectKey),
+        res.writeHead(range && !(omitChecksums && (req.headers['if-match'] || req.headers['if-unmodified-since'])) ? 206 : 200, {
+          ...(dated ? { etag: '""', 'last-modified': lastModified } : { etag: etag(data) }), 'content-length': payload.length, 'content-type': 'application/octet-stream', ...metadata.get(objectKey),
           ...(range ? { 'content-range': `bytes ${start}-${end}/${data.length}` } : {}) })
         return res.end(req.method === 'HEAD' ? undefined : payload)
       } catch { return res.writeHead(500).end() }
@@ -354,6 +366,11 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original was deleted`)
     }
     await checkIntegrity?.()
+    if (datedSources) {
+      assert.ok(datedReads.size >= cases.length)
+      assert.deepEqual(datedReads, new Set([...datedKeys].filter(key => objects.has(key))))
+      console.log('Dated S3 sources verified on external workers')
+    }
     if (ui && workers && !lossless) {
       await verifyReleaseDelivery({ runtime, controlDir, workers, workerEnv, controlEnv, children, base, auth, call, token,
         root, prisma, ownerId: owner.id, accountId: account.id, png, movie, outputs, storage: 'https://127.0.0.1:' + address.port })

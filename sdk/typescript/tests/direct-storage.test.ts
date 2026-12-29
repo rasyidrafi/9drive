@@ -90,6 +90,29 @@ test('processing consumes a ticket, reconciles conditional writes and never acce
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
+test('dated source tickets bind the storage timestamp and the original digest', async () => {
+  const lastModified = new Date('2025-01-01T00:00:00Z').toUTCString()
+  let stamp = lastModified
+  let bytes = body
+  spyOnFetch(async (target, options) => {
+    if (new URL(String(target)).hostname === 'drive.test') {
+      return Response.json({ lastModified, sha256: sha(body), url: url.replace('if-match', 'if-unmodified-since') })
+    }
+    const headers = new Headers(options?.headers)
+    assert.equal(headers.get('if-unmodified-since'), lastModified)
+    assert.equal(headers.get('if-match'), null)
+    return new Response(bytes, { headers: { 'last-modified': stamp, 'content-length': '3', etag: '""' } })
+  })
+  const client = new NativeWorkerClient(base, 'compression', 'api')
+  const read = async () => (await client.input({ ...worker, task: 'image.compress' }, signal)).text()
+  assert.equal(await read(), 'abc')
+  bytes = Buffer.from('def')
+  await assert.rejects(read())
+  bytes = body
+  stamp = new Date('2025-01-02T00:00:00Z').toUTCString()
+  await assert.rejects(read())
+})
+
 test('compression requires direct multipart success, exact offset and stored digest', async () => {
   const state = fixture()
   const client = new NativeWorkerClient(base, 'compression', 'api')

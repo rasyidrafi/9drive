@@ -86,7 +86,17 @@ test.skipIf(!database)('release retry preserves worker plans and ignores changed
     }
     const image = await create('RESOURCE_LIMIT_EXCEEDED')
     const video = await create('RECOVERY_FAILED')
+    const otherFailure = await create('RECOVERY_FAILED')
+    const otherDigest = await create('RECOVERY_FAILED')
     const changed = await create('RECOVERY_FAILED')
+    for (const job of [image, otherFailure, otherDigest, changed]) {
+      await prisma.mediaRecoveryJob.create({ data: {
+        userId: owner.id, fileId: job.fileId, sourceVersion: job.sourceVersion, sourceBytes: job.originalBytes,
+        policyVersion: 1, sourceSha256: (job === otherDigest ? 'b' : 'a').repeat(64),
+        status: 'UNAVAILABLE', outcome: 'UNAVAILABLE', attempt: 3, completedAt: new Date(),
+        reasonCode: job === otherFailure ? 'ATTEMPTS_EXHAUSTED' : 'DIRECT_STORAGE_UNSUPPORTED',
+      } })
+    }
     const unverified = await create('RECOVERY_FAILED')
     const completed = await create('RECOVERY_FAILED', 'completed')
     const saved = await create('INSUFFICIENT_SAVINGS')
@@ -101,10 +111,21 @@ test.skipIf(!database)('release retry preserves worker plans and ignores changed
       assert.equal(current.status, 'queued')
       assert.equal(current.workerPlan, workerPlan)
       assert.equal(current.errorCode, null)
-      assert.equal((await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: job.fileId } })).status, 'QUEUED')
+      const recovery = await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: job.fileId } })
+      assert.equal(recovery.status, 'QUEUED')
+      assert.equal(recovery.reasonCode, null)
+      assert.equal(recovery.completedAt, null)
+      assert.equal(recovery.outcome, null)
+      assert.equal(recovery.attempt, 0)
     }
     for (const job of [changed, unverified, completed, saved]) assert.equal(await retryBeforeUpgrade(job.id, cutoff), false)
-    assert.equal(await prisma.mediaRecoveryJob.count({ where: { userId: owner.id } }), 2)
+    for (const job of [otherFailure, otherDigest]) assert.equal(await retryBeforeUpgrade(job.id, cutoff), true)
+    for (const job of [otherFailure, otherDigest, changed]) {
+      const recovery = await prisma.mediaRecoveryJob.findFirstOrThrow({ where: { fileId: job.fileId } })
+      assert.equal(recovery.status, 'UNAVAILABLE')
+      assert.equal(recovery.attempt, 3)
+    }
+    assert.equal(await prisma.mediaRecoveryJob.count({ where: { userId: owner.id } }), 5)
   } finally {
     await prisma.user.delete({ where: { id: owner.id } })
   }

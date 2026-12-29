@@ -3,6 +3,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
+import { sourceCondition } from '../s3/source-condition.js'
 import { signedStorageUrl } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import { chunkSize } from './policy.js'
@@ -40,16 +41,17 @@ function approved(signed: string, required: string) {
 
 async function directInput(job: Job) {
   const info = await inspectSource(job)
+  const condition = sourceCondition(info.etag)
   const url = await withS3(job.file, async ({ client, bucket }) => await getSignedUrl(client,
-    new GetObjectCommand({ Bucket: bucket, Key: info.id, VersionId: info.versionId, IfMatch: info.etag }),
-    { ...signingWindow(job), signableHeaders: new Set(['if-match']) },
+    new GetObjectCommand({ Bucket: bucket, Key: info.id, VersionId: info.versionId, ...condition.command }),
+    { ...signingWindow(job), signableHeaders: new Set([condition.header]) },
   )).catch(() => null)
-  if (url === null || !approved(url, 'if-match')) return unavailable()
+  if (url === null || !approved(url, condition.header)) return unavailable()
   const changed = await prisma.compressionJob.updateMany({
     where: { ...leaseWhere(job), sourceEtag: job.sourceEtag }, data: { sourceEtag: info.etag },
   })
   if (!changed.count) conflict()
-  return { url, etag: info.etag }
+  return { url, ...condition.ticket }
 }
 
 export async function directTransfer(job: Job, request: DirectRequest) {

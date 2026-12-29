@@ -7,7 +7,8 @@ import { confirmArtifact, signArtifactGet, verifyArtifactHead } from '../s3/dire
 import { registerArtifact } from '../s3/private-artifacts.js'
 import { recoveryObjectKey } from './direct-key.js'
 import { directMultipart } from './direct-multipart.js'
-import { DirectStorageUnsupported, requireStorageEtag, signedStorageUrl } from '../s3/direct-requirements.js'
+import { sourceCondition, sourcePin } from '../s3/source-condition.js'
+import { DirectStorageUnsupported, signedStorageUrl } from '../s3/direct-requirements.js'
 import type { RecoveryClaim } from './job.js'
 import type { RecoveryPublication } from './publication.js'
 
@@ -37,19 +38,20 @@ export async function signRecoveryDownload(file: File, publication: RecoveryPubl
   return await signArtifactGet(file, { ...recoveryTarget(file, publication), expiresAt: new Date(Date.now() + ticketSeconds * millisecondsPerSecond) })
 }
 
-async function pinSource({ client, bucket }: Storage, { file, signal }: { file: File; signal: AbortSignal }) {
+async function pinSource({ client, bucket }: Storage, { file, signal, verifying }: { file: File; signal: AbortSignal; verifying?: boolean }) {
   const source = { Bucket: bucket, Key: file.providerFileId }
   const inspect = () => client.send(new HeadObjectCommand(source), { abortSignal: signal })
   const head = await inspect()
-  const etag = requireStorageEtag(head.ETag)
+  const pin = sourcePin({ etag: head.ETag, modifiedMs: head.LastModified?.getTime() }, { digest: file.contentSha256, verifying })
+  const condition = sourceCondition(pin)
   if (head.ContentLength !== Number(file.sizeBytes)) throw new Error('Invalid generation')
-  const signed = await getSignedUrl(client, new GetObjectCommand({ ...source, IfMatch: etag, VersionId: head.VersionId }),
-    { expiresIn: ticketSeconds, signableHeaders: new Set(['if-match']) })
+  const signed = await getSignedUrl(client, new GetObjectCommand({ ...source, ...condition.command, VersionId: head.VersionId }),
+    { expiresIn: ticketSeconds, signableHeaders: new Set([condition.header]) })
   const url = signedStorageUrl(signed)
-  if (url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match') !== true) throw new DirectStorageUnsupported()
-  return { input: { url: signed, etag }, async recheck() {
+  if (url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes(condition.header) !== true) throw new DirectStorageUnsupported()
+  return { input: { url: signed, ...condition.ticket }, async recheck() {
     const current = await inspect()
-    if (current.ETag !== etag || current.VersionId !== head.VersionId || current.ContentLength !== head.ContentLength ||
+    if (current.ETag !== head.ETag || current.VersionId !== head.VersionId || current.ContentLength !== head.ContentLength ||
       current.LastModified?.getTime() !== head.LastModified?.getTime()) throw new Error('Source changed')
   } }
 }
@@ -84,6 +86,6 @@ export async function createDirectTransfer(claim: RecoveryClaim, signal: AbortSi
 
 export async function pinVerificationSource(file: File, signal: AbortSignal) {
   const store = await storage(file)
-  try { return { ...await pinSource(store, { file, signal }), release: store.release } }
+  try { return { ...await pinSource(store, { file, signal, verifying: file.contentSha256 === null }), release: store.release } }
   catch (error) { store.release(); throw error }
 }

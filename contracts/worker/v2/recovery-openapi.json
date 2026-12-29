@@ -48,12 +48,47 @@
                         },
                         "etag": {
                           "type": "string"
+                        },
+                        "lastModified": {
+                          "type": "string",
+                          "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
                         }
                       },
                       "required": [
-                        "url",
-                        "etag"
-                      ]
+                        "url"
+                      ],
+                      "oneOf": [
+                        {
+                          "required": [
+                            "etag"
+                          ],
+                          "not": {
+                            "required": [
+                              "lastModified"
+                            ]
+                          }
+                        },
+                        {
+                          "required": [
+                            "lastModified",
+                            "sha256"
+                          ],
+                          "not": {
+                            "required": [
+                              "etag"
+                            ]
+                          }
+                        }
+                      ],
+                      "dependentRequired": {
+                        "sha256": [
+                          "lastModified"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -538,11 +573,36 @@
                         },
                         "etag": {
                           "type": "string"
+                        },
+                        "lastModified": {
+                          "type": "string",
+                          "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
                         }
                       },
                       "required": [
-                        "url",
-                        "etag"
+                        "url"
+                      ],
+                      "oneOf": [
+                        {
+                          "required": [
+                            "etag"
+                          ],
+                          "not": {
+                            "required": [
+                              "lastModified"
+                            ]
+                          }
+                        },
+                        {
+                          "required": [
+                            "lastModified"
+                          ],
+                          "not": {
+                            "required": [
+                              "etag"
+                            ]
+                          }
+                        }
                       ]
                     }
                   },
@@ -764,15 +824,50 @@
                     },
                     "etag": {
                       "type": "string"
+                    },
+                    "lastModified": {
+                      "type": "string",
+                      "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
                     }
                   },
                   "required": [
                     "name",
                     "digest",
                     "bytes",
-                    "url",
-                    "etag"
-                  ]
+                    "url"
+                  ],
+                  "oneOf": [
+                    {
+                      "required": [
+                        "etag"
+                      ],
+                      "not": {
+                        "required": [
+                          "lastModified"
+                        ]
+                      }
+                    },
+                    {
+                      "required": [
+                        "lastModified",
+                        "sha256"
+                      ],
+                      "not": {
+                        "required": [
+                          "etag"
+                        ]
+                      }
+                    }
+                  ],
+                  "dependentRequired": {
+                    "sha256": [
+                      "lastModified"
+                    ]
+                  }
                 }
               }
             }

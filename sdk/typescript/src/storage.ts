@@ -20,6 +20,23 @@ function signedHeaders(url: URL): string[] {
   return url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
 }
 
+function datedSource(ticket: Record<string, unknown>, url: URL, headers: Headers) {
+  if (ticket.lastModified === undefined) return
+  if (ticket.etag !== undefined || typeof ticket.lastModified !== 'string' || ticket.lastModified.length !== 29 ||
+      new Date(ticket.lastModified).toUTCString() !== ticket.lastModified || !signedHeaders(url).includes('if-unmodified-since') ||
+      typeof ticket.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(ticket.sha256)) invalid()
+  headers.set('if-unmodified-since', ticket.lastModified)
+  return ticket.sha256
+}
+
+function verifyInputStream(body: ReadableStream<Uint8Array>, digest: string) {
+  const hash = createHash('sha256')
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(value, controller) { hash.update(value); controller.enqueue(value) },
+    flush() { if (hash.digest('hex') !== digest) invalid() },
+  }))
+}
+
 export async function storageInput(ticket: unknown, options: Operation & {
   bytes: number; range?: Range; requireEtag?: boolean
 }): Promise<Response> {
@@ -27,7 +44,8 @@ export async function storageInput(ticket: unknown, options: Operation & {
   const url = ticketUrl(ticket, base)
   if (!isRecord(ticket) || !Number.isSafeInteger(bytes) || bytes <= 0) invalid()
   const headers = new Headers({ 'accept-encoding': 'identity' })
-  if (options.requireEtag || ticket.etag !== undefined) {
+  const digest = datedSource(ticket, url, headers)
+  if (!digest && (options.requireEtag || ticket.etag !== undefined)) {
     if (typeof ticket.etag !== 'string' || !/^"[^"\x00-\x1f\x7f]{1,1022}"$/.test(ticket.etag) ||
       !signedHeaders(url).includes('if-match')) invalid()
     headers.set('if-match', ticket.etag)
@@ -41,14 +59,19 @@ export async function storageInput(ticket: unknown, options: Operation & {
   const partial = range && response.headers.get('content-range') === `bytes ${range.start}-${range.end}/${range.total}`
   if (!response.body || (range ? !partial || ![200, 206].includes(response.status) : response.status !== 200) ||
     (length !== null && length !== String(bytes)) || ![null, 'identity'].includes(response.headers.get('content-encoding')) ||
+    (digest && response.headers.get('last-modified') !== ticket.lastModified) ||
     (ticket.etag !== undefined && response.headers.get('etag') !== ticket.etag)) {
     await discard(response)
     invalid()
+  }
+  if (digest && (!range || (range.start === 0 && bytes === range.total))) {
+    return new Response(verifyInputStream(response.body, digest), { status: range ? 206 : 200, headers: response.headers })
   }
   return range && response.status === 200 ? new Response(response.body, { status: 206, headers: response.headers }) : response
 }
 
 export async function verifyStored(ticket: unknown, options: Operation & Proof & { preview?: boolean }) {
+  if (isRecord(ticket) && ticket.lastModified !== undefined) invalid()
   const response = await storageInput(ticket, { ...options, requireEtag: !options.preview })
   if (!response.body || response.headers.get('content-length') !== String(options.bytes) ||
     (options.preview && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'image/webp')) {

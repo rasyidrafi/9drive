@@ -1,5 +1,5 @@
 import { requestVerification } from '../uploads/verification-admission.js'
-import { enqueueRecoveryInTransaction, recoveryEnabled, RECOVERY_BACKFILL_PRIORITY } from '../recovery/job.js'
+import { retryRecoveryForUpgrade } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
@@ -266,7 +266,7 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
       data: { ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
     })
     if (!count) return false
-    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled(), priority: RECOVERY_BACKFILL_PRIORITY })
+    await retryRecoveryForUpgrade(tx, file)
     await delayAi({ tx, userId, fileId })
     return true
   })

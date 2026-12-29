@@ -1,10 +1,9 @@
+import { matchesSource, sourceHeaders, sourceTicket } from '../workers/source-ticket.js'
 import { verificationFormat } from './verification-format.js'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { recoveryDirectUrl } from './direct-url.js'
 
-const maxUrlLength = 8192
-const maxEtagLength = 1024
 const maxClaimBytes = 32_768
 const releaseTimeoutMs = 5_000
 const verificationDeadlineMs = 3_600_000
@@ -14,10 +13,7 @@ const statusNoContent = 204
 const claimSchema = z.object({
   lease: z.string().regex(/^[\x21-\x7e]{1,512}$/),
   inputBytes: z.number().int().nonnegative().safe(),
-  input: z.object({
-    url: z.string().max(maxUrlLength),
-    etag: z.string().regex(/^"[^"\x00-\x1f\x7f]+"$/).max(maxEtagLength),
-  }).strict(),
+  input: sourceTicket,
 }).strict()
 
 async function readClaim(response: Response, signal: AbortSignal): Promise<z.infer<typeof claimSchema>> {
@@ -57,9 +53,9 @@ function coordinatorUrl(options: VerificationOptions) {
 
 async function fetchInput(job: Claim, signal: AbortSignal) {
   const input = await fetch(recoveryDirectUrl(job.input.url), {
-    credentials: 'omit', decompress: false, headers: { 'if-match': job.input.etag, 'accept-encoding': 'identity' }, redirect: 'error', signal,
+    credentials: 'omit', decompress: false, headers: { ...sourceHeaders(job.input), 'accept-encoding': 'identity' }, redirect: 'error', signal,
   })
-  if (input.status !== statusOk || !input.body || input.headers.get('etag') !== job.input.etag || ![null, 'identity'].includes(input.headers.get('content-encoding'))) {
+  if (input.status !== statusOk || !input.body || !matchesSource(input, job.input) || ![null, 'identity'].includes(input.headers.get('content-encoding'))) {
     await input.body?.cancel().catch(() => undefined)
     throw new Error('Invalid verification input')
   }

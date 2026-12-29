@@ -11,6 +11,7 @@ import { inspectVersion } from '../renditions/source.js'
 import { changed } from '../renditions/source-provider.js'
 import { signArtifactGet, verifyArtifactHead } from '../s3/direct-artifact.js'
 import { processingDir } from './processing-store.js'
+import { sourcePin } from '../s3/source-condition.js'
 import { offerInput } from './signed-input.js'
 
 const MAX_PREVIEW_BYTES = 2_097_152
@@ -47,7 +48,7 @@ export async function prepareSource(id: string, options: Owner & { ref: SourceRe
       return undefined
     }
     const info = await inspectVersion(file, { store: provider(file), total, length: total, signal })
-    return info.etag
+    return sourcePin(info, { digest: file.contentSha256 })
   }
   const etag = await inspect()
   const record = reference.parse({ id: ref.id, version: ref.version, etag, preview: ref.preview })

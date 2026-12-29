@@ -6,6 +6,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { provider } from '../compression/provider.js'
 import { inspectVersion } from '../renditions/source.js'
+import { sourcePin } from '../s3/source-condition.js'
 import { signedInput } from '../workers/signed-input.js'
 import { checkLease } from './scheduler.js'
 import { databaseTime } from './scheduler-lease.js'
@@ -73,7 +74,7 @@ export async function inspectMediaSource(job: Job): Promise<string> {
     store: provider(source), total: source.sizeBytes, length: source.sizeBytes, signal: AbortSignal.timeout(SOURCE_INSPECTION_TIMEOUT_MS),
   })
   if (info.etag.length > MAX_SOURCE_ETAG_LENGTH) throw sourceChanged()
-  return info.etag
+  return sourcePin(info, { digest: source.contentSha256 })
 }
 
 export async function verifyMediaSource(job: Job): Promise<void> {

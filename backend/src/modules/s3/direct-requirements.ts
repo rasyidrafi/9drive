@@ -7,7 +7,7 @@ export const verifiedEtagSchema = z.string().max(maxEtagLength).regex(/^"[^"\x00
 
 export class DirectStorageUnsupported extends HttpError {
   constructor() {
-    super(HTTP.BAD_GATEWAY, 'DIRECT_STORAGE_UNSUPPORTED', 'Storage must support signed HTTPS S3 transfers with strong ETags.')
+    super(HTTP.BAD_GATEWAY, 'DIRECT_STORAGE_UNSUPPORTED', 'Storage must support signed HTTPS S3 transfers, conditional reads and strong ETags for outputs.')
   }
 }
 

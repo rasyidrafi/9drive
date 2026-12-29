@@ -319,7 +319,7 @@
         ],
         "operationId": "processingInput",
         "summary": "Obtain a lease-scoped direct input ticket",
-        "description": "Returns JSON for a short-lived S3 GET, never media bytes. For ai.preview range mode supply a single Range; repeat the exact signed Range and If-Match on the storage request.",
+        "description": "Returns a short-lived JSON ticket. For ai.preview range mode supply a single Range. Send the exact signed range and source condition to S3.",
         "security": [
           {
             "bearerAuth": []
@@ -374,11 +374,68 @@
                     },
                     "etag": {
                       "type": "string"
+                    },
+                    "lastModified": {
+                      "type": "string",
+                      "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
                     }
                   },
                   "required": [
                     "url"
-                  ]
+                  ],
+                  "oneOf": [
+                    {
+                      "required": [
+                        "etag"
+                      ],
+                      "not": {
+                        "required": [
+                          "lastModified"
+                        ]
+                      }
+                    },
+                    {
+                      "required": [
+                        "lastModified",
+                        "sha256"
+                      ],
+                      "not": {
+                        "required": [
+                          "etag"
+                        ]
+                      }
+                    },
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "etag"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "lastModified"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "sha256"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "dependentRequired": {
+                    "sha256": [
+                      "lastModified"
+                    ]
+                  }
                 }
               }
             }
@@ -3710,11 +3767,47 @@
                     },
                     "etag": {
                       "type": "string"
+                    },
+                    "lastModified": {
+                      "type": "string",
+                      "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
                     }
                   },
                   "required": [
                     "url"
-                  ]
+                  ],
+                  "oneOf": [
+                    {
+                      "required": [
+                        "etag"
+                      ],
+                      "not": {
+                        "required": [
+                          "lastModified"
+                        ]
+                      }
+                    },
+                    {
+                      "required": [
+                        "lastModified",
+                        "sha256"
+                      ],
+                      "not": {
+                        "required": [
+                          "etag"
+                        ]
+                      }
+                    }
+                  ],
+                  "dependentRequired": {
+                    "sha256": [
+                      "lastModified"
+                    ]
+                  }
                 }
               }
             }
@@ -4251,7 +4344,7 @@
         },
         "responses": {
           "200": {
-            "description": "Direct input, staged-output verification, part ticket or S3-confirmed offset; never a unavailable direct transfer.",
+            "description": "Direct input, staged-output verification, part ticket or S3-confirmed offset.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4266,12 +4359,47 @@
                         },
                         "etag": {
                           "type": "string"
+                        },
+                        "lastModified": {
+                          "type": "string",
+                          "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
                         }
                       },
                       "required": [
-                        "url",
-                        "etag"
-                      ]
+                        "url"
+                      ],
+                      "oneOf": [
+                        {
+                          "required": [
+                            "etag"
+                          ],
+                          "not": {
+                            "required": [
+                              "lastModified"
+                            ]
+                          }
+                        },
+                        {
+                          "required": [
+                            "lastModified",
+                            "sha256"
+                          ],
+                          "not": {
+                            "required": [
+                              "etag"
+                            ]
+                          }
+                        }
+                      ],
+                      "dependentRequired": {
+                        "sha256": [
+                          "lastModified"
+                        ]
+                      }
                     },
                     {
                       "type": "object",

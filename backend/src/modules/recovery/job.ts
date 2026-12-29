@@ -46,6 +46,19 @@ export async function enqueueRecoveryInTransaction(tx: Prisma.TransactionClient,
   })
 }
 
+// WHY: Reopen only an explicitly retried generation that could not get a signed read before the upgrade.
+export async function retryRecoveryForUpgrade(tx: Prisma.TransactionClient, file: File): Promise<void> {
+  if (!recoveryEnabled() || !eligibleRecoverySource(file) || file.pendingSha256 !== null ||
+    !/^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')) return
+  await enqueueRecoveryInTransaction(tx, { file, enabled: true, priority: RECOVERY_BACKFILL_PRIORITY })
+  await tx.mediaRecoveryJob.updateMany({
+    where: { userId: file.userId, fileId: file.id, sourceVersion: sourceVersion(file), sourceBytes: file.sizeBytes,
+      sourceSha256: file.contentSha256, policyVersion: RECOVERY_POLICY_VERSION, status: 'UNAVAILABLE',
+      reasonCode: 'DIRECT_STORAGE_UNSUPPORTED', leaseToken: null, leaseExpiresAt: null, artifactKey: null, outputDigest: null },
+    data: { status: 'QUEUED', availableAt: new Date(), attempt: 0, outcome: null, stage: null, reasonCode: null, completedAt: null },
+  })
+}
+
 // WHY: The executor must verify committed digests and provider generation before use.
 export async function sourceVerifiedInTransaction(tx: Prisma.TransactionClient, options: { file: File; enabled: boolean }): Promise<void> {
   await enqueueRecoveryInTransaction(tx, options)

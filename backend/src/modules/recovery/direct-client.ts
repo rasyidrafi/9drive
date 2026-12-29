@@ -1,3 +1,4 @@
+import { matchesSource, sourceHeaders, sourceTicket } from '../workers/source-ticket.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { acknowledgeUpload } from '../workers/verify-upload.js'
 import { directProfiles } from './direct-profiles.js'
@@ -18,7 +19,6 @@ const partSize = 16_777_216
 const maxInput = 10_737_418_240
 const margin = 1_073_741_824n
 const maxUrlLength = 8192
-const maxEtagLength = 1024
 const maxMimeLength = 255
 const privateModeMask = 0o077
 const scratchMaxAgeMs = 86_400_000
@@ -41,9 +41,8 @@ const claimTimeoutMs = 30_000
 const attemptTimeoutMs = 7_200_000
 const leaseTimeoutMs = 10_000
 const transfer = z.object({ url: z.string().max(maxUrlLength), headers: z.record(z.string(), z.string()) }).strict()
-const inputTransfer = z.object({ url: z.string().max(maxUrlLength), etag: z.string().regex(/^"[^"\x00-\x1f\x7f]+"$/).max(maxEtagLength) }).strict()
 const claim = z.object({ lease: z.string().regex(/^[\x21-\x7e]{1,512}$/), inputBytes: z.number().int().positive().safe().max(maxInput),
-  inputDigest: z.string().regex(/^[a-fA-F0-9]{64}$/), mimeType: z.string().max(maxMimeLength), input: inputTransfer }).strict()
+  inputDigest: z.string().regex(/^[a-fA-F0-9]{64}$/), mimeType: z.string().max(maxMimeLength), input: sourceTicket }).strict()
 type Job = z.infer<typeof claim>
 type Options = { url: string; token: string; root: string; policy: ReturnType<typeof workerRecoveryPolicy>; signal: AbortSignal }
 
@@ -164,9 +163,9 @@ async function renderJob({ request, job, options, directory, signal }: ProcessOp
 
 async function processJob(context: ProcessOptions) {
   const { job, directory, signal } = context
-  const headers = recoveryDirectHeaders({ 'if-match': job.input.etag, 'accept-encoding': 'identity' })
+  const headers = recoveryDirectHeaders({ ...sourceHeaders(job.input), 'accept-encoding': 'identity' })
   const response = await fetch(recoveryDirectUrl(job.input.url), { headers, credentials: 'omit', decompress: false, redirect: 'error', signal })
-  if (response.status !== statusOk || response.body === null || response.headers.get('etag') !== job.input.etag ||
+  if (response.status !== statusOk || response.body === null || !matchesSource(response, job.input) ||
     ![null, 'identity'].includes(response.headers.get('content-encoding'))) {
     await response.body?.cancel().catch(() => undefined)
     throw new Error('Recovery input download failed')

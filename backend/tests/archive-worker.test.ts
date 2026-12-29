@@ -29,7 +29,7 @@ test('writes a verified ZIP, uploads it and completes the lease', async () => {
     }
     if (url.endsWith('/input')) {
       expect((init?.headers as Record<string, string>)['if-match']).toBe('"etag"');
-      return new Response(content);
+      return new Response(content, { headers: { ETag: '"etag"' } });
     }
     if (url.endsWith('/archive/sign')) {
       proof = JSON.parse(String(init?.body));
@@ -65,8 +65,8 @@ test('releases and cleans up on verification failure', async () => {
   globalThis.fetch = (async (request) => {
     const url = String(request);
     if (url.endsWith('/archive/claim')) return Response.json({ lease: 'lease', count: 1, totalBytes: 1 });
-    if (url.endsWith('/archive/input')) return Response.json({ name: 'a', url: 'https://storage.test/input', bytes: 1, digest: '0'.repeat(64), etag: 'x' });
-    if (url.endsWith('/input')) return new Response('x');
+    if (url.endsWith('/archive/input')) return Response.json({ name: 'a', url: 'https://storage.test/input', bytes: 1, digest: '0'.repeat(64), etag: '"etag"' });
+    if (url.endsWith('/input')) return new Response('x', { headers: { ETag: '"etag"' } });
     if (url.endsWith('/archive/release')) { released = true; return new Response(null, { status: 204 }); }
     throw new Error('Unexpected request');
   }) as typeof fetch;

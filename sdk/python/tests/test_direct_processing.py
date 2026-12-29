@@ -53,12 +53,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_response(200)
             self.send_header("ETag", content_etag)
+            if self.server.modified:
+                self.send_header("Last-Modified", self.server.modified)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
             return
         if self.path.endswith("/input"):
             result = {"url": self.server.storage_url + "/object?X-Amz-Signature=example", "etag": '"version"'}
+            if self.server.dated_digest:
+                result = {"url": result["url"] + "&X-Amz-SignedHeaders=host%3Bif-unmodified-since",
+                          "lastModified": "Wed, 01 Jan 2025 00:00:00 GMT", "sha256": self.server.dated_digest}
             status = 200
         else:
             payload = json.loads(body)
@@ -132,10 +137,28 @@ class DirectTests(unittest.TestCase):
         self.storage.upload = None
         self.storage.etag = '"version"'
         self.control.readback = False
+        self.storage.modified = None
+        self.control.dated_digest = None
         self.storage.range_header = "bytes 1-3/6"
         self.control.bad_headers = False
         self.client = Client(Config(f"http://127.0.0.1:{self.control.server_port}/api", "worker-secret", True))
         self.lease = Lease(Job("job", "image.rendition", {}, 6), "lease-secret", time.monotonic() + 120)
+
+    def test_dated_source_needs_the_correct_digest_and_last_modified(self):
+        self.control.dated_digest = hashlib.sha256(b"abcdef").hexdigest()
+        self.storage.modified = "Wed, 01 Jan 2025 00:00:00 GMT"
+        self.storage.etag = '""'
+        self.assertEqual(b"".join(self.client.stream_input(self.lease)), b"abcdef")
+        headers = self.storage.calls[0][2]
+        self.assertEqual(headers["If-Unmodified-Since"], self.storage.modified)
+        self.assertNotIn("If-Match", headers)
+        self.control.dated_digest = "a" * 64
+        with self.assertRaises(ProtocolError):
+            b"".join(self.client.stream_input(self.lease))
+        self.control.dated_digest = hashlib.sha256(b"abcdef").hexdigest()
+        self.storage.modified = "Thu, 02 Jan 2025 00:00:00 GMT"
+        with self.assertRaises(ProtocolError):
+            b"".join(self.client.stream_input(self.lease))
 
     def test_direct_whole_range_and_output(self):
         self.assertEqual(b"".join(self.client.stream_input(self.lease)), b"abcdef")
@@ -192,6 +215,8 @@ class DirectTests(unittest.TestCase):
         self.storage.upload = None
         self.storage.etag = '"version"'
         self.control.readback = False
+        self.storage.modified = None
+        self.control.dated_digest = None
         self.lease.job = Job("job", "image.rendition", {}, 7)
         with self.assertRaises(ProtocolError):
             list(self.client.stream_input(self.lease))

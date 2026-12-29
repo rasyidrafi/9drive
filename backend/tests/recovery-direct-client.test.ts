@@ -15,7 +15,7 @@ test('recovery reserves exactly the source, largest possible repair and safety m
 })
 
 test('cleans only stale private direct scratch directories', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'direct-client-'))
+  const root = await mkdtemp(join(process.env.DIRECT_E2E_SCRATCH_PARENT ?? tmpdir(), 'direct-client-'))
   try {
     for (const name of ['.direct-abc123', '.direct-def456', 'other']) await mkdir(join(root, name), { mode: 0o700 })
     const old = new Date(Date.now() - 2 * 86_400_000)
@@ -26,7 +26,7 @@ test('cleans only stale private direct scratch directories', async () => {
 })
 
 test('downloads the pinned source and sends only terminal JSON to the coordinator', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'direct-client-'))
+  const root = await mkdtemp(join(process.env.DIRECT_E2E_SCRATCH_PARENT ?? tmpdir(), 'direct-client-'))
   const bytes = Buffer.from('%PDF-1.7 fixture')
   const originalFetch = globalThis.fetch
   let completed = false
@@ -62,7 +62,7 @@ test('downloads the pinned source and sends only terminal JSON to the coordinato
 })
 
 test('rejects an insecure transfer URL and reports failure without leaking credentials', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'direct-client-'))
+  const root = await mkdtemp(join(process.env.DIRECT_E2E_SCRATCH_PARENT ?? tmpdir(), 'direct-client-'))
   const calls: string[] = []
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname
@@ -85,7 +85,7 @@ test('rejects an insecure transfer URL and reports failure without leaking crede
 })
 
 test('capacity errors release the lease without spending an attempt and a changed ETag fails closed', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'direct-client-'))
+  const root = await mkdtemp(join(process.env.DIRECT_E2E_SCRATCH_PARENT ?? tmpdir(), 'direct-client-'))
   const originalFetch = globalThis.fetch
   const calls: string[] = []
   let code: string | undefined

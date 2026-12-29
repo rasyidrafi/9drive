@@ -1,5 +1,6 @@
 import { workerCapacityCode } from '../workers/capacity.js'
 import { acknowledgeUpload, canAcknowledgePut } from '../workers/verify-upload.js'
+import { sourceFields, oneCondition, matchesSource, sourceHeaders } from '../workers/source-ticket.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdtemp, open, rm, statfs } from 'node:fs/promises'
@@ -50,8 +51,8 @@ const inputSchema = z.object({
   url: z.string().max(MAX_URL_LENGTH),
   bytes: z.number().int().min(0).max(MAX),
   digest: z.string().regex(/^[a-fA-F0-9]{64}$/),
-  etag: z.string().min(1).max(MAX_NAME_BYTES),
-})
+  ...sourceFields,
+}).refine(oneCondition)
 const signSchema = z.object({
   url: z.string().max(MAX_URL_LENGTH),
   headers: z.record(z.string(), z.string()),
@@ -91,11 +92,14 @@ async function copyInput(options: {
 }): Promise<{ crc: number; bytes: number }> {
   const { input, signal, write } = options
   const source = await fetch(httpsUrl(input.url), {
-    headers: { 'if-match': input.etag },
+    headers: { ...sourceHeaders(input), 'accept-encoding': 'identity' }, credentials: 'omit', decompress: false,
     redirect: 'error',
     signal,
   })
-  if (!source.ok || !source.body) throw new Error('Input download failed')
+  if (!source.ok || !source.body || !matchesSource(source, input) || ![null, 'identity'].includes(source.headers.get('content-encoding'))) {
+    await source.body?.cancel().catch(() => undefined)
+    throw new Error('Input download failed')
+  }
   let bytes = 0
   let crc: number = MAX
   const inputHash = createHash('sha256')

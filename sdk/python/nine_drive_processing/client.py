@@ -13,6 +13,7 @@ import threading
 import time
 import tempfile
 from contextlib import contextmanager
+from email.utils import format_datetime, parsedate_to_datetime
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 from urllib.parse import parse_qs, quote, urlsplit
@@ -330,6 +331,24 @@ class Lease:
         return max(0.0, self.expires_at - (time.monotonic() if now is None else now))
 
 
+def _dated_input(ticket: dict[str, Any]) -> tuple[str | None, str | None]:
+    if "lastModified" not in ticket:
+        return None, None
+    modified, digest, url = (ticket.get(key) for key in ("lastModified", "sha256", "url"))
+    if ("etag" in ticket or not isinstance(modified, str) or len(modified) != 29 or not isinstance(url, str)
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ProtocolError()
+    try:
+        query = parse_qs(urlsplit(url).query, max_num_fields=100)
+        signed = query.get("X-Amz-SignedHeaders", [])
+        if (format_datetime(parsedate_to_datetime(modified), usegmt=True) != modified
+                or len(signed) != 1 or "if-unmodified-since" not in signed[0].split(";")):
+            raise ProtocolError()
+    except (ValueError, OverflowError, TypeError):
+        raise ProtocolError() from None
+    return modified, digest
+
+
 class InputResponse:
     """Bounded streaming response for `GET /jobs/:id/input`."""
 
@@ -339,7 +358,10 @@ class InputResponse:
         response: http.client.HTTPResponse,
         expected_bytes: int,
         check_lease: Any = None,
+        digest: str | None = None,
     ):
+        self._expected_digest = digest
+        self._hash = hashlib.sha256() if digest else None
         self._connection = connection
         self._response = response
         self._expected = expected_bytes
@@ -387,7 +409,11 @@ class InputResponse:
             self._received += len(chunk)
             if self._received > self._expected:
                 raise ProtocolError()
+            if self._hash is not None:
+                self._hash.update(chunk)
             yield chunk
+        if self._hash is not None and self._hash.hexdigest() != self._expected_digest:
+            raise ProtocolError()
         if self._received != self._expected:
             raise ProtocolError()
 
@@ -855,25 +881,27 @@ class Client:
         except (ValueError, TypeError, UnicodeError):
             raise ProtocolError() from None
 
-    def _input_ticket(self, lease: Lease, range_header: str | None = None) -> tuple[object, str | None]:
+    def _input_ticket(self, lease: Lease, range_header: str | None = None) -> tuple[object, str | None, str | None, str | None]:
         headers = {"Range": range_header} if range_header else None
         ticket = self._request_json("GET", f"/jobs/{quote(lease.job.id, safe='')}/input", lease=lease,
                                     extra_headers=headers, require_input_ticket=True)
         etag = ticket.get("etag")
         if etag is not None and (not isinstance(etag, str) or not etag or len(etag) > 2048 or any(ord(c) < 32 or ord(c) == 127 for c in etag)):
             raise ProtocolError()
-        return ticket.get("url"), etag
+        return ticket.get("url"), etag, *_dated_input(ticket)
 
     def _open_storage_input(self, lease: Lease, timeout: float, start: int | None = None,
                             end: int | None = None, total: int | None = None) -> InputResponse:
         check = self._pin(lease)
         range_header = f"bytes={start}-{end}" if start is not None else None
-        url, etag = self._input_ticket(lease, range_header)
+        url, etag, modified, digest = self._input_ticket(lease, range_header)
         check()
         connection, path = self._storage(url, timeout)
         headers = {"Accept-Encoding": "identity", "Connection": "close"}
         if etag is not None:
             headers["If-Match"] = etag
+        if modified is not None:
+            headers["If-Unmodified-Since"] = modified
         if range_header:
             headers["Range"] = range_header
         expected = end - start + 1 if start is not None and end is not None else lease.job.input_bytes
@@ -881,6 +909,8 @@ class Client:
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             check()
+            if modified is not None and response.getheader("Last-Modified") != modified:
+                raise ProtocolError()
             if etag is not None and response.getheader("ETag") != etag:
                 raise ProtocolError()
             if response.status not in ((200, 206) if range_header else (200,)):
@@ -888,7 +918,7 @@ class Client:
             if range_header and response.getheader("Content-Range") != f"bytes {start}-{end}/{total}":
                 raise ProtocolError()
             _read_input_length(response, expected)
-            return InputResponse(connection, response, expected, check)
+            return InputResponse(connection, response, expected, check, digest if start is None or expected == total else None)
         except (http.client.HTTPException, OSError, ValueError):
             connection.close()
             raise TransportError("Could not read direct storage input.") from None

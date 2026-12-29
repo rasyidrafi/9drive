@@ -1,3 +1,4 @@
+import { sourcePin } from '../s3/source-condition.js'
 import { requireStorageEtag } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ConnectedAccount, File, CompressionJob } from '@prisma/client'
@@ -42,8 +43,9 @@ export async function inspectVersion(file: StorageContext, expected: ExpectedVer
 export async function inspectSource(job: Job) {
   const file = job.file
   current(job)
-  const info = requireEtag(await inspectVersion(file, { id: file.providerFileId, etag: job.sourceEtag,
-    size: job.originalBytes, sha256: file.contentSha256 ?? file.pendingSha256 }))
+  const observed = await provider(file).inspect(file, file.providerFileId)
+  if (!observed) conflict()
+  const info = { ...observed, etag: sourcePin(observed, { digest: file.contentSha256 }) }
   if (info.id !== file.providerFileId || info.size !== job.originalBytes ||
     ((job.sourceEtag ?? '') !== '' && job.sourceEtag !== info.etag) ||
     ((file.checksum ?? '') !== '' && file.checksum !== info.checksum)) conflict()

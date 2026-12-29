@@ -1,3 +1,4 @@
+import { checkSourceDigest, matchesSource, sourceHeaders, verifiedSourceTicket } from './source-ticket.js'
 import { HTTP } from '../../utils/http-status.js'
 
 type Options = { signal: AbortSignal; timeoutMs: number; range?: string }
@@ -13,26 +14,27 @@ function parseTicket(value: unknown) {
   if (typeof value !== 'object' || value === null || !('url' in value) || typeof value.url !== 'string') return null
   const url = storageUrl(value.url)
   if (!url) return null
-  const etag = 'etag' in value ? value.etag : undefined
-  if (etag !== undefined && (typeof etag !== 'string' || !/^"[^"\x00-\x1f\x7f]+"$/.test(etag))) return null
-  return { url, etag }
+  if (!('etag' in value) && !('lastModified' in value) && !('sha256' in value)) return { url: value.url, etag: undefined, lastModified: undefined, sha256: undefined }
+  const ticket = verifiedSourceTicket.safeParse(value)
+  return ticket.success ? ticket.data : null
 }
 
 async function fromStorage(ticket: Response, { range, signal, timeoutMs }: Options) {
   const parsed = parseTicket(await ticket.json())
   if (!parsed) return null
-  const { url, etag } = parsed
-  const headers = new Headers({ 'Accept-Encoding': 'identity' })
+  const { url } = parsed
+  const headers = new Headers({ ...sourceHeaders(parsed), 'Accept-Encoding': 'identity' })
   if (range !== undefined) headers.set('Range', range)
-  if (typeof etag === 'string') headers.set('If-Match', etag)
   // WHY: Never use the authenticated worker transport for provider requests.
   const response = await fetch(url, { headers, redirect: 'error', credentials: 'omit', decompress: false,
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) })
-  if (response.ok && etag !== undefined && response.headers.get('etag') !== etag) {
+  if (response.ok && !matchesSource(response, parsed)) {
     await response.body?.cancel().catch(() => undefined)
     return null
   }
-  return normalizeRange(response, range)
+  const whole = range === undefined || (range === `bytes=0-${Number(response.headers.get('content-length')) - 1}` &&
+    response.headers.get('content-range') === `bytes ${range.slice('bytes='.length)}/${response.headers.get('content-length')}`)
+  return normalizeRange(whole && parsed.sha256 !== undefined ? checkSourceDigest(response, parsed.sha256) : response, range)
 }
 
 function normalizeRange(response: Response, range: string | undefined) {
