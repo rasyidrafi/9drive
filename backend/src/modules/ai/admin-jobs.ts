@@ -7,7 +7,8 @@ import {
   type CompressionDelay,
   compressionDelay,
 } from './compression.js'
-import { eligibleResultSql, isVideo } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy-sql.js'
+import { isVideo } from './media-task-policy.js'
 import { isModelAgnostic, tasks } from './tasks.js'
 
 export const jobSelect = {

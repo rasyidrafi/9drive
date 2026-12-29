@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { eligibleResultSql } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy-sql.js'
 import { conflict, inventory, save, type Tx } from './people-repository.js'
 import { hasIncompleteIndex } from './people-source-work.js'
 import { externalLinkage } from './people-remote.js'

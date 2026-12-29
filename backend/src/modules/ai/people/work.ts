@@ -1,6 +1,6 @@
 import { Prisma, type AiPeopleScope } from '@prisma/client'
 import { digest, type Tx } from '../people-repository.js'
-import { eligibleResultSql } from '../media-task-policy.js'
+import { eligibleResultSql } from '../media-task-policy-sql.js'
 import { MATCHER_VERSION, peoplePolicyVersion } from './policy.js'
 import type { Space } from '../vector/types.js'
 import { scopeWhere, type ScopeEpoch, type ScopeKey } from './scope-work.js'

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { eligibleResultSql } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy-sql.js'
 
 function labelRows(owner: string, term: string) {
   const pattern = `%${term.toLowerCase().replace(/[!%_]/g, '!$&')}%`

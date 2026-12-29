@@ -1,4 +1,4 @@
-import { profileIdSchema } from '../compression/profiles.js'
+import { isProfileId } from '../compression/profile-id.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
 
@@ -82,9 +82,8 @@ export function outputMimeForTask(task: CompressionTask): CompressionOutputMime 
 
 function claimProfile(task: unknown, profileId: unknown) {
   if (profileId === undefined) return {}
-  const parsed = profileIdSchema.safeParse(profileId)
-  if (task !== 'video.compress' || !parsed.success) throw new CompressionWorkerError('INVALID_JOB')
-  return { profileId: parsed.data }
+  if (task !== 'video.compress' || !isProfileId(profileId)) throw new CompressionWorkerError('INVALID_JOB')
+  return { profileId }
 }
 
 function parseCompressionJob(value: unknown): CompressionJob {

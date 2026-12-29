@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { eligibleResultSql } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy-sql.js'
 import type { Space } from './vector/types.js'
 import { peoplePolicy } from './people/policy.js'
 import { isIndependent } from './people/representatives.js'

@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { eligibleResultSql } from '../media-task-policy.js'
+import { eligibleResultSql } from '../media-task-policy-sql.js'
 import { conflict, missing, type Tx } from '../people-repository.js'
 
 type Generation = {

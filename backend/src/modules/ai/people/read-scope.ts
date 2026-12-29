@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import { eligibleResultSql } from '../media-task-policy.js'
+import { eligibleResultSql } from '../media-task-policy-sql.js'
 
 export type ReadScope = { userId: string; profileId?: string | undefined }
 export type Page = { offset: number; limit: number }

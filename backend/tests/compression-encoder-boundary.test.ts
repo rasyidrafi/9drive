@@ -21,6 +21,7 @@ const allowedShared = new Set([
   'modules/compression/heif.ts',
   'modules/compression/movie-source.ts',
   'modules/compression/policy.ts',
+  'modules/compression/profile-id.ts',
   'modules/compression/raster-source.ts',
   'modules/compression/skip.ts',
   'modules/compression/validate.ts',

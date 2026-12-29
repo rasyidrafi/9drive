@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { eligibleResultSql } from './media-task-policy.js'
+import { eligibleResultSql } from './media-task-policy-sql.js'
 import { vectorPointId } from './vector/points.js'
 import { MAX_EXCLUDED_POINT_IDS, type Space, type Source } from './vector/types.js'
 

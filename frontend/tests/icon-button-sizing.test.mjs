@@ -23,5 +23,6 @@ test('public preview zoom controls have equal fixed dimensions', () => {
 
 test('compact media viewer toolbar controls remain square', () => {
   const css = readFileSync(new URL('../src/components/drive/media-viewer.css', import.meta.url), 'utf8')
-  assert.match(css, /\.media-tools button\s*\{\s*width:\s*30px;\s*height:\s*30px;/)
+  const mobileRules = css.match(/@media \(max-width: 600px\) \{([\s\S]*?)^\}/m)?.[1] ?? ''
+  assert.match(mobileRules, /:is\(\.media-tools, \.media-tools-group\) > button\s*\{\s*width:\s*30px;\s*height:\s*30px;\s*\}/)
 })

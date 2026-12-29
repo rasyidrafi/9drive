@@ -1,6 +1,6 @@
 import { ActionError } from './action-error.js'
 import { clearReview, isSeparated, normalizeSuggestion } from './feedback.js'
-import { applyFaceDisposition, type FaceDispositionAction } from './face-disposition.js'
+import { applyFaceDisposition, type FaceDispositionAction } from './face-disposition-pure.js'
 import type { Book, Face, Person } from './types.js'
 
 function rejectedOf(face: Face): string[] {
