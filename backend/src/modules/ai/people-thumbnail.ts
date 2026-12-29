@@ -13,10 +13,14 @@ import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
 import { createVisualFrames } from './still-preview.js'
+import type { RemoteStage } from './still-preview-remote.js'
+import { heicMimeTypes, sharpMimeTypes } from './still-preview-render.js'
+import { hasVerifiedPeopleSource, stageVerifiedPeopleSource } from './verified-people-source.js'
 
 export type OwnedFile = File & { connectedAccount: ConnectedAccount }
 
 const PREVIEW_TIMEOUT_MS = 100_000
+const FACE_ANALYSIS_TASK = 'face.analysis'
 export type { FaceBox }
 
 function notFound() {
@@ -90,20 +94,81 @@ export function sourceFrameTimeout(signal?: AbortSignal): AbortSignal {
   return signal !== undefined ? AbortSignal.any([signal, timeout]) : timeout
 }
 
+type PeopleSourceFrameOptions = {
+  signal: AbortSignal
+  profileId?: string
+  authorize?: () => Promise<boolean>
+  stage?: RemoteStage
+}
+
+function faceProfile(profileId?: string) {
+  const profile = profileId === undefined ? undefined : historicalProfile(profileId) ?? getProfile(profileId)
+  if (profileId !== undefined && profile?.task !== FACE_ANALYSIS_TASK) throw notFound()
+  return profile
+}
+
+function createPeopleSourceFrames(
+  file: OwnedFile,
+  { signal, profileId, authorize, stage }: PeopleSourceFrameOptions,
+): Promise<SelectedFrame[]> {
+  const profile = faceProfile(profileId)
+  return createVisualFrames({
+    file,
+    task: FACE_ANALYSIS_TASK,
+    edge: inputRendition(FACE_ANALYSIS_TASK, profile).edge,
+    singleFrame: profile?.sampling === 'single-v1',
+    signal,
+    ...(authorize && { authorize }),
+    ...(stage && { stage }),
+  })
+}
+
+async function assertPeopleSourceAuthorized(authorize?: () => Promise<boolean>): Promise<void> {
+  if (authorize && !(await authorize())) throw notFound()
+}
+
+function verifiedPeopleStage(authorize?: () => Promise<boolean>): RemoteStage {
+  return async (source, options) => {
+    await assertPeopleSourceAuthorized(authorize)
+    await stageVerifiedPeopleSource(source, options)
+  }
+}
+
 export async function loadPeopleSourceFrames(
   file: OwnedFile,
   { signal, profileId, authorize }: { signal: AbortSignal; profileId?: string; authorize?: () => Promise<boolean> },
 ): Promise<SelectedFrame[]> {
-  const profile = profileId === undefined ? undefined : historicalProfile(profileId) ?? getProfile(profileId)
-  if (profileId !== undefined && profile?.task !== 'face.analysis') throw notFound()
-  return await createVisualFrames({
-    file,
-    task: 'face.analysis',
-    edge: inputRendition('face.analysis', profile).edge,
-    singleFrame: profile?.sampling === 'single-v1',
+  return await createPeopleSourceFrames(file, { signal, profileId, authorize })
+}
+
+export function canVerifyPeopleSource(file: OwnedFile): boolean {
+  const mimeType = file.mimeType.toLowerCase()
+  return (
+    hasVerifiedPeopleSource(file) &&
+    file.status === 'active' &&
+    file.deletedAt === null &&
+    hasConnectedAccount(file.connectedAccount, { accountId: file.connectedAccountId, userId: file.userId }) &&
+    mediaAllowsTask(mimeType, FACE_ANALYSIS_TASK) &&
+    (heicMimeTypes.has(mimeType) || sharpMimeTypes.has(mimeType))
+  )
+}
+
+export async function loadVerifiedPeopleSourceFrames(
+  file: OwnedFile,
+  { signal, profileId, authorize }: { signal: AbortSignal; profileId?: string; authorize?: () => Promise<boolean> },
+): Promise<SelectedFrame[]> {
+  if (!canVerifyPeopleSource(file)) throw notFound()
+  signal.throwIfAborted()
+  await assertPeopleSourceAuthorized(authorize)
+  const frames = await createPeopleSourceFrames(file, {
     signal,
+    profileId,
     authorize,
+    stage: verifiedPeopleStage(authorize),
   })
+  signal.throwIfAborted()
+  await assertPeopleSourceAuthorized(authorize)
+  return frames
 }
 
 export function selectFrameByDigest(frames: readonly SelectedFrame[], digest: string): Buffer {
@@ -133,7 +198,7 @@ export async function faceThumbnail(
 ): Promise<Buffer> {
   const region = parseBox(box)
   const file = await loadOwnedActiveFile(key)
-  if (!mediaAllowsTask(file.mimeType, 'face.analysis')) throw notFound()
+  if (!mediaAllowsTask(file.mimeType, FACE_ANALYSIS_TASK)) throw notFound()
   const timeout = sourceFrameTimeout(signal)
   const preview = await reconstructSourceFrame(file, { digest, signal: timeout })
   const thumbnail = await externalThumbnail({

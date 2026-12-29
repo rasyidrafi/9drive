@@ -1,7 +1,18 @@
 import { prisma } from '../../config/prisma.js'
 import type { PeopleConfig } from './people/config.js'
 import { peopleThumbnailCache } from './people-thumbnail-cache.js'
-import { hasThumbnailHints, registerThumbnailHintWake, takeThumbnailHints } from './people-thumbnail-hints.js'
+import {
+  deferThumbnailHint,
+  hasThumbnailHints,
+  nextThumbnailHintAt,
+  registerThumbnailHintWake,
+  takeThumbnailHints,
+} from './people-thumbnail-hints.js'
+import {
+  recordThumbnailFailure,
+  recordThumbnailSuccess,
+  thumbnailRetryAt,
+} from './people-thumbnail-retry.js'
 
 const BATCH_SIZE = 4
 const BATCH_PAUSE_MS = 250
@@ -9,19 +20,32 @@ const RETRY_SWEEP_MS = 60_000
 const WORKER_TURNS = 3
 
 async function generate(faces: { id: string; userId: string }[]) {
-  const results = await Promise.allSettled(
+  const results = await Promise.all(
     faces.map(async ({ id, userId }) => {
-      await peopleThumbnailCache.getForFace({ userId, faceId: id, background: true })
+      const retryAt = thumbnailRetryAt(userId, id)
+      if (retryAt !== undefined && retryAt > Date.now())
+        return { id, userId, retryAt, failed: false }
+      try {
+        await peopleThumbnailCache.getForFace({ userId, faceId: id, background: true })
+        recordThumbnailSuccess(userId, id)
+        return { id, userId, failed: false }
+      } catch {
+        return { id, userId, retryAt: recordThumbnailFailure({ userId, faceId: id }), failed: true }
+      }
     }),
   )
-  return results.some((result) => result.status === 'rejected')
+  return {
+    failed: results.some((result) => result.failed),
+    retrying: results.flatMap((result) => (result.retryAt === undefined ? [] : [result])),
+  }
 }
 
 export async function prepareThumbnails(_config: PeopleConfig, after: string) {
   const faces = await prisma.aiPeopleFace.findMany({
     where: {
       id: { gt: after },
-      ignored: false, thumbnail: null,
+      ignored: false,
+      thumbnail: null,
       source: {
         available: true,
         scope: {
@@ -38,7 +62,7 @@ export async function prepareThumbnails(_config: PeopleConfig, after: string) {
     select: { id: true, userId: true },
   })
   // WHY: Adjacent IDs share a result prefix, allowing group photos to share one source decode.
-  const failed = await generate(faces)
+  const { failed } = await generate(faces)
   return {
     after: faces.at(-1)?.id ?? after,
     full: faces.length === BATCH_SIZE,
@@ -74,6 +98,7 @@ export async function prepareCoverThumbnails(_config: PeopleConfig, after: strin
                     {
                       id: identity.coverId,
                       userId: identity.userId,
+                      ignored: false,
                       cluster: { identityId: identity.id },
                     },
                   ],
@@ -91,35 +116,49 @@ export async function prepareCoverThumbnails(_config: PeopleConfig, after: strin
           },
           select: { id: true, userId: true },
         })
+  const { failed } = await generate(faces)
   return {
     after: identities.at(-1)?.id ?? after,
     full: identities.length === BATCH_SIZE,
-    failed: await generate(faces),
+    failed,
   }
 }
 
 export async function prepareHintedThumbnails(_config: PeopleConfig) {
   const hints = takeThumbnailHints(BATCH_SIZE)
   if (hints.length === 0) return false
-  const faces = await prisma.aiPeopleFace.findMany({
-    where: {
-      OR: hints,
-      thumbnail: null,
-      source: {
-        available: true,
-        scope: {
-          ownerProfile: { disposition: { not: 'erasing' } },
-          owner: {
-            enabled: true,
-            user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } },
+  let faces: { id: string; userId: string }[]
+  try {
+    faces = await prisma.aiPeopleFace.findMany({
+      where: {
+        OR: hints,
+        ignored: false,
+        thumbnail: null,
+        source: {
+          available: true,
+          scope: {
+            ownerProfile: { disposition: { not: 'erasing' } },
+            owner: {
+              enabled: true,
+              user: { role: 'admin', status: 'active', aiVectorPolicy: { face: true } },
+            },
           },
         },
       },
-    },
-    take: BATCH_SIZE,
-    select: { id: true, userId: true },
-  })
-  return await generate(faces)
+      take: BATCH_SIZE,
+      select: { id: true, userId: true },
+    })
+  } catch (error) {
+    for (const hint of hints) {
+      deferThumbnailHint({ userId: hint.userId, id: hint.id, retryAt: Date.now() + RETRY_SWEEP_MS })
+    }
+    throw error
+  }
+  const result = await generate(faces)
+  for (const hint of result.retrying) {
+    deferThumbnailHint({ userId: hint.userId, id: hint.id, retryAt: hint.retryAt })
+  }
+  return result.failed
 }
 
 export function startThumbnailWorker(config: PeopleConfig) {
@@ -127,7 +166,7 @@ export function startThumbnailWorker(config: PeopleConfig) {
   let sweepAt = 0
   let coverAfter = ''
   let coverSweepAt = 0
-  let turn = 0
+  let turn = 2
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   let requested = false
@@ -167,12 +206,18 @@ export function startThumbnailWorker(config: PeopleConfig) {
   async function runReady() {
     const coverReady = coverSweepAt === Number.POSITIVE_INFINITY || Date.now() >= coverSweepAt
     const sweepReady = sweepAt === Number.POSITIVE_INFINITY || Date.now() >= sweepAt
-    const selected = [0, 1, 2].map(offset => (turn + offset) % WORKER_TURNS).find(index =>
-      (index === 0 && coverReady) || (index === 1 && sweepReady) || (index === 2 && hasThumbnailHints()))
+    const selected = [0, 1, 2]
+      .map((offset) => (turn + offset) % WORKER_TURNS)
+      .find(
+        (index) =>
+          (index === 0 && coverReady) ||
+          (index === 1 && sweepReady) ||
+          (index === 2 && hasThumbnailHints()),
+      )
     if (selected !== undefined) turn = (selected + 1) % WORKER_TURNS
     if (selected === 0) await runCover()
     else if (selected === 1) await runSweep()
-    else if (selected === 2 && await prepareHintedThumbnails(config)) {
+    else if (selected === 2 && (await prepareHintedThumbnails(config))) {
       console.warn('{"event":"ai_people_thumbnail_batch_incomplete"}')
     }
   }
@@ -191,16 +236,26 @@ export function startThumbnailWorker(config: PeopleConfig) {
       wakeSweeps()
       delay = 0
     }
-    if (hintRequested) { hintRequested = false; delay = 0 }
+    if (hintRequested) {
+      hintRequested = false
+      delay = 0
+    }
+    const hintAt = nextThumbnailHintAt()
+    if (hintAt !== undefined && hintAt > Date.now()) delay = Math.min(delay, hintAt - Date.now())
     timer = setTimeout(() => {
       void tick()
     }, delay)
     timer.unref()
   }
   registerThumbnailHintWake(() => {
-    if (running) { hintRequested = true; return }
+    if (running) {
+      hintRequested = true
+      return
+    }
     clearTimeout(timer)
-    timer = setTimeout(() => { void tick() }, 0)
+    timer = setTimeout(() => {
+      void tick()
+    }, 0)
     timer.unref()
   })
   void tick()

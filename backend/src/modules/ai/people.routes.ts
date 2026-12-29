@@ -9,6 +9,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { listWorkers } from './admin-workers.js'
 import { conflict, locked, writer } from './people-repository.js'
 import { peopleThumbnailCache } from './people-thumbnail-cache.js'
+import { deliverPeopleThumbnail } from './people-thumbnail-delivery.js'
 import { ActionError } from './people/actions.js'
 import type { PeopleConfig } from './people/config.js'
 import { deleteDetachedIdentity, searchDetachedIdentities } from './people/detached.js'
@@ -127,10 +128,17 @@ function thumbnailHandler() {
       if (!canSendThumbnail(res, abort.signal)) return
       const userId = authenticatedUser(req).id
       const id = parse(z.string().regex(/^[a-f0-9]{64}$/), req.params.id)
-      const { frame } = parse(z.strictObject({ frame: z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.int().nonnegative()).optional() }), req.query)
-      const image = await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal, frameIndex: frame })
+      const { frame, ready } = parse(z.strictObject({
+        frame: z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.int().nonnegative()).optional(),
+        ready: z.literal('1').optional(),
+      }), req.query)
+      if (ready === '1' && frame !== undefined)
+        throw new HttpError(HTTP.BAD_REQUEST, 'VALIDATION_ERROR', 'Ready-only probes require a canonical People cover.')
+      const image = ready === '1'
+        ? await peopleThumbnailCache.getReadyForFace({ userId, faceId: id, signal: abort.signal })
+        : await peopleThumbnailCache.getForFace({ userId, faceId: id, signal: abort.signal, frameIndex: frame })
       if (!canSendThumbnail(res, abort.signal)) return
-      res.type('image/webp').send(image)
+      deliverPeopleThumbnail(res, image)
     } catch (error) {
       if (!abort.signal.aborted) throw error
     } finally {

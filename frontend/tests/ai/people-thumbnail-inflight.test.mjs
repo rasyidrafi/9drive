@@ -30,7 +30,7 @@ beforeAll(async () => {
       },
       load(id) {
         if (id !== virtualSchedulerId) return null
-        return 'export function scheduleThumbnail(path, priority) { return globalThis.__peopleSchedule(path, priority) }'
+        return 'export function scheduleThumbnail(request) { return globalThis.__peopleSchedule(request) }'
       },
     }],
   })
@@ -87,12 +87,12 @@ async function peopleCache(sessionRef) {
   })
 }
 
-function makeJob(path, priority) {
+function makeJob({ path, priority, readyOnly } = {}) {
   let resolve, reject
   const ready = new Promise((res, rej) => { resolve = res; reject = rej })
   void ready.catch(() => undefined)
   const job = {
-    path, priority, ready, cancelled: 0, promoted: 0,
+    path, priority, readyOnly, ready, cancelled: 0, promoted: 0,
     resolve: value => resolve(value), reject: error => reject(error),
     cancel() { job.cancelled += 1; reject(new DOMException('cancelled', 'AbortError')) },
     promote() { job.promoted += 1; job.priority = 'visible' },
@@ -162,6 +162,33 @@ test('in-flight joining predicate accepts only exact People face thumbnail paths
   ]) {
     assert.equal(isFaceThumbnailPath(bad), false, bad)
   }
+})
+
+test('only canonical People covers ask the scheduler for a ready-only probe', async () => {
+  const { createThumbnailCache, isFaceThumbnailPath } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  const requests = []
+  const cache = createThumbnailCache({
+    schedule({ path, priority, readyOnly }) {
+      const ready = new Promise(() => {})
+      requests.push({ path, priority, readyOnly: readyOnly === true })
+      return { ready, cancel() {}, promote() {} }
+    },
+    endpoint: 'face', reuse: false, canReuse: () => false,
+    joinInflight: isFaceThumbnailPath, maxBytes: 0, maxEntries: 0,
+  })
+  const canonical = facePath('a'.repeat(64))
+  const cover = cache.acquire(canonical, 'visible')
+  const frame = cache.acquire(`${canonical}?frame=4`, 'visible')
+  const malformed = cache.acquire(facePath('face-9'), 'visible')
+  assert.deepEqual(requests.map(({ path, readyOnly }) => ({ path, readyOnly })), [
+    { path: canonical, readyOnly: true },
+    { path: `${canonical}?frame=4`, readyOnly: false },
+    { path: facePath('face-9'), readyOnly: false },
+  ])
+  cover.release()
+  frame.release()
+  malformed.release()
+  cache.clear()
 })
 
 test('unversioned requests coalesce only while in flight', async () => {

@@ -52,8 +52,8 @@ function setup(options = {}) {
     }),
     ...options,
   })
-  function schedule(path, priority = 'visible') {
-    const ticket = scheduler.schedule(path, priority)
+  function schedule(path, priority = 'visible', options) {
+    const ticket = scheduler.schedule({ path, priority, readyOnly: options?.readyOnly })
     // Avoid unhandled rejections for deliberately cancelled test tickets.
     ticket.ready.catch(() => {})
     tickets.push(ticket)
@@ -79,6 +79,132 @@ test('visible requests are FIFO, outrank queued prefetch, and reserve capacity',
   h.calls[1].resolve(ready())
   await nextTurn()
   assert.deepEqual(h.calls.map(call => call.path), ['v1', 'v2', 'v3', 'v4', 'p1'])
+})
+
+test('ready-only probes stay responsive while cold People renders use one foreground slot', async () => {
+  const probes = []
+  const h = setup({
+    requestReady: (path, signal) => new Promise(resolve => probes.push({ path, signal, resolve })),
+  })
+  const firstCold = h.schedule('people-cold-1', 'visible', { readyOnly: true })
+  h.schedule('people-cold-2', 'visible', { readyOnly: true })
+  h.schedule('people-cold-3', 'visible', { readyOnly: true })
+  assert.deepEqual(probes.map(call => call.path), ['people-cold-1', 'people-cold-2', 'people-cold-3'])
+
+  for (const probe of probes) probe.resolve(pending())
+  await nextTurn()
+  assert.equal(h.calls.length, 1, 'only one probe miss starts an ordinary cold request')
+  assert.equal(h.calls[0].path, 'people-cold-1')
+
+  const warm = h.schedule('people-ready', 'visible', { readyOnly: true })
+  assert.equal(probes[3].path, 'people-ready')
+  probes[3].resolve(ready(image('already ready')))
+  assert.equal(await (await warm.ready).text(), 'already ready')
+  assert.equal(h.calls.length, 1, 'the ready hit does not start a cold request')
+
+  const secondCold = h.schedule('people-cancelled', 'visible', { readyOnly: true })
+  probes[4].resolve(pending())
+  await nextTurn()
+  secondCold.cancel()
+  await assert.rejects(secondCold.ready, { name: 'AbortError' })
+  assert.equal(h.calls.length, 1, 'a cancelled queued cold request never reaches the server')
+
+  firstCold.cancel()
+  assert.equal(h.calls[0].signal.aborted, true, 'cancelling an active cold request aborts the ordinary fetch')
+  await assert.rejects(firstCold.ready, { name: 'AbortError' })
+})
+
+test('promoting a queued cold People prefetch puts it ahead of other prefetch work', async () => {
+  const probes = []
+  const h = setup({ requestReady: (path, signal) => new Promise(resolve => probes.push({ path, signal, resolve })) })
+  const blocker = h.schedule('blocker')
+  h.schedule('blocker-2')
+  const cold = h.schedule('cold-prefetch', 'prefetch', { readyOnly: true })
+  h.schedule('waiting-prefetch', 'prefetch')
+  probes[0].resolve(pending())
+  await nextTurn()
+  assert.equal(h.calls[2].path, 'waiting-prefetch')
+  assert.equal(h.stats().queuedCold, 1)
+
+  cold.promote()
+  h.calls[0].resolve(ready())
+  await blocker.ready
+  await nextTurn()
+  assert.equal(h.calls[3].path, 'cold-prefetch', 'promoted cold work starts before another prefetch')
+  cold.cancel()
+  await assert.rejects(cold.ready, { name: 'AbortError' })
+})
+
+test('cold prefetch obeys a tightened budget and does not restart while speculation is disabled', async () => {
+  const probes = []
+  let policy = { limit: 2, prefetch: true }
+  const h = setup({
+    budget: () => policy,
+    requestReady: (path, signal) => new Promise(resolve => probes.push({ path, signal, resolve })),
+  })
+  const blocker = h.schedule('blocker')
+  const cold = h.schedule('cold-prefetch', 'prefetch', { readyOnly: true })
+  probes[0].resolve(pending())
+  await nextTurn()
+  assert.equal(h.calls[1].path, 'cold-prefetch')
+
+  policy = { limit: 1, prefetch: false }
+  h.refreshBudget()
+  assert.equal(h.calls[1].signal.aborted, true)
+  await nextTurn()
+  assert.equal(h.stats().queuedCold, 1)
+  h.calls[0].resolve(ready())
+  await blocker.ready
+  await nextTurn()
+  assert.equal(h.calls.length, 2, 'disabled prefetch does not restart a cold job')
+  assert.equal(h.stats().queuedCold, 1)
+  cold.cancel()
+  await assert.rejects(cold.ready, { name: 'AbortError' })
+})
+
+test('queued visible cold work counts once while a visible cold holder is active', async () => {
+  const probes = []
+  const h = setup({ requestReady: (path, signal) => new Promise(resolve => probes.push({ path, signal, resolve })) })
+  const activeCold = h.schedule('active-visible-cold', 'visible', { readyOnly: true })
+  probes[0].resolve(pending())
+  await nextTurn()
+
+  const queuedCold = h.schedule('queued-visible-cold-1', 'visible', { readyOnly: true })
+  probes[1].resolve(pending())
+  await nextTurn()
+  h.schedule('queued-visible-cold-2', 'visible', { readyOnly: true })
+  probes[2].resolve(pending())
+  await nextTurn()
+  assert.equal(h.stats().queuedCold, 2)
+
+  const firstPrefetch = h.schedule('prefetch-1', 'prefetch')
+  const secondPrefetch = h.schedule('prefetch-2', 'prefetch')
+  h.refreshBudget()
+  assert.equal(h.calls[1].signal.aborted, false, 'queued cold demand does not churn a prefetch slot')
+  assert.equal(h.calls[2].signal.aborted, false, 'only one visible cold job can be runnable')
+
+  activeCold.cancel()
+  queuedCold.cancel()
+  firstPrefetch.cancel()
+  secondPrefetch.cancel()
+})
+
+test('a waiting visible cold job preempts an active cold prefetch even with spare capacity', async () => {
+  const probes = []
+  const h = setup({ requestReady: (path, signal) => new Promise(resolve => probes.push({ path, signal, resolve })) })
+  const prefetch = h.schedule('active-cold-prefetch', 'prefetch', { readyOnly: true })
+  probes[0].resolve(pending())
+  await nextTurn()
+  const activePrefetch = h.calls[0]
+
+  h.schedule('waiting-visible-cold', 'visible', { readyOnly: true })
+  probes[1].resolve(pending())
+  await nextTurn()
+  assert.equal(activePrefetch.signal.aborted, true, 'visible cold work reclaims the single cold slot')
+  assert.equal(h.calls[1].path, 'waiting-visible-cold', 'visible cold work starts with general capacity still spare')
+  assert.equal(h.stats().queuedCold, 1, 'preempted cold prefetch stays queued under its prefetch priority')
+
+  prefetch.cancel()
 })
 
 test('only spare capacity is used for prefetch and queued promotion jumps speculative work', async () => {
@@ -368,7 +494,7 @@ test('diagnostics are bounded aggregates of queue wait, retries and pressure, wi
   assert.deepEqual(h.stats(), {
     requestsStarted: 3, requestsTimedOut: 0, jobsSucceeded: 2, jobsFailed: 0, jobsCancelled: 0,
     retriesScheduled: 1, pressureEvents: 1, queueWaitSamples: 3, queueWaitTotalMs: 400, queueWaitMaxMs: 300,
-    active: 0, queuedVisible: 0, queuedPrefetch: 0,
+    active: 0, queuedVisible: 0, queuedPrefetch: 0, queuedCold: 0,
   })
   assert.doesNotMatch(JSON.stringify(h.stats()), /private|\/path/)
   const snapshot = h.stats()

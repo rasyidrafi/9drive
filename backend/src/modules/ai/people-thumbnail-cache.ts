@@ -1,4 +1,4 @@
-import { captureProviderProof } from './preview-proof.js'
+import { captureProviderProof, captureProviderProofStatus, type ProviderProofStatus } from './preview-proof.js'
 import { canonicalSourceVersion as contentKey, getCanonicalPreview } from './canonical-preview.js'
 import { prisma } from '../../config/prisma.js'
 import { digest as fingerprint } from './people-repository.js'
@@ -15,6 +15,8 @@ import {
   loadOwnedActiveFile,
   loadOwnedActiveFileTx,
   loadPeopleSourceFrames,
+  canVerifyPeopleSource,
+  loadVerifiedPeopleSourceFrames,
   parseBox,
   sameFileContent,
   selectFrameByDigest,
@@ -52,6 +54,17 @@ type CropIdentity = {
   region: FaceBox
   source: ThumbnailSource
 }
+
+type CheckedCrop = { identity: CropIdentity; cropKey: string }
+type CropReadOptions = Omit<ThumbnailSource, 'box'> & {
+  box: readonly number[]
+  signal?: AbortSignal
+  alreadyAuthorized: boolean
+}
+
+type CropProof =
+  | { kind: 'validator'; value: string }
+  | { kind: 'verified_content_sha256'; value: string; contentSha256: string }
 
 function notFound() {
   return new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
@@ -124,9 +137,14 @@ function coalesceFlight<T>(options: FlightOptions<T>): Promise<T> {
   return watchFlight({ entry: startFlight(options), signal: options.callerSignal })
 }
 
-async function assertFileUnchanged(key: FileKey, file: OwnedFile): Promise<void> {
+async function assertFileUnchanged({ key, file, expectedContentSha256 }: {
+  key: FileKey
+  file: OwnedFile
+  expectedContentSha256?: string
+}): Promise<void> {
   const current = await loadOwnedActiveFile(key)
-  if (contentKey(current) !== contentKey(file)) throw notFound()
+  if (contentKey(current) !== contentKey(file) ||
+    (expectedContentSha256 !== undefined && current.contentSha256 !== expectedContentSha256)) throw notFound()
 }
 
 async function authorizeThumbnail(key: FaceKey, source: ThumbnailSource): Promise<void> {
@@ -136,7 +154,7 @@ async function authorizeThumbnail(key: FaceKey, source: ThumbnailSource): Promis
 
 async function lookupCrop(
   { key: { userId, faceId }, file, source: { profileId } }: CropIdentity,
-  { cropKey, signal, proof }: { cropKey: string; signal: AbortSignal; proof: (file: OwnedFile, signal: AbortSignal) => Promise<string | null> },
+  { cropKey, signal, proof }: { cropKey: string; signal: AbortSignal; proof: (file: OwnedFile, signal: AbortSignal) => Promise<CropProof | null> },
 ) {
   const stored = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId, profileId, faceId } } })
   if (isSignalAborted(signal)) throw unavailable()
@@ -159,16 +177,17 @@ async function lockCropWrite(tx: Prisma.TransactionClient, { userId, fileId }: F
 
 async function writeCrop(
   { key, file, source }: Pick<CropIdentity, 'key' | 'file' | 'source'>,
-  { data, replaceIdentity, signal }: {
+  { data, replaceIdentity, signal, expectedContentSha256 }: {
     data: { identity: string; image: Uint8Array<ArrayBuffer>; proof: string }
-    replaceIdentity: string | null; signal: AbortSignal
+    replaceIdentity: string | null; signal: AbortSignal; expectedContentSha256?: string
   },
 ): Promise<void> {
   const { userId, faceId } = key
   await prisma.$transaction(async tx => {
     await lockCropWrite(tx, { userId, fileId: key.fileId })
     const current = await loadOwnedActiveFileTx(tx, key)
-    if (!sameFileContent(file, current)) throw notFound()
+    if (!sameFileContent(file, current) ||
+      (expectedContentSha256 !== undefined && current.contentSha256 !== expectedContentSha256)) throw notFound()
     const currentSource = await loadThumbnailSourceTx(tx, { id: faceId, userId, frameIndex: source.requestedFrameIndex })
     if (!sameThumbnailSource(currentSource, source)) throw notFound()
     if (isSignalAborted(signal)) throw unavailable()
@@ -190,16 +209,21 @@ async function writeCrop(
 async function persistCrop(
   { key, file, source }: CropIdentity,
   { rendered, cropKey, proofBefore, replaceIdentity, signal }: {
-    rendered: Buffer; cropKey: string; proofBefore: string; replaceIdentity: string | null; signal: AbortSignal
+    rendered: Buffer; cropKey: string; proofBefore: CropProof; replaceIdentity: string | null; signal: AbortSignal
   },
 ) {
-  const proofAfter = await captureProviderProof(file, signal)
-  if (proofAfter === null) throw unavailable()
-  if (proofAfter !== proofBefore) throw notFound()
+  if (proofBefore.kind === 'validator') {
+    const proofAfter = await captureProviderProof(file, signal)
+    if (proofAfter === null) throw unavailable()
+    if (proofAfter !== proofBefore.value) throw notFound()
+  }
   if (isSignalAborted(signal)) throw unavailable()
   if (rendered.length > MAX_SINGLE_CROP_BYTES) return
-  const data = { identity: cropKey, image: Uint8Array.from(rendered), proof: fingerprint(proofAfter) }
-  await writeCrop({ key, file, source }, { data, replaceIdentity, signal })
+  const data = { identity: cropKey, image: Uint8Array.from(rendered), proof: fingerprint(proofBefore.value) }
+  await writeCrop({ key, file, source }, {
+    data, replaceIdentity, signal,
+    ...(proofBefore.kind === 'verified_content_sha256' ? { expectedContentSha256: proofBefore.contentSha256 } : {}),
+  })
 }
 
 async function retainedPreview(
@@ -212,14 +236,27 @@ async function retainedPreview(
 
 export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, authorize = authorizeThumbnail } = {}) {
   const sourceFlights = new Map<string, Flight<SelectedFrame[]>>()
+  const verifiedSourceFlights = new Map<string, Flight<SelectedFrame[]>>()
   const cropFlights = new Map<string, Flight<Buffer | null>>()
-  const proofFlights = new Map<string, Flight<string | null>>()
+  const proofFlights = new Map<string, Flight<ProviderProofStatus>>()
 
   function freshProof(file: OwnedFile, signal: AbortSignal) {
     const key = fingerprint([file.userId, file.id, file.provider, file.providerFileId, file.connectedAccountId,
       file.sizeBytes.toString(), file.mimeType, contentKey(file), file.connectedAccount])
     return coalesceFlight({ map: proofFlights, key, limit: maxFlights, callerSignal: signal,
-      produce: workSignal => captureProviderProof(file, workSignal) })
+      produce: workSignal => captureProviderProofStatus(file, workSignal) })
+  }
+
+  function cropProof(file: OwnedFile, providerProof: ProviderProofStatus): CropProof | null {
+    if (providerProof.kind === 'validator') return { kind: 'validator', value: providerProof.proof }
+    if (providerProof.kind !== 's3_unusable_validator' || !canVerifyPeopleSource(file) ||
+      typeof file.contentSha256 !== 'string' || file.contentSha256.length === 0)
+      return null
+    return {
+      kind: 'verified_content_sha256',
+      value: JSON.stringify(['verified_content_sha256', file.contentSha256, file.sizeBytes.toString()]),
+      contentSha256: file.contentSha256,
+    }
   }
 
   function sourceFrames(
@@ -245,7 +282,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
         } catch (error) {
           // WHY: A changed source can interrupt dispatch before the final cache check.
           if (!sourceSignal.aborted) {
-            await assertFileUnchanged(key, file)
+            await assertFileUnchanged({ key, file })
             await authorize(key, source)
           }
           throw error
@@ -254,10 +291,85 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     })
   }
 
+  function verifiedSourceFrames(
+    { key, file, source, signal }: {
+      key: FaceKey; file: OwnedFile; source: ThumbnailSource; signal: AbortSignal
+    },
+  ): Promise<SelectedFrame[]> {
+    const expectedContentSha256 = file.contentSha256
+    if (typeof expectedContentSha256 !== 'string' || expectedContentSha256.length === 0) throw notFound()
+    const sourceKey = JSON.stringify([key.userId, key.fileId, expectedContentSha256, source.profileId,
+      source.resultId, source.scopeEpoch, source.version, source.sourceVersion])
+    return coalesceFlight<SelectedFrame[]>({
+      map: verifiedSourceFlights,
+      key: sourceKey,
+      limit: maxFlights,
+      callerSignal: signal,
+      produce: async (sourceSignal) => {
+        try {
+          return await loadVerifiedPeopleSourceFrames(file, {
+            profileId: source.profileId,
+            signal: sourceFrameTimeout(sourceSignal),
+            authorize: async () => {
+              await assertFileUnchanged({ key, file, expectedContentSha256 })
+              await authorize(key, source)
+              return !sourceSignal.aborted
+            },
+          })
+        } catch (error) {
+          // WHY: A changed digest or source can interrupt dispatch before the final cache check.
+          if (!sourceSignal.aborted) {
+            await assertFileUnchanged({ key, file, expectedContentSha256 })
+            await authorize(key, source)
+          }
+          throw error
+        }
+      },
+    })
+  }
+
+  async function checkedCropIdentity(key: FaceKey, {
+    box, signal, alreadyAuthorized, ...fields
+  }: CropReadOptions): Promise<CheckedCrop> {
+    const region = parseBox(box)
+    const source = { ...fields, box: region }
+    if (!DIGEST_PATTERN.test(source.digest)) throw notFound()
+    if (isSignalAborted(signal)) throw unavailable()
+    if (source.fileId !== key.fileId) throw notFound()
+    if (!alreadyAuthorized) await authorize(key, source)
+    const file = await loadOwnedActiveFile(key)
+    if (!mediaAllowsTask(file.mimeType, 'face.analysis') || resultSourceVersion(file) !== source.sourceVersion)
+      throw notFound()
+    const cropKey = cropIdentityKey({
+      faceId: key.faceId, userId: key.userId, fileId: key.fileId, profileId: source.profileId,
+      resultId: source.resultId, scopeEpoch: source.scopeEpoch, sourceVersion: source.sourceVersion,
+      version: source.version, contentVersion: contentKey(file), digest: source.digest, box: region,
+    })
+    return { identity: { key, file, region, source }, cropKey }
+  }
+
+  async function cropPreview({ identity, proofBefore, signal }: {
+    identity: CropIdentity
+    proofBefore: CropProof | null
+    signal: AbortSignal
+  }): Promise<Buffer> {
+    const { key, file, source } = identity
+    const retained = proofBefore?.kind === 'validator'
+      ? await retainedPreview({ key, file, source, proof: proofBefore.value })
+      : null
+    if (isSignalAborted(signal)) throw unavailable()
+    if (retained) return retained
+    const frames = proofBefore?.kind === 'verified_content_sha256'
+      ? await verifiedSourceFrames({ key, file, source, signal })
+      : await sourceFrames({ key, file, source, signal })
+    if (isSignalAborted(signal)) throw unavailable()
+    return selectFrameByDigest(frames, source.digest)
+  }
+
   async function persistRendered(
     identity: CropIdentity,
     { rendered, cropKey, proofBefore, replaceIdentity, signal }: {
-      rendered: Buffer; cropKey: string; proofBefore: string | null; replaceIdentity: string | null; signal: AbortSignal
+      rendered: Buffer; cropKey: string; proofBefore: CropProof | null; replaceIdentity: string | null; signal: AbortSignal
     },
   ): Promise<void> {
     if (proofBefore === null || identity.source.transient) return
@@ -268,25 +380,26 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
   async function renderCrop(
     cropKey: string,
     { identity, signal, proofBefore, replaceIdentity }: {
-      identity: CropIdentity; signal: AbortSignal; proofBefore: string | null; replaceIdentity: string | null
+      identity: CropIdentity; signal: AbortSignal; proofBefore: CropProof | null; replaceIdentity: string | null
     },
   ): Promise<Buffer> {
     const { key, file, region, source } = identity
-    const retained = proofBefore === null ? null : await retainedPreview({ key, file, source, proof: proofBefore })
-    if (isSignalAborted(signal)) throw unavailable()
-    const frames = retained === null ? await sourceFrames({ key, file, source, signal }) : []
-    if (isSignalAborted(signal)) throw unavailable()
-    const preview = retained ?? selectFrameByDigest(frames, source.digest)
+    const preview = await cropPreview({ identity, proofBefore, signal })
+    const expectedContentSha256 = proofBefore?.kind === 'verified_content_sha256'
+      ? proofBefore.contentSha256
+      : undefined
     // WHY: The worker computes the crop; the backend keeps eligibility and persistence.
     const rendered = await externalThumbnail({
       userId: key.userId, preview, box: region, signal,
       check: async () => {
-        await assertFileUnchanged(key, file)
+        await assertFileUnchanged({ key, file, expectedContentSha256 })
         await authorize(key, source)
         return !signal.aborted
       },
     })
     if (isSignalAborted(signal)) throw unavailable()
+    if (expectedContentSha256 !== undefined)
+      await assertFileUnchanged({ key, file, expectedContentSha256 })
     await persistRendered(identity, { rendered, cropKey, proofBefore, replaceIdentity, signal })
     return rendered
   }
@@ -298,7 +411,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       const frame = await coalesceFlight<Buffer | null>({
         map: cropFlights, key: `observation:${cropKey}`, limit: maxFlights, callerSignal: signal,
         produce: async workSignal => await renderCrop(cropKey, { identity, signal: workSignal,
-          proofBefore: await freshProof(identity.file, workSignal), replaceIdentity: null }),
+          proofBefore: cropProof(identity.file, await freshProof(identity.file, workSignal)), replaceIdentity: null }),
       })
       if (frame === null) throw unavailable()
       return frame
@@ -309,7 +422,10 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
       limit: maxFlights,
       callerSignal: signal,
       produce: async (workSignal) => {
-        const { image: stored, proofBefore, replaceIdentity } = await lookupCrop(identity, { cropKey, signal: workSignal, proof: freshProof })
+        const { image: stored, proofBefore, replaceIdentity } = await lookupCrop(identity, {
+          cropKey, signal: workSignal,
+          proof: async (file, proofSignal) => cropProof(file, await freshProof(file, proofSignal)),
+        })
         if (stored || proofBefore === null) return stored
         return await renderCrop(cropKey, { identity, signal: workSignal, proofBefore, replaceIdentity })
       },
@@ -327,31 +443,15 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
 
   async function getChecked(
     key: FaceKey,
-    { box, signal, background = false, alreadyAuthorized, ...fields }: Omit<ThumbnailSource, 'box'> & {
-      box: readonly number[]
-      signal?: AbortSignal
-      background?: boolean
-      alreadyAuthorized: boolean
-    },
+    options: CropReadOptions & { background?: boolean },
   ): Promise<Buffer> {
-    const region = parseBox(box)
-    const source = { ...fields, box: region }
-    const { digest } = source
-    if (!DIGEST_PATTERN.test(digest)) throw notFound()
-    if (isSignalAborted(signal)) throw unavailable()
-    if (source.fileId !== key.fileId) throw notFound()
-    if (!alreadyAuthorized) await authorize(key, source)
-    const file = await loadOwnedActiveFile(key)
-    if (!mediaAllowsTask(file.mimeType, 'face.analysis') || resultSourceVersion(file) !== source.sourceVersion) throw notFound()
-    const cropKey = cropIdentityKey({
-      faceId: key.faceId, userId: key.userId, fileId: key.fileId, profileId: source.profileId,
-      resultId: source.resultId, scopeEpoch: source.scopeEpoch, sourceVersion: source.sourceVersion,
-      version: source.version, contentVersion: contentKey(file), digest, box: region,
+    const { identity, cropKey } = await checkedCropIdentity(key, options)
+    const image = await getCrop(cropKey, {
+      identity, signal: options.signal, background: options.background ?? false,
     })
-    const image = await getCrop(cropKey, { identity: { key, file, region, source }, signal, background })
-    await assertFileUnchanged(key, file)
-    await authorize(key, source)
-    if (isSignalAborted(signal)) throw unavailable()
+    await assertFileUnchanged({ key, file: identity.file })
+    await authorize(key, identity.source)
+    if (isSignalAborted(options.signal)) throw unavailable()
     return image
   }
 
@@ -364,16 +464,35 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS, a
     return await getChecked({ userId, faceId, fileId: source.fileId }, { ...source, signal, background, alreadyAuthorized: true })
   }
 
+  async function getReadyForFace({ userId, faceId, signal }: { userId: string; faceId: string; signal?: AbortSignal }): Promise<Buffer | null> {
+    if (isSignalAborted(signal)) throw unavailable()
+    const source = await loadThumbnailSource({ id: faceId, userId })
+    const key = { userId, faceId, fileId: source.fileId }
+    const { identity, cropKey } = await checkedCropIdentity(key, { ...source, signal, alreadyAuthorized: true })
+    if (identity.source.transient === true) throw notFound()
+    const stored = await prisma.aiPeopleThumbnail.findUnique({
+      where: { userId_profileId_faceId: { userId, profileId: identity.source.profileId, faceId } },
+    })
+    if (isSignalAborted(signal)) throw unavailable()
+    const image = stored?.identity === cropKey ? Buffer.from(stored.image) : null
+    await assertFileUnchanged({ key, file: identity.file })
+    await authorize(key, identity.source)
+    if (isSignalAborted(signal)) throw unavailable()
+    return image
+  }
+
   function clear(): void {
     for (const flight of sourceFlights.values()) flight.controller.abort()
+    for (const flight of verifiedSourceFlights.values()) flight.controller.abort()
     for (const flight of cropFlights.values()) flight.controller.abort()
     for (const flight of proofFlights.values()) flight.controller.abort()
     sourceFlights.clear()
+    verifiedSourceFlights.clear()
     cropFlights.clear()
     proofFlights.clear()
   }
 
-  return { get, getForFace, clear }
+  return { get, getForFace, getReadyForFace, clear }
 }
 
 export const peopleThumbnailCache = createPeopleThumbnailCache()

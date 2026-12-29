@@ -12,7 +12,7 @@ Object.assign(process.env, {
 
 const { prisma } = require('../../src/config/prisma.js')
 const { encryptText } = require('../../src/utils/crypto.js')
-const { captureProviderProof } = require('../../src/modules/ai/preview-proof.js')
+const { captureProviderProof, captureProviderProofStatus } = require('../../src/modules/ai/preview-proof.js')
 
 test('S3 proofs reuse leases but always fetch current config and object metadata', async () => {
   const encrypted = encryptText('preview-proof-pool-fixture')
@@ -91,6 +91,46 @@ test('S3 proofs reuse leases but always fetch current config and object metadata
     send.mockRestore()
     destroy.mockRestore()
     config.mockRestore()
+    mock.restore()
+  }
+})
+
+test('only a successful correct-length S3 HEAD with an unusable validator enables verified fallback', async () => {
+  const encrypted = encryptText('preview-proof-status-fixture')
+  spyOn(prisma.s3StorageConfig, 'findFirstOrThrow').mockImplementation(async () => ({
+    region: 'test-region', endpoint: null, forcePathStyle: false,
+    accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, bucket: 'fixture',
+  }))
+  let etag: string | undefined
+  let contentLength = 12
+  let statusCode = 200
+  let fail = false
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(function (_command: unknown) {
+    if (fail) return Promise.reject(new Error('temporary'))
+    return Promise.resolve({ ETag: etag, ContentLength: contentLength, $metadata: { httpStatusCode: statusCode } })
+  } as typeof S3Client.prototype.send)
+  const destroy = spyOn(S3Client.prototype, 'destroy').mockImplementation(() => {})
+  const file = { provider: 's3', connectedAccountId: 'account', userId: 'owner', providerFileId: 'object', sizeBytes: 12n } as OwnedFile
+  try {
+    for (etag of [undefined, '', '   ', 'W/"weak"', ' W/"weak" ', '""', ' "" ']) {
+      assert.deepEqual(await captureProviderProofStatus(file), { kind: 's3_unusable_validator' })
+      assert.equal(await captureProviderProof(file), null)
+    }
+    etag = '"strong"'
+    assert.deepEqual(await captureProviderProofStatus(file), {
+      kind: 'validator', proof: JSON.stringify(['s3', '"strong"', null, 12]),
+    })
+    contentLength = 11
+    assert.deepEqual(await captureProviderProofStatus(file), { kind: 'unavailable' })
+    contentLength = 12
+    statusCode = 403
+    assert.deepEqual(await captureProviderProofStatus(file), { kind: 'unavailable' })
+    statusCode = 200
+    fail = true
+    assert.deepEqual(await captureProviderProofStatus(file), { kind: 'unavailable' })
+  } finally {
+    send.mockRestore()
+    destroy.mockRestore()
     mock.restore()
   }
 })

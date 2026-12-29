@@ -21,7 +21,7 @@ mock.module('../../src/modules/ai/people-thumbnail-cache.js', () => ({
   peopleThumbnailCache: { getForFace: async (face: { faceId: string; userId: string; background: boolean }) => {
     assert.equal(face.background, true)
     attempted.push(face.faceId)
-    if (face.faceId === 'bad') throw new Error('unavailable')
+    if (['bad', 'retry-bad', 'retry-face'].includes(face.faceId)) throw new Error('unavailable')
   } },
 }))
 
@@ -38,7 +38,9 @@ test('visible manual covers are bounded, scoped to their identity and advance pa
   assert.equal(identityQueries[0].take, 4)
   assert.equal(identityQueries[0].where.hidden, false)
   assert.equal(identityQueries[0].where.id.gt, 'previous')
-  assert.deepEqual(faceQueries[0].where.OR[0], { id: 'bad', userId: 'owner', cluster: { identityId: 'a' } })
+  assert.deepEqual(faceQueries[0].where.OR[0], {
+    id: 'bad', userId: 'owner', ignored: false, cluster: { identityId: 'a' },
+  })
   assert.equal(faceQueries[0].where.thumbnail, null)
   assert.equal(faceQueries[0].where.source.scope.ownerProfile.disposition.not, 'erasing')
 })
@@ -48,8 +50,31 @@ test('empty cover pages do not query faces and ordinary sweeps advance despite f
   const previousQueries = faceQueries.length
   assert.deepEqual(await prepareCoverThumbnails(config, 'last'), { after: 'last', full: false, failed: false })
   assert.equal(faceQueries.length, previousQueries)
-  faces = [{ id: 'bad', userId: 'owner' }, { id: 'next', userId: 'owner' }]
+  faces = [{ id: 'retry-bad', userId: 'owner' }, { id: 'next', userId: 'owner' }]
   assert.deepEqual(await prepareThumbnails(config, ''), { after: 'next', full: false, failed: true })
+})
+
+test('failed crops back off across repeated sweeps and become eligible again', async () => {
+  const originalNow = Date.now
+  let now = 10_000
+  Date.now = () => now
+  try {
+    faces = [{ id: 'retry-face', userId: 'retry-owner' }]
+    assert.deepEqual(await prepareThumbnails(config, ''), {
+      after: 'retry-face', full: false, failed: true,
+    })
+    assert.deepEqual(await prepareThumbnails(config, ''), {
+      after: 'retry-face', full: false, failed: false,
+    })
+    assert.equal(attempted.filter(id => id === 'retry-face').length, 1)
+    now += 60_000
+    assert.deepEqual(await prepareThumbnails(config, ''), {
+      after: 'retry-face', full: false, failed: true,
+    })
+    assert.equal(attempted.filter(id => id === 'retry-face').length, 2)
+  } finally {
+    Date.now = originalNow
+  }
 })
 
 test('worker alternates full cover and ordinary pages and advances both cursors', async () => {

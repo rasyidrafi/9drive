@@ -8,6 +8,7 @@ import { build } from 'vite'
 const entry = 'thumbnail-scheduling-integration-entry'
 const bundle = await build({
   configFile: false, envFile: false, logLevel: 'warn',
+  mode: 'ai',
   resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
   plugins: [{
     name: entry,
@@ -109,6 +110,49 @@ test('coalesced promoted leases retry a real 202 then reuse one authenticated de
   warm.release()
   cache.clear()
   assert.deepEqual(revoked, ['blob:test-thumbnail'])
+})
+
+test('People cache probes ready-only then hands a miss to one ordinary foreground request', async () => {
+  const { createThumbnailCache, scheduleThumbnail, getThumbnailSchedulerStats, setAuthSession } = modules
+  const storage = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+  })
+  setAuthSession({ accessToken: 'access', sessionId: 'refresh', user: { id: 'owner', name: 'Test', email: 'owner@example.test' } })
+  const id = 'a'.repeat(64)
+  const path = `/system/ai/people/faces/${id}/thumbnail`
+  const bytes = new Uint8Array(30)
+  const view = new DataView(bytes.buffer)
+  bytes.set(Buffer.from('RIFF'), 0)
+  view.setUint32(4, bytes.length - 8, true)
+  bytes.set(Buffer.from('WEBPVP8X'), 8)
+  view.setUint32(16, 10, true)
+  bytes[24] = bytes[27] = 7
+  const urls = []
+  spyOn(globalThis, 'fetch').mockImplementation(url => {
+    const requestUrl = new URL(url, 'https://example.test')
+    urls.push(requestUrl.pathname + requestUrl.search)
+    return requestUrl.search === '?ready=1'
+      ? new Response(null, { status: 202, headers: { 'Cache-Control': 'private, no-store' } })
+      : new Response(bytes, { headers: { 'Content-Type': 'image/webp' } })
+  })
+  const cache = createThumbnailCache({
+    schedule: scheduleThumbnail, endpoint: 'face', reuse: false, canReuse: () => false,
+    createUrl: () => 'blob:people-cold', revokeUrl: () => {},
+    createImage: () => ({ naturalWidth: 8, naturalHeight: 8, decode: async () => {}, removeAttribute() {} }),
+  })
+  const retriesBefore = getThumbnailSchedulerStats().retriesScheduled
+  const lease = cache.acquire(path, 'visible')
+  assert.equal(await lease.ready, 'blob:people-cold')
+  assert.deepEqual(urls, [`${path}?ready=1`, path])
+  assert.equal(getThumbnailSchedulerStats().retriesScheduled, retriesBefore, 'ready misses do not enter the retry timer')
+  lease.release()
+  cache.clear()
 })
 
 afterEach(() => mock.restore())

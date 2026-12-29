@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
@@ -72,7 +73,7 @@ type FixtureState = {
   modelRevision: string
   jobUpdatedAt: Date
   peopleSourceVersion: Date
-  faces?: { box: readonly number[]; frameIndex: number }[]
+  faces?: { box: readonly number[]; frameIndex: number; observations?: { box: readonly number[]; frameIndex: number }[] }[]
   frameDigests?: { digest: string; timestampMs: number }[]
   sourceSpace: string
   reads: number
@@ -82,6 +83,7 @@ type FixtureState = {
   onGet?: () => void
   onHead?: () => void
   onRead?: () => void
+  onTxFileLookup?: () => void
   onUserLookup?: () => void | Promise<void>
 }
 
@@ -228,6 +230,11 @@ async function makeState(source: Buffer): Promise<FixtureState> {
   }
 }
 
+function enableVerifiedSource(state: FixtureState, digest = state.source): void {
+  if (!state.file) throw new Error('Missing file fixture')
+  state.file = { ...state.file, contentSha256: createHash('sha256').update(digest).digest('hex') }
+}
+
 function installStubs(state: FixtureState) {
   if (state.file) fixtureSourceVersion = resultSourceVersion(state.file)
   const crops = new Map<string, { image: Uint8Array; identity: string; proof: string }>()
@@ -298,7 +305,7 @@ function installStubs(state: FixtureState) {
         }
       },
     },
-    file: { findFirst: findFile },
+    file: { findFirst: async (args: any) => { state.onTxFileLookup?.(); return await findFile(args) } },
     aiPeopleThumbnail: {
       findUnique: (args: any) => prisma.aiPeopleThumbnail.findUnique(args),
       createMany: (args: any) => prisma.aiPeopleThumbnail.createMany(args),
@@ -309,7 +316,10 @@ function installStubs(state: FixtureState) {
       findFirst: async ({ where }: any) => {
         const slot = where.id === FACE_ID_A ? 0 : where.id === FACE_ID_B ? 1 : -1
         if (slot < 0) return null
-        return { id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId }
+        return {
+          id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
+          frames: state.frameDigests?.map((_, index) => index) ?? [0],
+        }
       },
     },
     aiOwnerProfile: {
@@ -435,6 +445,33 @@ test('sequential same-crop hits avoid all provider calls while revalidating DB',
   assert.equal(state.reads, 2, 'job/source version bump invalidates cached crop')
 })
 
+test('ready canonical reads return only stored crops without provider calls or joining cold work', async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  stubS3(state, { delayMs: 60 })
+  const cache = productionCache()
+  const args = { userId: OWNER_ID, faceId: FACE_ID_A }
+
+  assert.equal(await cache.getReadyForFace(args), null)
+  assert.equal(state.reads, 0)
+  assert.equal(state.heads, 0)
+
+  let started: () => void = () => {}
+  const downloading = new Promise<void>(resolve => { started = resolve })
+  state.onGet = started
+  const cold = cache.getForFace(args)
+  await downloading
+  assert.equal(await cache.getReadyForFace(args), null, 'ready lookup does not join an active miss')
+  assert.equal(cropRenders, 0)
+
+  const rendered = await cold
+  const reads = state.reads
+  const heads = state.heads
+  assert.deepEqual(await cache.getReadyForFace(args), rendered)
+  assert.equal(state.reads, reads)
+  assert.equal(state.heads, heads)
+})
+
 for (const backgroundFirst of [true, false]) test(`worker and browser share actual crop with background first: ${backgroundFirst}`, async () => {
   const state = await makeState(await quadrantPng())
   installStubs(state)
@@ -483,6 +520,152 @@ test('weak proof permits only foreground transient rendering and independently c
   assert.equal(cropRenders, 1)
   assert.equal(writes, 0)
   assert.equal(state.reads, 1)
+})
+
+test('correct-length S3 HEAD with no usable validator persists crops from SHA-256 verified bytes', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  state.etag = ''
+  installStubs(state)
+  let writes = 0
+  const create = prisma.aiPeopleThumbnail.createMany
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async (args: any) => { writes += 1; return create(args) })
+  stubS3(state)
+  const cache = productionCache()
+
+  const first = await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background: true })
+  assert.equal(await dominantColor(first), 'green')
+  assert.equal(state.reads, 1)
+  assert.equal(state.heads, 1, 'verified digest proof does not require a second HEAD')
+  assert.equal(writes, 1)
+  const stored = await prisma.aiPeopleThumbnail.findUnique({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  const provenance = JSON.stringify(['verified_content_sha256', state.file!.contentSha256, state.file!.sizeBytes.toString()])
+  assert.equal(stored.proof, createHash('sha256').update(JSON.stringify(provenance)).digest('hex'))
+
+  const reads = state.reads
+  const heads = state.heads
+  assert.deepEqual(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), first)
+  assert.equal(state.reads, reads, 'verified crop hit does not restage source bytes')
+  assert.equal(state.heads, heads, 'verified crop hit does not repeat HEAD')
+  assert.equal(writes, 1)
+})
+
+test('S3 HEAD authorization errors do not enable the verified-byte fallback', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  installStubs(state)
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    state.heads += 1
+    throw Object.assign(new Error('authorization failure'), { $metadata: { httpStatusCode: 403 } })
+  }) as typeof S3Client.prototype.send)
+  const cache = productionCache()
+
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background: true }))
+  assert.equal(state.heads, 1)
+  assert.equal(state.reads, 0, 'failed HEAD does not trigger a verified source GET')
+  assert.equal(writes, 0)
+})
+
+test('verified source digest mismatch rejects and cannot persist a crop', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state, Buffer.from('wrong bytes'))
+  state.etag = 'W/"weak-etag"'
+  installStubs(state)
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  stubS3(state)
+  const cache = productionCache()
+
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background: true }))
+  assert.equal(state.reads, 1)
+  assert.equal(cropRenders, 0, 'unmatched source digest is rejected before crop dispatch')
+  assert.equal(writes, 0)
+})
+
+test('verified source digest changes during rendering fail the file fence', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  state.etag = undefined
+  installStubs(state)
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  stubS3(state)
+  const cache = productionCache()
+  state.onRead = () => { state.file = { ...state.file!, contentSha256: 'f'.repeat(64) } }
+
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), (error: any) => error.status === 404)
+  assert.equal(state.reads, 1)
+  assert.equal(cropRenders, 0, 'changed DB digest is detected before renderer dispatch')
+  assert.equal(writes, 0)
+})
+
+test('verified source digest is rechecked under the locked crop write', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  state.etag = undefined
+  installStubs(state)
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  stubS3(state)
+  const cache = productionCache()
+  state.onTxFileLookup = () => { state.file = { ...state.file!, contentSha256: 'f'.repeat(64) } }
+
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), (error: any) => error.status === 404)
+  assert.equal(state.reads, 1)
+  assert.equal(cropRenders, 1, 'digest changes after rendering reach the locked persistence fence')
+  assert.equal(writes, 0)
+  const stored = await prisma.aiPeopleThumbnail.findUnique({
+    where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } },
+  })
+  assert.equal(stored, null)
+})
+
+test('different crops share one SHA-256 verified source decode', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  state.etag = 'W/"weak-etag"'
+  installStubs(state)
+  stubS3(state, { delayMs: 30 })
+  const cache = productionCache()
+
+  const [green, blue] = await Promise.all([
+    cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }),
+    cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_B }),
+  ])
+  assert.equal(await dominantColor(green), 'green')
+  assert.equal(await dominantColor(blue), 'blue')
+  assert.equal(state.reads, 1, 'verified frame decode is shared across faces')
+  assert.equal(cropRenders, 2)
+})
+
+test('verified per-frame crops remain transient and are not persisted', async () => {
+  const state = await makeState(await quadrantPng())
+  enableVerifiedSource(state)
+  state.etag = ''
+  installStubs(state)
+  stubS3(state)
+  state.frameDigests = [
+    { digest: stateDigest, timestampMs: 0 },
+    { digest: stateDigest, timestampMs: 100 },
+  ]
+  state.faces = [
+    { box: GREEN_BOX, frameIndex: 0, observations: [{ box: BLUE_BOX, frameIndex: 1 }] },
+    { box: BLUE_BOX, frameIndex: 0 },
+  ]
+  let writes = 0
+  Reflect.set(prisma.aiPeopleThumbnail, 'createMany', async () => { writes += 1 })
+  const cache = productionCache()
+
+  const transient = await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, frameIndex: 1 })
+  assert.equal(await dominantColor(transient), 'blue')
+  assert.equal(state.reads, 1)
+  assert.equal(cropRenders, 1)
+  assert.equal(writes, 0)
 })
 
 test('provider changes remain stale until local invalidation', async () => {
@@ -1015,6 +1198,46 @@ test('HTTP route reads archived results independently of an unavailable worker o
   state.onRead = () => { state.resultId = 'replaced-result' }
   assert.equal((await getFace(FACE_ID_A)).status, 404)
   state.onRead = undefined
+})
+
+test('ready-only route probes return 202 on misses and deliver warm canonical covers without cold work', async () => {
+  const source = await quadrantPng()
+  const state = await makeState(source)
+  installStubs(state)
+  stubS3(state)
+  const { base } = await startPeopleServer(peopleConfig())
+  const token = signAccessToken({ sub: OWNER_ID, sid: 'session-1' })
+  const url = `${base}/${FACE_ID_A}/thumbnail?ready=1`
+  const get = (target: string) => fetch(target, { headers: { Authorization: `Bearer ${token}` } })
+
+  const miss = await get(url)
+  assert.equal(miss.status, 202)
+  assert.equal(miss.headers.get('cache-control'), 'private, no-store')
+  assert.equal(miss.headers.get('retry-after'), null)
+  assert.equal(state.reads, 0, 'ready-only miss does not fetch source media')
+  assert.equal(state.heads, 0, 'ready-only miss does not contact the provider')
+  assert.equal(cropRenders, 0, 'ready-only miss does not render a crop')
+
+  const cold = await get(`${base}/${FACE_ID_A}/thumbnail`)
+  assert.equal(cold.status, 200)
+  const bytes = Buffer.from(await cold.arrayBuffer())
+  assert.equal(cropRenders, 1)
+  const reads = state.reads
+  const heads = state.heads
+  const warm = await get(url)
+  assert.equal(warm.status, 200)
+  assert.equal(warm.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(Buffer.from(await warm.arrayBuffer()), bytes)
+  assert.equal(state.reads, reads, 'ready hit does not read source media')
+  assert.equal(state.heads, heads, 'ready hit does not contact the provider')
+  assert.equal(cropRenders, 1, 'ready hit does not render again')
+
+  state.peopleEnabled = false
+  assert.equal((await get(url)).status, 404, 'warm probe rechecks current People authorization')
+  state.peopleEnabled = true
+
+  const transientProbe = await get(`${base}/${FACE_ID_A}/thumbnail?frame=0&ready=1`)
+  assert.equal(transientProbe.status, 400, 'transient frame requests cannot use the cover probe')
 })
 
 test('disconnect during initial auth or already-destroyed response aborts before provider work and cleans listener', async () => {

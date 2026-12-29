@@ -21,6 +21,11 @@ type DriveProofBody = {
   mimeType?: unknown
 }
 
+export type ProviderProofStatus =
+  | { kind: 'validator'; proof: string }
+  | { kind: 's3_unusable_validator' }
+  | { kind: 'unavailable' }
+
 
 function proofSignal(callerSignal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(PROOF_TIMEOUT_MS)
@@ -35,12 +40,17 @@ function validByteSize(size: number | undefined, expected: bigint): size is numb
   return size !== undefined && Number.isSafeInteger(size) && size >= 0 && BigInt(size) === expected
 }
 
-function parseS3Proof(response: HeadObjectCommandOutput, expectedSize: bigint): string | null {
-  if (!hasOkStatus(response.$metadata.httpStatusCode) || !validByteSize(response.ContentLength, expectedSize)) return null
-  return s3ObjectProof({ etag: response.ETag, versionId: response.VersionId, size: response.ContentLength })
+function parseS3Proof(response: HeadObjectCommandOutput, expectedSize: bigint): ProviderProofStatus {
+  if (!hasOkStatus(response.$metadata.httpStatusCode) || !validByteSize(response.ContentLength, expectedSize))
+    return { kind: 'unavailable' }
+  const etag = typeof response.ETag === 'string' ? response.ETag.trim() : undefined
+  if (etag === '' || etag === '""' || (etag !== undefined && /^W\//i.test(etag)))
+    return { kind: 's3_unusable_validator' }
+  const proof = s3ObjectProof({ etag: response.ETag, versionId: response.VersionId, size: response.ContentLength })
+  return proof === null ? { kind: 's3_unusable_validator' } : { kind: 'validator', proof }
 }
 
-async function captureS3Proof(file: OwnedFile, signal: AbortSignal): Promise<string | null> {
+async function captureS3Proof(file: OwnedFile, signal: AbortSignal): Promise<ProviderProofStatus> {
   const config = await abortable(signal, () =>
     getS3ConfigForAccount(file.connectedAccountId, file.userId))
   const { client, release } = acquireS3Client(config, { maxAttempts: 1 })
@@ -90,18 +100,29 @@ async function captureGoogleProof(file: OwnedFile, signal: AbortSignal): Promise
 }
 
 
-// DESIGN: Only live provider validators rechecked per hit allow retention; otherwise single-flight only.
+// DESIGN: Retained crop proofs are either live provider validators or exact bytes verified against the DB digest.
+export async function captureProviderProofStatus(
+  file: OwnedFile,
+  callerSignal?: AbortSignal,
+): Promise<ProviderProofStatus> {
+  const signal = proofSignal(callerSignal)
+  try {
+    if (file.provider === 's3') return await captureS3Proof(file, signal)
+    if (file.provider === 'google_drive') {
+      const proof = await captureGoogleProof(file, signal)
+      return proof === null ? { kind: 'unavailable' } : { kind: 'validator', proof }
+    }
+    return { kind: 'unavailable' }
+  } catch {
+    if (signal.aborted) throw unavailable()
+    return { kind: 'unavailable' }
+  }
+}
+
 export async function captureProviderProof(
   file: OwnedFile,
   callerSignal?: AbortSignal,
 ): Promise<string | null> {
-  const signal = proofSignal(callerSignal)
-  try {
-    if (file.provider === 's3') return await captureS3Proof(file, signal)
-    if (file.provider === 'google_drive') return await captureGoogleProof(file, signal)
-    return null
-  } catch {
-    if (signal.aborted) throw unavailable()
-    return null
-  }
+  const result = await captureProviderProofStatus(file, callerSignal)
+  return result.kind === 'validator' ? result.proof : null
 }

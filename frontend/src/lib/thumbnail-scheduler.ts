@@ -13,6 +13,7 @@ import {
 } from './thumbnail-scheduler-policy.ts'
 
 export type ThumbnailPriority = 'visible' | 'prefetch'
+export type ThumbnailScheduleRequest = { path: string; priority: ThumbnailPriority; readyOnly?: boolean }
 
 export type ThumbnailSchedulerStats = {
   requestsStarted: number
@@ -28,17 +29,20 @@ export type ThumbnailSchedulerStats = {
   active: number
   queuedVisible: number
   queuedPrefetch: number
+  queuedCold: number
 }
 
 type Job = {
   path: string
   priority: ThumbnailPriority
-  state: 'queued' | 'active' | 'waiting' | 'done'
+  state: 'queued' | 'coldqueued' | 'active' | 'waiting' | 'done'
   queuedAt: number
   attempts: number
   firstStartedAt?: number
   lastError?: unknown
   controller?: AbortController
+  readyOnly: boolean
+  cold: boolean
   preempted: boolean
   timer?: Timer
   resolve: (blob: Blob) => void
@@ -53,6 +57,7 @@ class ThumbnailScheduler {
   private readonly config: ResolvedSchedulerOptions
   private readonly options: SchedulerOptions
   private readonly queues: Record<ThumbnailPriority, Job[]> = { visible: [], prefetch: [] }
+  private readonly coldQueue: Job[] = []
   private readonly active = new Set<Job>()
   private readonly networkBudget: NetworkBudget
   // WHY: Aggregate stats avoid exposing request details or retaining samples.
@@ -75,8 +80,14 @@ class ThumbnailScheduler {
     this.queues[job.priority].push(job)
   }
 
+  private enqueueCold(job: Job) {
+    job.state = 'coldqueued'
+    job.queuedAt = this.config.now()
+    this.coldQueue.push(job)
+  }
+
   private removeQueued(job: Job) {
-    const queue = this.queues[job.priority]
+    const queue = job.state === 'coldqueued' ? this.coldQueue : this.queues[job.priority]
     const index = queue.indexOf(job)
     if (index >= 0) queue.splice(index, 1)
   }
@@ -111,7 +122,8 @@ class ThumbnailScheduler {
     job.timer = setTimer(() => {
       if (job.state !== 'waiting') return
       job.timer = undefined
-      this.enqueue(job)
+      if (job.cold) this.enqueueCold(job)
+      else this.enqueue(job)
       this.pump()
     }, delay)
   }
@@ -134,6 +146,25 @@ class ThumbnailScheduler {
     job.attempts++
   }
 
+  private readyMiss(job: Job) {
+    // WHY: A ready-only miss is a handoff to foreground work, not a poll/retry.
+    job.readyOnly = false
+    job.cold = true
+    job.attempts = Math.max(0, job.attempts - 1)
+    job.firstStartedAt = undefined
+    this.enqueueCold(job)
+  }
+
+  private receive(job: Job, result: { blob: Blob | null; retryAfter: string | null }) {
+    if (result.blob) {
+      this.networkBudget.success()
+      this.counters.jobsSucceeded = add(this.counters.jobsSucceeded)
+      job.state = 'done'
+      job.resolve(result.blob)
+    } else if (job.readyOnly) this.readyMiss(job)
+    else this.waitForRetry(job, { reason: new Error('Thumbnail still pending'), retryAfter: result.retryAfter })
+  }
+
   private async start(job: Job) {
     job.state = 'active'
     job.preempted = false
@@ -148,16 +179,9 @@ class ThumbnailScheduler {
     })
     try {
       // WHY: Release the slot even when the transport does not settle on abort.
-      const result = await Promise.race([this.options.request(job.path, controller.signal), attempt.aborted])
-      if (isInterrupted(job)) return
-      if (result.blob) {
-        this.networkBudget.success()
-        this.counters.jobsSucceeded = add(this.counters.jobsSucceeded)
-        job.state = 'done'
-        job.resolve(result.blob)
-      } else {
-        this.waitForRetry(job, { reason: new Error('Thumbnail still pending'), retryAfter: result.retryAfter })
-      }
+      const request = job.readyOnly && this.options.requestReady ? this.options.requestReady : this.options.request
+      const result = await Promise.race([request(job.path, controller.signal), attempt.aborted])
+      if (!isInterrupted(job)) this.receive(job, result)
     } catch (error) {
       if (!isInterrupted(job)) this.handleError(job, { error, timedOut: attempt.didTimeOut() })
     } finally {
@@ -181,17 +205,74 @@ class ThumbnailScheduler {
     // WHY: Aborted speculation must not spend an attempt, even if promoted during abort.
     job.attempts--
     if (job.attempts === 0) job.firstStartedAt = undefined
-    this.enqueue(job)
+    if (job.cold) this.enqueueCold(job)
+    else this.enqueue(job)
+  }
+
+  private activeColdCount() {
+    return [...this.active].filter(job => job.cold && job.state === 'active').length
+  }
+
+  private takeVisibleReadyProbe() {
+    const index = this.queues.visible.findIndex(job => job.readyOnly)
+    return index < 0 ? undefined : this.queues.visible.splice(index, 1)[0]
+  }
+
+  private takePrefetch(prefetchLimit: number): Job | undefined {
+    if (prefetchLimit === 0) return undefined
+    const activePrefetch = [...this.active].filter(item => item.priority === 'prefetch').length
+    if (activePrefetch >= prefetchLimit) return undefined
+    const index = this.queues.prefetch.findIndex(item => item.readyOnly)
+    return index < 0 ? this.queues.prefetch.shift() : this.queues.prefetch.splice(index, 1)[0]
+  }
+
+  private takeVisibleCold(): Job | undefined {
+    const index = this.coldQueue.findIndex(job => job.priority === 'visible')
+    return index < 0 ? undefined : this.coldQueue.splice(index, 1)[0]
+  }
+
+  private takePrefetchCold(prefetchLimit: number): Job | undefined {
+    if (prefetchLimit === 0) return undefined
+    const activePrefetch = [...this.active].filter(job => job.priority === 'prefetch').length
+    if (activePrefetch >= prefetchLimit) return undefined
+    const index = this.coldQueue.findIndex(job => job.priority === 'prefetch')
+    return index < 0 ? undefined : this.coldQueue.splice(index, 1)[0]
+  }
+
+  private takeNext(prefetchLimit: number): Job | undefined {
+    const { visible } = this.queues
+    const visibleJob = this.takeVisibleReadyProbe() ?? visible.shift()
+    if (visibleJob) return visibleJob
+    if (this.activeColdCount() === 0) {
+      const visibleCold = this.takeVisibleCold()
+      if (visibleCold) return visibleCold
+    }
+    const prefetchJob = this.takePrefetch(prefetchLimit)
+    if (prefetchJob) return prefetchJob
+    if (this.activeColdCount() > 0) return undefined
+    return this.takePrefetchCold(prefetchLimit)
+  }
+
+  private expired(job: Job): boolean {
+    return job.firstStartedAt !== undefined && this.config.now() - job.firstStartedAt >= this.config.maxElapsedMs
   }
 
   private reclaimSlots(limit: number, prefetchLimit: number) {
     const { active, queues: { visible } } = this
+    const queuedVisibleCold = this.coldQueue.some(job => job.priority === 'visible')
+    const activeVisibleCold = [...active].some(job => job.cold && job.priority === 'visible' && job.state === 'active')
+    const runnableVisibleCold = queuedVisibleCold && !activeVisibleCold ? 1 : 0
     const speculative = [...active].filter(job => job.state === 'active' && job.priority === 'prefetch' && !job.preempted)
+    if (runnableVisibleCold > 0) {
+      for (const job of speculative) {
+        if (job.cold) preempt(job)
+      }
+    }
     // WHY: Reclaim speculative slots for visible work without reusing them until abort settles.
     for (const job of speculative.slice(prefetchLimit)) preempt(job)
     const aborting = [...active].filter(job => job.preempted).length
     const spare = Math.max(0, limit - active.size)
-    let needed = Math.max(0, visible.length - spare - aborting)
+    let needed = Math.max(0, visible.length + runnableVisibleCold - spare - aborting)
     for (const job of speculative) {
       if (needed === 0) break
       if (!job.preempted) { preempt(job); needed-- }
@@ -199,18 +280,14 @@ class ThumbnailScheduler {
   }
 
   readonly pump = () => {
-    const { config: { now, maxElapsedMs }, active, queues: { visible, prefetch } } = this
+    const { active } = this
     const { limit, prefetch: allowPrefetch } = this.networkBudget.current()
     const prefetchLimit = allowPrefetch ? Math.max(1, limit - 1) : 0
     this.reclaimSlots(limit, prefetchLimit)
     while (active.size < limit) {
-      let job = visible.shift()
-      if (!job && prefetchLimit > 0) {
-        const activePrefetch = [...active].filter(item => item.priority === 'prefetch').length
-        if (activePrefetch < prefetchLimit) job = prefetch.shift()
-      }
+      const job = this.takeNext(prefetchLimit)
       if (!job) break
-      if (job.firstStartedAt !== undefined && now() - job.firstStartedAt >= maxElapsedMs) {
+      if (this.expired(job)) {
         this.fail(job, job.lastError ?? new Error('Thumbnail retry timed out'))
         continue
       }
@@ -218,19 +295,23 @@ class ThumbnailScheduler {
     }
   }
 
-  readonly schedule = (path: string, priority: ThumbnailPriority) => {
+  readonly schedule = ({ path, priority, readyOnly = false }: ThumbnailScheduleRequest) => {
     const { now } = this.config
     let resolve!: (blob: Blob) => void
     let reject!: (reason: unknown) => void
     const ready = new Promise<Blob>((accept, decline) => { resolve = accept; reject = decline })
-    const job: Job = { path, priority, state: 'queued', queuedAt: now(), attempts: 0, preempted: false, resolve, reject }
+    const job: Job = {
+      path, priority, state: 'queued', queuedAt: now(), attempts: 0,
+      readyOnly: readyOnly && this.options.requestReady !== undefined,
+      cold: false, preempted: false, resolve, reject,
+    }
     this.enqueue(job)
     this.pump()
     return {
       ready,
       cancel: () => {
         if (job.state === 'done') return
-        if (job.state === 'queued') this.removeQueued(job)
+        if (job.state === 'queued' || job.state === 'coldqueued') this.removeQueued(job)
         job.controller?.abort()
         this.counters.jobsCancelled = add(this.counters.jobsCancelled)
         this.rejectJob(job, abortError())
@@ -238,17 +319,23 @@ class ThumbnailScheduler {
       },
       promote: () => {
         if (job.state === 'done' || job.priority === 'visible') return
-        if (job.state === 'queued') this.removeQueued(job)
+        const wasColdQueued = job.state === 'coldqueued'
+        if (job.state === 'queued' || wasColdQueued) this.removeQueued(job)
         job.priority = 'visible'
         // WHY: Preserve the original queuedAt so promotion does not erase queue wait.
         if (job.state === 'queued') this.queues.visible.push(job)
+        else if (wasColdQueued) this.coldQueue.push(job)
         this.pump()
       },
     }
   }
 
   readonly stats = (): ThumbnailSchedulerStats => ({
-    ...this.counters, active: this.active.size, queuedVisible: this.queues.visible.length, queuedPrefetch: this.queues.prefetch.length,
+    ...this.counters,
+    active: this.active.size,
+    queuedVisible: this.queues.visible.length + this.coldQueue.filter(job => job.priority === 'visible').length,
+    queuedPrefetch: this.queues.prefetch.length + this.coldQueue.filter(job => job.priority === 'prefetch').length,
+    queuedCold: this.coldQueue.length,
   })
 }
 

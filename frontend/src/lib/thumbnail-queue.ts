@@ -1,10 +1,19 @@
-import { requestThumbnail } from './api'
-import { createThumbnailScheduler, type ThumbnailPriority, type ThumbnailSchedulerStats } from './thumbnail-scheduler'
+import { requestReadyPeopleThumbnail, requestThumbnail } from './api'
+import {
+  createThumbnailScheduler,
+  type ThumbnailScheduleRequest,
+  type ThumbnailSchedulerStats,
+} from './thumbnail-scheduler'
 
-const scheduler = createThumbnailScheduler({ request: requestThumbnail, observeNetwork: true })
+const requestReady = import.meta.env.MODE === 'ai' ? requestReadyPeopleThumbnail : undefined
+const scheduler = createThumbnailScheduler({
+  request: requestThumbnail,
+  requestReady,
+  observeNetwork: true,
+})
 
-export function scheduleThumbnail(path: string, priority: ThumbnailPriority) {
-  return scheduler.schedule(path, priority)
+export function scheduleThumbnail(request: ThumbnailScheduleRequest) {
+  return scheduler.schedule(request)
 }
 
 export function getThumbnailSchedulerStats(): ThumbnailSchedulerStats {

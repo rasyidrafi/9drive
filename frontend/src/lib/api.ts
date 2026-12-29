@@ -244,6 +244,16 @@ export async function requestThumbnail(
   return { blob, retryAfter: null }
 }
 
+// WHY: Only canonical People covers may opt into the no-work ready probe.
+export async function requestReadyPeopleThumbnail(
+  path: string,
+  signal: AbortSignal,
+): Promise<{ blob: Blob | null; retryAfter: string | null }> {
+  if (!/^\/system\/ai\/people\/faces\/[a-f0-9]{64}\/thumbnail$/.test(path))
+    throw new Error('Ready-only thumbnail probe requires a canonical People cover')
+  return await requestThumbnail(`${path}?ready=1`, signal)
+}
+
 export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {
   return await (await request(path, options)).blob()
 }

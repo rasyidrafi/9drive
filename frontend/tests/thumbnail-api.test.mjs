@@ -12,12 +12,12 @@ const bundle = await build({
   plugins: [{
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,
-    load: (id) => id === `\0${entry}` ? `export { requestThumbnail } from '@/lib/api'; export * from '@/lib/auth'` : null,
+    load: (id) => id === `\0${entry}` ? `export { requestThumbnail, requestReadyPeopleThumbnail } from '@/lib/api'; export * from '@/lib/auth'` : null,
   }],
   build: { write: false, lib: { entry, formats: ['es'], fileName: entry }, rollupOptions: { input: entry } },
 })
 const output = Array.isArray(bundle) ? bundle[0].output : bundle.output
-const { requestThumbnail, setAuthSession } = await import(`data:text/javascript;base64,${Buffer.from(output.find(item => item.type === 'chunk').code).toString('base64')}`)
+const { requestThumbnail, requestReadyPeopleThumbnail, setAuthSession } = await import(`data:text/javascript;base64,${Buffer.from(output.find(item => item.type === 'chunk').code).toString('base64')}`)
 
 beforeEach(() => {
   const storage = new Map()
@@ -41,6 +41,21 @@ test('202 preserves Retry-After without treating a pending response as an image'
     return new Response(null, { status: 202, headers: { 'Retry-After': '7' } })
   })
   assert.deepEqual(await requestThumbnail('/files/one/thumbnail?v=version', controller.signal), { blob: null, retryAfter: '7' })
+  assert.equal(fetch.mock.calls.length, 1)
+})
+
+test('ready-only People probes are limited to canonical covers and keep the caller abort signal', async () => {
+  const controller = new AbortController()
+  const id = 'a'.repeat(64)
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+    assert.equal(new URL(url).pathname, `/system/ai/people/faces/${id}/thumbnail`)
+    assert.equal(new URL(url).search, '?ready=1')
+    assert.equal(options.signal, controller.signal)
+    return new Response(null, { status: 202 })
+  })
+  assert.deepEqual(await requestReadyPeopleThumbnail(`/system/ai/people/faces/${id}/thumbnail`, controller.signal), { blob: null, retryAfter: null })
+  assert.equal(fetch.mock.calls.length, 1)
+  await assert.rejects(requestReadyPeopleThumbnail(`/system/ai/people/faces/${id}/thumbnail?frame=2`, controller.signal), /canonical People cover/)
   assert.equal(fetch.mock.calls.length, 1)
 })
 

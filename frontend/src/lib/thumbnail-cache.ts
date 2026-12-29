@@ -1,6 +1,7 @@
 import { canReuseSession, thumbnailReuse } from './thumbnail-policy'
 import { getSessionId } from './auth'
 import { scheduleThumbnail } from './thumbnail-queue'
+import type { ThumbnailScheduleRequest } from './thumbnail-scheduler'
 import { aborted, promoteLeaseTarget, subscribeLease, type ThumbnailLease } from './thumbnail-cache-leases'
 import { ThumbnailCacheLifecycle, type Counts, type Entry, type EntryIdentity } from './thumbnail-cache-lifecycle'
 
@@ -18,7 +19,7 @@ const MAX_RESIDENT_BYTES = MAX_RESIDENT_MIB * BYTES_PER_MIB
 const MAX_RESIDENT_ENTRIES = 160
 
 type CacheOptions = {
-  schedule: (path: string, priority: Priority) => ScheduledThumbnail
+  schedule: (request: ThumbnailScheduleRequest) => ScheduledThumbnail
   reuse: boolean
   canReuse: () => boolean
   /* DESIGN: Medium images use the same lease/invalidation machinery, but never
@@ -57,6 +58,10 @@ function faceIdentity(path: string): EntryIdentity | null {
   if (!isFaceThumbnailPath(path)) return null
   const id = path.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
   return /^[a-f0-9]{64}$/.test(id) ? { fileId: id, version: id } : null
+}
+
+function isCanonicalFaceThumbnailPath(path: string): boolean {
+  return faceIdentity(path) !== null
 }
 
 function identity(path: string, endpoint: 'thumbnail' | 'medium'): EntryIdentity | null {
@@ -203,7 +208,8 @@ class ThumbnailCache {
     const priority = target.priority
     try {
       this.lifecycle.counts.requestsStarted++
-      const job = this.options.schedule(target.path, priority)
+      const readyOnly = this.options.endpoint === 'face' && isCanonicalFaceThumbnailPath(target.path)
+      const job = this.options.schedule({ path: target.path, priority, readyOnly })
       void job.ready.then(
         blob => this.receiveIfCurrentSession(target, blob),
         error => this.lifecycle.fail(target, error),
