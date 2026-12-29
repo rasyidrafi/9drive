@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { personLabel, type Action, type Face, type Person, type Run } from './api'
 import { ActionDialog, NameField } from './person-dialogs'
-import { PersonChooser } from './person-chooser'
+import { PersonChooser, type CurrentPerson } from './person-chooser'
 import { plural, sameSelectedPerson } from './people-format'
 import type { FaceDialogProps, FaceMode } from './people-types'
 import Thumbnail from './thumbnail'
@@ -38,7 +38,7 @@ function excludedPeople({ faces, mode, candidate }: {
   faces: readonly Face[]; mode: FaceMode; candidate: Person | null
 }): string[] {
   const sourceId = faces.at(0)?.personId ?? null
-  const excluded = sourceId !== null && faces.every((face) => face.personId === sourceId) ? [sourceId] : []
+  const excluded = mode === 'move' && sourceId !== null && faces.every((face) => face.personId === sourceId) ? [sourceId] : []
   if (mode === 'move' && candidate !== null) excluded.push(candidate.id)
   return excluded
 }
@@ -95,7 +95,8 @@ function CoverFaceAction({ selectedPerson, ids, description, run, busy, onClose 
   </ActionDialog>
 }
 
-export function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName }: {
+export function DestinationChooser({ mode, choice, target, name, excluded, profileId, onDestination, onTarget, onName, source, allowUnassign = true }: {
+  source?: CurrentPerson; allowUnassign?: boolean
   mode: FaceMode; choice: Destination | null; target: Person | null; name: string; excluded: string[]
   profileId: string
   onDestination: (value: Destination) => void; onTarget: (person: Person | null) => void; onName: (value: string) => void
@@ -107,7 +108,7 @@ export function DestinationChooser({ mode, choice, target, name, excluded, profi
       {mode === 'split' && (
         <fieldset className="flex flex-wrap gap-2">
           <legend className="mb-1 text-sm font-semibold">Destination</legend>
-          {radios.map(([value, label]) => (
+          {radios.filter(([value]) => allowUnassign || value !== 'unassigned').map(([value, label]) => (
             <label key={value} className="flex min-h-10 items-center gap-2 rounded-[10px] border border-line px-2 text-sm has-checked:bg-selected">
               <input type="radio" name={destinationId} checked={choice === value} onChange={() => onDestination(value)} className="accent-primary" />
               {label}
@@ -115,19 +116,20 @@ export function DestinationChooser({ mode, choice, target, name, excluded, profi
           ))}
         </fieldset>
       )}
-      {choice === 'existing' && <PersonChooser exclude={excluded} selected={target} onSelect={onTarget} profileId={profileId} />}
+      {choice === 'existing' && <PersonChooser source={source} exclude={excluded} selected={target} onSelect={onTarget} profileId={profileId} />}
       {choice === 'new' && <NameField value={name} onChange={onName} optional />}
     </>
   )
 }
 
-function DestinationAction({ faces, candidate, ids, grouped, mode, description, run, busy, onClose }: {
+function DestinationAction({ faces, candidate, ids, grouped, mode, description, run, busy, onClose, source }: {
+  source?: Person
   faces: Face[]; candidate: Person | null; ids: string[]; grouped: boolean
   mode: FaceMode; description: string; run: Run; busy: boolean; onClose: () => void
 }) {
   const [target, setTarget] = useState<Person | null>(null)
   const [name, setName] = useState('')
-  const [destination, setDestination] = useState<Destination | null>(null)
+  const [destination, setDestination] = useState<Destination | null>(source ? 'existing' : null)
   const profileId = faces[0].profileId
   const choice = destinationChoice(mode, destination)
   const newPerson = name.trim()
@@ -135,12 +137,13 @@ function DestinationAction({ faces, candidate, ids, grouped, mode, description, 
   const nameText = destinationNameFor({ choice, target, newPerson })
   const excluded = excludedPeople({ faces, mode, candidate })
   const impact = destinationImpact({ choice, target, grouped, name: nameText })
-  const submit = destinationSubmit(choice)
-  const title = mode === 'create' ? 'Create person' : mode === 'move' ? 'Move faces' : 'Split faces'
+  const splitTitle = grouped ? 'Split faces' : 'Move / create faces'
+  const submit = choice === null ? splitTitle : destinationSubmit(choice)
+  const title = mode === 'create' ? 'Create person' : mode === 'move' ? 'Move faces' : splitTitle
   const chooseDestination = (value: Destination) => { setDestination(value); setTarget(null) }
   return (
     <ActionDialog title={title} description={description} run={run} busy={busy} onClose={onClose} submit={submit} action={action} impact={impact}>
-      <DestinationChooser mode={mode} choice={choice} target={target} name={name} excluded={excluded} profileId={profileId}
+      <DestinationChooser mode={mode} choice={choice} target={target} name={name} excluded={excluded} profileId={profileId} source={source} allowUnassign={grouped}
         onDestination={chooseDestination} onTarget={setTarget} onName={setName} />
     </ActionDialog>
   )
@@ -162,7 +165,7 @@ function FaceAction({ faces, person, candidate, mode, run, busy, onClose, descri
     case 'move':
     case 'split':
     case 'create':
-      return <DestinationAction faces={faces} candidate={candidate} ids={ids} grouped={grouped} mode={mode} {...shared} />
+      return <DestinationAction faces={faces} candidate={candidate} ids={ids} grouped={grouped} mode={mode} source={mode === 'split' ? selectedPerson ?? undefined : undefined} {...shared} />
   }
 }
 

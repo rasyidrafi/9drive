@@ -4,7 +4,7 @@ import { useFacePress } from './face-press'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { cn } from '@/lib/utils'
-import { faceDateLabel, type Face, type Run } from './api'
+import { faceDateLabel, type Face, type Person, type Run } from './api'
 import { FaceControls } from './controls'
 import { PeopleGridLoading, peopleGrid } from './loading'
 import type { PeopleCollections, PeopleInteractions } from './people-collections'
@@ -13,6 +13,36 @@ import type { MainView } from './people-types'
 import { Pager, PeopleSection } from './people-view-parts'
 import Thumbnail from './thumbnail'
 import { ProfileBadges } from './profile-labels'
+
+function selectedCluster(person: Person, faces: Face[]): Person | null {
+  const first = faces.at(0)
+  const clusterId = first?.personId
+  if (first === undefined || clusterId == null || !person.clusterIds.includes(clusterId)) return null
+  if (!faces.every(face => face.personId === clusterId && face.profileId === first.profileId)) return null
+  return { ...person, kind: 'cluster', id: clusterId, clusterIds: [clusterId], profileIds: [first.profileId] }
+}
+
+export function FaceSelectionBar({ data, person, run, busy, controlsBusy }: {
+  data: PeopleCollections; person: Person | null; run: Run; busy: boolean; controlsBusy: boolean
+}) {
+  const { chosenFaces } = data.derived
+  const { faces } = data.faces
+  const allSelected = faces.length > 0 && faces.every(face => data.selection.selectedIds.has(face.id))
+  const owner = person && selectedCluster(person, chosenFaces)
+  return (
+    <div className="folio-selection" aria-label="Face frame selection">
+      <label><input type="checkbox" checked={allSelected} disabled={controlsBusy || faces.length === 0}
+        ref={node => { if (node) node.indeterminate = !allSelected && chosenFaces.length > 0 }}
+        onChange={() => data.selection.setSelectedIds(allSelected ? new Set() : new Set(faces.map(face => face.id)))} /> Select all</label>
+      {chosenFaces.length > 0 && <>
+        <span aria-live="polite">{chosenFaces.length} selected</span>
+        {owner || !person ? <FaceControls compact faces={chosenFaces} person={owner} run={run} busy={controlsBusy} /> :
+          <span role="status">Select faces from one model group to make changes.</span>}
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={data.selection.clearSelection}>Clear</Button>
+      </>}
+    </div>
+  )
+}
 
 function FaceViewSelection({ chosenFaces, view, run, busy, controlsBusy, onClear }: {
   chosenFaces: Face[]; view: MainView; run: Run; busy: boolean; controlsBusy: boolean; onClear: () => void
@@ -127,7 +157,8 @@ function FaceViewSection({ data, interactions, busy, controlsBusy, run, onSelect
         </p>
       )}
       {view === 'unassigned' && <p className="mb-4 max-w-prose text-sm text-dim">People automatically revisits unmatched faces when new evidence arrives. Dismissed faces stay here for manual correction.</p>}
-      <FaceViewSelection chosenFaces={derived.chosenFaces} view={view} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />
+      {view === 'unassigned' ? <FaceSelectionBar data={data} person={null} run={run} busy={busy} controlsBusy={controlsBusy} /> :
+        <FaceViewSelection chosenFaces={derived.chosenFaces} view={view} run={run} busy={busy} controlsBusy={controlsBusy} onClear={selection.clearSelection} />}
       <FacesGridResult data={data} onSelectFace={onSelectFace} />
       {faces.total > 0 && (
         <Pager label={view === 'review' ? 'Review faces' : 'Unassigned faces'} offset={faces.offset} total={faces.total}

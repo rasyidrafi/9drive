@@ -63,27 +63,35 @@ function PersonChooserSkeleton() {
   </LoadingRegion>
 }
 
-function PersonChoice({ name, person, checked, onSelect }: { name: string; person: Person; checked: boolean; onSelect: (person: Person) => void }) {
+export type CurrentPerson = Pick<Person, 'id' | 'name' | 'coverId' | 'profileIds'> & Partial<Pick<Person, 'photoCount'>>
+
+function PersonChoice({ name, person, checked, onSelect }: { name: string; person: CurrentPerson; checked: boolean; onSelect: () => void }) {
   return (
     <label className="flex min-h-12 cursor-pointer items-center gap-3 rounded-[10px] p-1.5 hover:bg-inset has-checked:bg-selected">
-      <input type="radio" name={name} checked={checked} onChange={() => onSelect(person)} className="shrink-0 accent-primary" />
+      <input type="radio" name={name} checked={checked} onChange={onSelect} className="shrink-0 accent-primary" />
       {person.coverId !== null && person.coverId !== '' && (
         <Thumbnail id={person.coverId} alt="" className="size-9 shrink-0 rounded-md bg-inset object-cover" />
       )}
       <span className="min-w-0 flex-1 text-sm">
         <span className="block font-semibold break-words">{personLabel(person)}</span>
-        <span className="text-xs text-dim">{plural(person.photoCount, 'unique file')}</span>
+        <span className="text-xs text-dim">{person.photoCount === undefined ? 'Current person' : plural(person.photoCount, 'unique file')}</span>
         <ProfileBadges profileIds={person.profileIds} />
       </span>
     </label>
   )
 }
 
-function PersonChooserOptions({ name, page, trimmedQuery, options, selected, onSelect }: {
+function pinnedPerson({ source, options, offset, query }: { source?: CurrentPerson; options: Person[]; offset: number; query: string }) {
+  if (!source) return undefined
+  return options.find(person => person.id === source.id) ?? (offset === 0 && query === '' ? source : undefined)
+}
+
+function PersonChooserOptions({ name, page, trimmedQuery, options, selected, onSelect, pinned }: {
+  pinned?: CurrentPerson
   name: string; page: PeopleList | null; trimmedQuery: string; options: Person[]; selected: Person | null; onSelect: (person: Person | null) => void
 }) {
   if (page === null) return null
-  if (options.length === 0) {
+  if (options.length === 0 && !pinned) {
     const message = page.items.length > 0 ? 'No eligible people on this page.' : trimmedQuery !== '' ? 'No people match this search.' : 'No people to choose from.'
     return <p role="status" className="text-sm text-dim">{message}</p>
   }
@@ -91,8 +99,9 @@ function PersonChooserOptions({ name, page, trimmedQuery, options, selected, onS
     <fieldset className="min-w-0">
       <legend className="sr-only">Choose a destination person</legend>
       <div className="max-h-48 space-y-1 overflow-y-auto p-1">
-        {options.map((person) => (
-          <PersonChoice key={`${person.kind}:${person.id}`} name={name} person={person} checked={selected?.id === person.id} onSelect={onSelect} />
+        {pinned && <PersonChoice name={name} person={pinned} checked={selected === null} onSelect={() => onSelect(null)} />}
+        {options.filter(person => person.id !== pinned?.id).map((person) => (
+          <PersonChoice key={`${person.kind}:${person.id}`} name={name} person={person} checked={selected?.id === person.id} onSelect={() => onSelect(person)} />
         ))}
       </div>
     </fieldset>
@@ -117,7 +126,8 @@ function PersonChooserPager({ offset, result, current, scope, page, onOffset }: 
   )
 }
 
-export function PersonChooser({ exclude, selected, onSelect, profileId, linkFromProfileId, mergeFromIdentityId, allowHidden = false }: ChoiceScope & {
+export function PersonChooser({ exclude, selected, onSelect, profileId, linkFromProfileId, mergeFromIdentityId, allowHidden = false, source }: ChoiceScope & {
+  source?: CurrentPerson
   exclude: string[]; selected: Person | null; onSelect: (person: Person | null) => void
   allowHidden?: boolean
 }) {
@@ -148,7 +158,8 @@ export function PersonChooser({ exclude, selected, onSelect, profileId, linkFrom
           <Button type="button" variant="outline" size="sm" onClick={() => { setOffset(0); setRevision(undefined); onSelect(null); setRetry((value) => value + 1) }}>Retry</Button>
         </div>
       )}
-      <PersonChooserOptions name={groupId} page={page} trimmedQuery={trimmedQuery} options={options} selected={selected} onSelect={onSelect} />
+      <PersonChooserOptions name={groupId} page={page} trimmedQuery={trimmedQuery} options={options} selected={selected} onSelect={onSelect}
+        pinned={pinnedPerson({ source, options, offset, query: trimmedQuery })} />
       <PersonChooserPager offset={offset} result={result} current={current} scope={scope} page={page} onOffset={value => { setRevision(value === 0 ? undefined : page?.revision); setOffset(value) }} />
     </div>
   )

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { apiFetch } from '@/lib/api'
-import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
+import { refreshPeopleThumbnails } from './people/thumbnail'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import type { FramePerson } from './file-image-task-state'
@@ -14,7 +14,7 @@ export async function saveFrameEdit(target: FrameTarget, action: Edit): Promise<
   await apiFetch(`${root}/faces/${encodeURIComponent(target.id)}/frame-action`, {
     method: 'POST', body: JSON.stringify({ revision: target.revision, frameIndex: target.frameIndex, action }),
   })
-  clearPeopleThumbnails()
+  refreshPeopleThumbnails()
 }
 
 type ModalProps = { target: FrameTarget; onClose: () => void; onDone: () => void }
@@ -41,10 +41,13 @@ export function IgnoreFaceDialog({ target, onClose, onDone }: ModalProps) {
 }
 
 export function AssignFaceDialog({ target, onClose, onDone }: ModalProps) {
-  const [choice, setChoice] = useState<Destination | null>(null)
+  const source = target.personId == null ? undefined : {
+    id: target.personId, name: target.name, coverId: target.id, profileIds: [target.profileId],
+  }
+  const [choice, setChoice] = useState<Destination | null>(source ? 'existing' : null)
   const [person, setPerson] = useState<Person | null>(null)
   const [name, setName] = useState('')
-  const action = buildDestinationAction({ choice, ids: [target.id], target: person, newPerson: name.trim() })
+  const action = choice === 'unassigned' && target.personId === null ? null : buildDestinationAction({ choice, ids: [target.id], target: person, newPerson: name.trim() })
   return <ActionDialog title="Assign faces" description="1 face selected in 1 frame." submit="Assign faces" action={action} busy={false}
     onClose={onClose} run={async picked => {
       if (picked.type === 'split') await saveFrameEdit(target, { type: 'unassign' })
@@ -54,7 +57,7 @@ export function AssignFaceDialog({ target, onClose, onDone }: ModalProps) {
       onDone()
       return true
     }}>
-    <DestinationChooser mode="split" choice={choice} target={person} name={name} excluded={[]} profileId={target.profileId}
+    <DestinationChooser mode="split" choice={choice} target={person} name={name} excluded={[]} profileId={target.profileId} source={source}
       onDestination={value => { setChoice(value); setPerson(null) }} onTarget={setPerson} onName={setName} />
   </ActionDialog>
 }

@@ -4,6 +4,7 @@ import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
 import { clearPeopleThumbnails } from '@/lib/thumbnail-cache'
+import { refreshPeopleThumbnails } from './thumbnail'
 import { groupFacesByFile, isPeopleUnavailable, peopleApi, pruneFaceSelection, selectedFaces, toggleFaceSelection, uniqueFileIds, type Action, type Face, type FaceView, type PeopleMode, type PeopleProfile, type Person, type Status } from './api'
 import { useFaceList, usePeopleList } from './people-list-hooks'
 import type { MainView, Notice } from './people-types'
@@ -225,7 +226,7 @@ export function usePeopleInteractions(data: PeopleCollections) {
   const { refresh: refreshFaces, setOffset } = faces
   const { clearSelection } = selection
   const refreshAll = useCallback(() => {
-    clearPeopleThumbnails()
+    refreshPeopleThumbnails()
     refreshStatus()
     refreshPeople()
     refreshFaces()

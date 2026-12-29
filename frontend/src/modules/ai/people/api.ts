@@ -152,7 +152,7 @@ function validFaceList(value: unknown): value is FaceList {
   )
 }
 
-export function personLabel(person: Person): string {
+export function personLabel(person: Pick<Person, 'name'>): string {
   const name = person.name?.trim()
   return name === undefined || name === '' ? 'Unnamed person' : name
 }

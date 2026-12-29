@@ -69,6 +69,66 @@ function reviewDom() {
   return { window, root }
 }
 
+test('assigning a frame reloads mounted crops and the album cover without reloading on access withdrawal', async () => {
+  const { default: Thumbnail } = await vite.ssrLoadModule('/src/modules/ai/people/thumbnail.tsx')
+  const { saveFrameEdit } = await vite.ssrLoadModule('/src/modules/ai/file-frame-actions.tsx')
+  const { clearPeopleThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  const { window, root } = reviewDom()
+  window.HTMLImageElement.prototype.decode = async () => {}
+  globalThis.fetch = async url => String(url).endsWith('/frame-action') ? Response.json({ revision: 2 }) :
+    new Response(new Blob(['crop'], { type: 'image/webp' }))
+  const sources = () => [...window.document.querySelectorAll('.private-thumbnail[data-ready="true"] img')].map(img => img.src)
+  await act(async () => root.render([undefined, 0, 1].map((frameIndex, key) => createElement(Thumbnail, { id: 'track', key, frameIndex, alt: '' }))))
+  const before = sources()
+  assert.equal(before.length, 3)
+  await act(async () => saveFrameEdit({ id: 'track', frameIndex: 1, revision: 1 }, { type: 'move', personId: main.id }))
+  assert.equal(sources().length, 3)
+  assert.ok(sources().every(src => !before.includes(src)))
+  await act(async () => clearPeopleThumbnails())
+  assert.equal(sources().length, 0)
+})
+
+test('frame assignment and split pin the current cluster and disable moving back to it', async () => {
+  const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
+  const { AssignFaceDialog } = await vite.ssrLoadModule('/src/modules/ai/file-frame-actions.tsx')
+  const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
+  const { window, root } = reviewDom()
+  const source = person('unnamed', null)
+  const list = spyOn(peopleApi, 'listPeople').mockResolvedValue({ items: [alternative, main], total: 2, revision: 1 })
+  const submit = () => window.document.querySelector('dialog button[type="submit"]')
+  async function verify(label) {
+    await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)) })
+    const radios = window.document.querySelectorAll('dialog input[type="radio"]')
+    assert.equal(radios[1].checked, true)
+    const [first, second] = [...radios].slice(3)
+    assert.equal(radios.length, 5)
+    assert.equal(first.closest('label').textContent.includes(label), true)
+    assert.equal(first.checked, true)
+    assert.equal(submit().disabled, true)
+    await act(async () => second.click())
+    assert.equal(submit().disabled, false)
+    await act(async () => first.click())
+    assert.equal(submit().disabled, true)
+  }
+  await act(async () => root.render(createElement(AssignFaceDialog, { target: { ...face, personId: main.id, name: main.name, frameIndex: 1 }, onClose() {}, onDone() {} })))
+  await verify('Ada')
+  list.mockResolvedValue({ items: [alternative], total: 3, revision: 1 })
+  await act(async () => root.render(createElement(FaceControls, { compact: true, person: source, faces: [{ ...face, personId: source.id }], busy: false, run: async () => true })))
+  await act(async () => [...window.document.querySelectorAll('button')].find(button => button.textContent === 'Split / move').click())
+  await verify('Unnamed person')
+})
+
+test('unassigned uses the compact selection bar with only existing and new destinations', async () => {
+  const { FaceSelectionBar } = await vite.ssrLoadModule('/src/modules/ai/people/people-face-parts.tsx')
+  const { window, root } = reviewDom()
+  const data = { derived: { chosenFaces: [face] }, faces: { faces: [face] }, selection: { selectedIds: new Set([face.id]) } }
+  await act(async () => root.render(createElement(FaceSelectionBar, { data, person: null, busy: false, controlsBusy: false, run: async () => true })))
+  const buttons = [...window.document.querySelectorAll('.folio-selection button')]
+  assert.deepEqual(buttons.map(button => button.textContent), ['Move / create faces', 'Clear'])
+  await act(async () => buttons[0].click())
+  assert.deepEqual([...window.document.querySelectorAll('dialog label')].map(label => label.textContent), ['Existing person', 'New person'])
+})
+
 test('confirming or rejecting the alternative sends its ID, not the primary suggestion', async () => {
   const { FaceControls } = await vite.ssrLoadModule('/src/modules/ai/people/controls.tsx')
   const { window, root } = reviewDom()

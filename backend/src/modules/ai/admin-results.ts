@@ -67,7 +67,7 @@ async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileI
   if (ids.length === 0) return byResult
   const rows = await tx.$queryRaw<FaceDisplayRow[]>(Prisma.sql`
     SELECT a.result_id AS resultId, a.slot, a.id, a.frames, a.ignored, a.profile_id AS profileId, ps.revision,
-      NULLIF(TRIM(i.name), '') AS name
+      c.id AS personId, NULLIF(TRIM(i.name), '') AS name
     ${fromObservations}
     JOIN ai_people_states ps ON ps.user_id=a.user_id AND ps.enabled=TRUE
     JOIN ai_vector_policies vp ON vp.user_id=a.user_id AND vp.face=TRUE
@@ -80,12 +80,13 @@ async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileI
 
 function indexFacePeople(rows: FaceDisplayRow[], byResult: Map<string, Map<number, Map<number, FaceDisplay>>>) {
   for (const row of rows) {
-    const { resultId, slot, frames, ignored, id, name, profileId, revision } = row
+    const { resultId, slot, frames, ignored, id, name, personId, profileId, revision } = row
     if (!Array.isArray(frames)) continue
     const slots = byResult.get(resultId) ?? new Map<number, Map<number, FaceDisplay>>()
     const list = slots.get(slot) ?? new Map<number, FaceDisplay>()
+    const assignment = Boolean(ignored) ? { personId: null, name: null } : { personId, name }
     for (const index of frames) if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) {
-      list.set(index, { id, name: Boolean(ignored) ? null : name, profileId, revision, ignored: Boolean(ignored) })
+      list.set(index, { id, ...assignment, profileId, revision, ignored: Boolean(ignored) })
     }
     slots.set(slot, list)
     byResult.set(resultId, slots)

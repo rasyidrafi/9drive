@@ -12,11 +12,10 @@ import { cn } from '@/lib/utils'
 import { API_URL, apiFetch } from '@/lib/api'
 import { getSessionId, isSessionStorageChange, onSessionChange } from '@/lib/auth'
 import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
-import { FaceControls } from './controls'
-import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, type Action, type Face, type Person, type Run } from './api'
+import { PEOPLE_PAGE_SIZE, isPeopleAccessDenied, isStaleError, peopleApi, type Action, type Face, type Run } from './api'
 import { photoViewerTitle, plural, successText, visibleViewerFile } from './people-format'
 import { usePeopleCollections, usePeopleInteractions, type PeopleCollections, type PeopleInteractions } from './people-collections'
-import { PeopleViewContent } from './people-face-parts'
+import { FaceSelectionBar, PeopleViewContent } from './people-face-parts'
 import { PeopleNotice, PeoplePendingStatus, PeopleSaving, PeopleStatusBanners, PeopleUnavailableScreen } from './people-status-ui'
 import { PeopleLiveSummary, PeopleViewButton, PersonPhotos } from './people-view-parts'
 import { PhotoViewerFaceList, PhotoViewerHeader, PhotoViewerNav, ReducedPhotoPreview } from './people-viewer-parts'
@@ -219,36 +218,6 @@ function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boo
   </div>
 }
 
-function selectedCluster(person: Person, faces: Face[]): Person | null {
-  const first = faces.at(0)
-  const clusterId = first?.personId
-  if (first === undefined || clusterId == null || !person.clusterIds.includes(clusterId)) return null
-  if (!faces.every(face => face.personId === clusterId && face.profileId === first.profileId)) return null
-  return { ...person, kind: 'cluster', id: clusterId, clusterIds: [clusterId], profileIds: [first.profileId] }
-}
-
-function DetailFaceSelection({ data, person, run, busy, controlsBusy }: {
-  data: PeopleCollections; person: Person; run: Run; busy: boolean; controlsBusy: boolean
-}) {
-  const { chosenFaces } = data.derived
-  const { faces } = data.faces
-  const allSelected = faces.length > 0 && faces.every(face => data.selection.selectedIds.has(face.id))
-  const owner = selectedCluster(person, chosenFaces)
-  return (
-    <div className="folio-selection" aria-label="Face frame selection">
-      <label><input type="checkbox" checked={allSelected} disabled={controlsBusy || faces.length === 0}
-        ref={node => { if (node) node.indeterminate = !allSelected && chosenFaces.length > 0 }}
-        onChange={() => data.selection.setSelectedIds(allSelected ? new Set() : new Set(faces.map(face => face.id)))} /> Select all</label>
-      {chosenFaces.length > 0 && <>
-        <span aria-live="polite">{chosenFaces.length} selected</span>
-        {owner ? <FaceControls compact faces={chosenFaces} person={owner} run={run} busy={controlsBusy} /> :
-          <span role="status">Select faces from one model group to make changes.</span>}
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={data.selection.clearSelection}>Clear</Button>
-      </>}
-    </div>
-  )
-}
-
 function PersonDetail({ data, actions, action, controlsBusy }: {
   data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState; controlsBusy: boolean
 }) {
@@ -273,7 +242,7 @@ function PersonDetail({ data, actions, action, controlsBusy }: {
         <button type="button" aria-pressed={!nav.frameMode} onClick={() => nav.setFrameMode(false)}>Media ({detailPerson.photoCount.toLocaleString()})</button>
         <button type="button" aria-pressed={nav.frameMode} onClick={() => nav.setFrameMode(true)}>Face frames{frameTotal !== undefined ? ` (${frameTotal.toLocaleString()})` : ''}</button>
       </div>
-      {nav.frameMode && <DetailFaceSelection data={data} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} />}
+      {nav.frameMode && <FaceSelectionBar data={data} person={detailPerson} run={run} busy={busy} controlsBusy={controlsBusy} />}
       <PersonPhotos data={data} person={detailPerson} interactions={actions} busy={controlsBusy} run={run} />
     </section>
   )

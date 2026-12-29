@@ -45,6 +45,16 @@ function ReviewPrompt({ comparison, alternative, reviewLabel, busy, onDecision }
   return null
 }
 
+function UnassignedControls({ faces, run, busy }: FaceProps) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setOpen(true)}>
+      <Split size={16} aria-hidden="true" />Move / create faces
+    </Button>
+    {open && <FaceActionWithDescription faces={faces} person={null} candidate={null} mode="split" run={run} busy={busy} onClose={() => setOpen(false)} />}
+  </>
+}
+
 function FaceControlsBody({ faces, person, run, busy, compact }: FaceProps & { compact?: boolean }) {
   const [active, setActive] = useState<{ mode: FaceMode; target?: Person } | null>(null)
   const control = faceControlState({ faces, person, busy })
@@ -75,5 +85,6 @@ export function FaceControls(props: FaceProps & { compact?: boolean }) {
     return <p role="status" className="text-sm text-dim">Select faces from one model to make changes.</p>
   if (faces.length > MAX_SELECTED_FACES) return <p role="status" className="text-sm text-dim">Select at most 100 faces to make changes.</p>
   const context = JSON.stringify([props.person?.id, faces.map((face) => [face.id, face.personId, face.suggestion?.id, face.alternative?.id, face.skipped])])
+  if (props.compact && props.person === null) return <UnassignedControls key={context} {...props} />
   return <FaceControlsBody key={context} {...props} />
 }
