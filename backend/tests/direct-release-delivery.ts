@@ -76,7 +76,7 @@ async function archive(fixture: Fixture, ids: string[]) {
   console.log('Direct archive verified with both sources')
 }
 
-async function getRendition(fixture: Fixture, route: string, processes: ChildProcess[]) {
+async function getRendition(fixture: Fixture, route: string, processes: ChildProcess[], expectedWidth?: number) {
   const deadline = Date.now() + 45_000
   for (;;) {
     for (const child of processes) assert.equal(child.exitCode, null, 'Worker exited ' + child.spawnargs[1])
@@ -90,7 +90,7 @@ async function getRendition(fixture: Fixture, route: string, processes: ChildPro
       fixture.outputs.push(bytes)
       const sharp = (await import('sharp')).default
       assert.equal((await sharp(bytes).metadata()).format, 'webp')
-      assert.equal((await sharp(bytes).raw().toBuffer({ resolveWithObject: true })).info.width, route.endsWith('/medium') ? 1600 : 384)
+      assert.equal((await sharp(bytes).raw().toBuffer({ resolveWithObject: true })).info.width, expectedWidth ?? (route.endsWith('/medium') ? 1600 : 384))
       return url
     }
     assert.equal(response.status, 202, 'Rendition ' + route.split('/').at(-1) + ' HTTP ' + response.status)
@@ -100,20 +100,37 @@ async function getRendition(fixture: Fixture, route: string, processes: ChildPro
   }
 }
 
+async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { name: string; worker: ChildProcess; width: number }) {
+  const { prisma, ownerId } = fixture
+  const file = await prisma.file.findFirstOrThrow({ where: { userId: ownerId, name } })
+  const where = { userId: ownerId, fileId: file.id, sourceSha256: file.contentSha256, status: 'READY', outcome: 'REPAIRED' }
+  const deadline = Date.now() + 30_000
+  while (Date.now() < deadline && !await prisma.mediaRecoveryJob.count({ where })) await delay(200)
+  const repair = await prisma.mediaRecoveryJob.findFirstOrThrow({ where })
+  assert.ok(repair.artifactKey && repair.outputDigest)
+  const url = await getRendition(fixture, '/files/' + file.id + '/thumbnail', [worker], width)
+  const pin = `recovery:${repair.artifactKey}:${repair.outputDigest}`
+  const job = await prisma.mediaJob.findFirstOrThrow({ where: { userId: ownerId, fileId: file.id, status: 'completed',
+    sourceVersion: repair.sourceVersion, sourceEtag: pin } })
+  assert.ok(job.outputKey && url.pathname.endsWith(job.outputKey))
+}
+
 async function verifyRenditions(fixture: Fixture, route: string, videoId: string) {
   const { runtime, base, controlDir, controlEnv, token, workerEnv, workers, prisma, children, ownerId } = fixture
   const { tokenHash } = await import('../src/modules/workers/runtime.js')
   const mediaToken = randomUUID() + randomUUID()
   await prisma.registeredWorker.create({ data: { userId: ownerId, name: 'fixture-media', status: 'active',
-    grants: [{ task: 'image.thumbnail' }], credentialHash: tokenHash(mediaToken), maxConcurrency: 1 } })
+    grants: [{ task: 'image.thumbnail' }, { task: 'video.thumbnail' }], credentialHash: tokenHash(mediaToken), maxConcurrency: 1 } })
   const thumbnail = spawn(runtime, ['src/scripts/media-worker.ts'], { cwd: join(workers, 'thumbnail'),
     env: { ...workerEnv, MEDIA_API_URL: base + '/worker/v2/media', MEDIA_WORKER_TOKEN: mediaToken,
-      MEDIA_WORKER_IMAGE_SLOTS: '1', MEDIA_WORKER_VIDEO_SLOTS: '0' }, stdio: 'ignore' })
+      MEDIA_WORKER_IMAGE_SLOTS: '1', MEDIA_WORKER_VIDEO_SLOTS: '1' }, stdio: 'ignore' })
   children.push(thumbnail)
   const thumb = await getRendition(fixture, route + '/thumbnail', [thumbnail])
   assert.ok(thumb.pathname.includes('/.9drive-private/thumb/'))
+  await recoveredThumbnail(fixture, { name: 'repairable.png', worker: thumbnail, width: 384 })
+  await recoveredThumbnail(fixture, { name: 'repairable.mp4', worker: thumbnail, width: 64 })
   await stop(thumbnail)
-  console.log('Direct thumbnail decoded')
+  console.log('Direct thumbnails decoded from original, repaired PNG and repaired MP4')
   const processor = spawn(runtime, ['src/scripts/processing-worker.ts'], { cwd: join(workers, 'processing'),
     env: { ...workerEnv, WORKER_TASKS: 'image.rendition,video.rendition,video.frame', WORKER_URL: base + '/worker/v2/processing', WORKER_TOKEN: token }, stdio: 'ignore' })
   const dispatcher = spawn(runtime, ['src/modules/renditions/worker.ts', 'image'], { cwd: controlDir, env: controlEnv, stdio: 'ignore' })

@@ -378,6 +378,11 @@ async function runJobPhases(
   await client.complete(job, { result, signal })
 }
 
+function logWorkerFailure(error: unknown) {
+  const known = error instanceof ProcessingWorkerError && Object.values(PROCESSING_ERROR_CODES).includes(error.code)
+  console.warn('[processing] Job failed:', known ? error.code : 'EXECUTION_FAILED')
+}
+
 async function reportFailure(
   client: ProcessingWorkerClientLike,
   {
@@ -395,6 +400,7 @@ async function reportFailure(
   if (signal.aborted || (error instanceof ProcessingWorkerError && error.code === ERROR_LEASE_LOST)) {
     return
   }
+  logWorkerFailure(error)
   const failSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
   await client.fail(job, failSignal).catch(() => undefined)
 }

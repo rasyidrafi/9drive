@@ -16,8 +16,8 @@ export const recoveryCapabilities: readonly Capability[] = [
     proofFixtures: ['recovery-raster-presentation.test.ts'] },
   { format: 'jpeg', kind: 'image', inputLimit: maxRasterBytes, profile: 'Baseline single-scan JPEG, bounded JFIF profile, optional terminal EOI repair',
     proofFixtures: ['recovery-jpeg-proof.test.ts', 'recovery-jpeg-presentation.test.ts'] },
-  { format: 'webp', kind: 'image', inputLimit: maxRasterBytes, profile: 'Simple lossless WebP with optional RIFF length repair',
+  { format: 'webp', kind: 'image', inputLimit: maxRasterBytes, profile: 'Lossless still and bounded animated WebP with optional RIFF length repair',
     proofFixtures: ['recovery-render-image.test.ts', 'recovery-image-plan.test.ts'] },
-  { format: 'bmff', kind: 'probe', inputLimit: maxMovieBytes, profile: 'Fast-start AVC with optional single AAC-LC audio; narrow exact twelve-wrap recovery',
+  { format: 'bmff', kind: 'probe', inputLimit: maxMovieBytes, profile: 'Fast-start AVC with optional single AAC-LC audio; damaged final movie header and proven 32-bit duration overflow',
     proofFixtures: ['recovery-video.test.ts', 'bmff-plan.test.ts'] },
 ]

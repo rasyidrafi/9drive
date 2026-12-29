@@ -5,9 +5,9 @@ import { open, stat, unlink } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { collect } from '../compression/validate-io.js'
 import type { Asset } from '../compression/validate.js'
+import { decodeWebpAnimation } from './webp-frames.js'
 import { runRecoveryDecoder } from './sandbox.js'
 
-// WHY: Extended WebP, including animation and metadata, needs a separate presentation verifier.
 const MAX_SOURCE_BYTES = 16_777_216n
 const MAX_PIXELS = 16_000_000
 const EMPTY_BYTES = 0n
@@ -87,7 +87,7 @@ function outputAsset(output: string, size: number): Asset {
 }
 
 async function verifyCandidate(options: {
-  output: string; original: { bytes: Buffer; hash: string }; pixels: number;
+  output: string; original: { bytes: Buffer; hash: string }; pixels: number | undefined;
   reference: { pixels: string; input: string }; signal: AbortSignal
 }): Promise<void> {
   const { output, original, pixels, reference, signal } = options
@@ -95,14 +95,14 @@ async function verifyCandidate(options: {
   if ((await stat(output)).size !== original.bytes.length) throw new Error('VALIDATION_FAILED')
   const verified = await collect(candidate, signal)
   if (verified.hash !== original.hash || !verified.bytes.equals(original.bytes)) throw new Error('VALIDATION_FAILED')
-  const candidatePixels = await decode(candidate, { pixels, signal })
-  if (reference.pixels !== candidatePixels.pixels || candidatePixels.input !== original.hash ||
+  const candidatePixels = pixels === undefined ? await decodeWebpAnimation(verified.bytes, signal) : await decode(candidate, { pixels, signal })
+  if (!candidatePixels || reference.pixels !== candidatePixels.pixels || candidatePixels.input !== original.hash ||
       (await stat(output)).size !== original.bytes.length) throw new Error('VALIDATION_FAILED')
   signal.throwIfAborted()
 }
 
 async function writeVerifiedCandidate(options: {
-  output: string; original: { bytes: Buffer; hash: string }; pixels: number;
+  output: string; original: { bytes: Buffer; hash: string }; pixels: number | undefined;
   reference: { pixels: string; input: string }; signal: AbortSignal
 }): Promise<void> {
   const { output, original, signal } = options
@@ -130,9 +130,10 @@ export async function renderRecoveryImage(source: Asset, options: VerifiedOutput
   if (source.size <= EMPTY_BYTES || source.size > MAX_SOURCE_BYTES) throw new Error('DECODE_BUDGET_EXCEEDED')
   const original = await collect(source, signal)
   const dimensions = simpleLosslessDimensions(original.bytes)
-  if (!dimensions) return null
-  const pixels = dimensions.width * dimensions.height
-  const reference = await decode(snapshotAsset(original.bytes), { pixels, signal })
+  const pixels = dimensions ? dimensions.width * dimensions.height : undefined
+  const reference = pixels === undefined ? await decodeWebpAnimation(original.bytes, signal) :
+    await decode(snapshotAsset(original.bytes), { pixels, signal })
+  if (!reference) return null
   if (reference.input !== original.hash) throw new Error('VALIDATION_FAILED')
   signal.throwIfAborted()
   await writeVerifiedCandidate({ output, original, pixels, reference, signal })

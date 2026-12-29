@@ -102,7 +102,7 @@ async function claimPage(tx: Tx, search: ClaimSearch): Promise<ClaimTurn> {
     if (candidate.availableAt > search.now || !hasCandidateSource(byId.get(candidate.fileId), candidate)) continue
     if (!await lockCandidateFile(tx, candidate)) continue
     const result = await claimLockedCandidate(tx, { candidate, search })
-    return result ? { result, nextCursor: null } : { result: null }
+    if (result) return { result, nextCursor: null }
   }
   return { result: null, nextCursor: page.length === PAGE_SIZE ? page.at(-1) : null }
 }

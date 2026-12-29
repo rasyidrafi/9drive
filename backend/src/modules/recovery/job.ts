@@ -203,7 +203,8 @@ export async function updateRecoveryJob(claim: RecoveryClaim, progress: {
 }
 
 type RecoveryResult =
-  | { kind: 'terminal'; outcome: RecoveryOutcome; reasonCode?: string; artifactKey?: string; outputMime?: string; outputBytes?: bigint; outputDigest?: string; coverage?: RecoveryCoverage }
+  | { kind: 'terminal'; outcome: RecoveryOutcome; detectedFormat?: string; detectedKind?: string; detectedMimeType?: string;
+      reasonCode?: string; artifactKey?: string; outputMime?: string; outputBytes?: bigint; outputDigest?: string; coverage?: RecoveryCoverage }
   | { kind: 'retry' | 'capacity'; reasonCode: string; delayMs: number }
   | { kind: 'profile'; reasonCode: 'RECOVERY_PROFILE_DISABLED' | 'RECOVERY_PARTIAL_GIF_DISABLED'; detectedFormat: string; detectedKind: string }
 
@@ -214,6 +215,7 @@ function terminalUpdate(result: Extract<RecoveryResult, { kind: 'terminal' }>): 
   }
   return { status: result.outcome === 'NOT_MEDIA' ? 'NOT_MEDIA' : result.outcome === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'READY',
     ...(result.outcome === 'NORMAL' ? { previewRestricted: false } : {}),
+    detectedKind: result.detectedKind, detectedFormat: result.detectedFormat, detectedMimeType: result.detectedMimeType,
     outcome: result.outcome, reasonCode: result.reasonCode, artifactKey: result.artifactKey, outputMime: result.outputMime,
     outputBytes: result.outputBytes, outputDigest: result.outputDigest, coverageSummary: result.coverage, completedAt: new Date() }
 }
@@ -230,6 +232,18 @@ function retryUpdate(result: Extract<RecoveryResult, { kind: 'retry' | 'capacity
 
 export type RecoveryPublicationFence = (tx: Prisma.TransactionClient, ownerId: string) => Promise<boolean>
 
+// WHY: A repaired presentation supersedes pending and published thumbnails of the
+// WHY: original. Clear stale leases atomically so an earlier worker cannot publish over it.
+async function refreshThumbnails(tx: Prisma.TransactionClient, claim: RecoveryClaim) {
+  await tx.mediaJob.updateMany({
+    where: { fileId: claim.file.id, userId: claim.file.userId, sourceVersion: claim.job.sourceVersion,
+      task: { in: ['video.thumbnail', 'image.thumbnail'] }, status: { in: ['queued', 'leased', 'completed', 'failed'] } },
+    data: { status: 'queued', attempt: 0, availableAt: new Date(), queuedAt: new Date(), sourceEtag: null,
+      workerId: null, leaseHash: null, leaseExpiresAt: null, outputKey: null, outputBytes: null,
+      errorCode: null, startedAt: null, completedAt: null, processingFinishedAt: null, progressPercent: null, etaAt: null },
+  })
+}
+
 export async function finishRecoveryJob(claim: RecoveryClaim, result: RecoveryResult & { authorize?: RecoveryPublicationFence }): Promise<boolean> {
   if (claim.file.userId !== claim.job.userId) return false
   const data: Prisma.MediaRecoveryJobUpdateManyMutationInput = result.kind === 'terminal' ? terminalUpdate(result) : result.kind === 'profile'
@@ -238,10 +252,13 @@ export async function finishRecoveryJob(claim: RecoveryClaim, result: RecoveryRe
     : retryUpdate(result, claim.job.attempt)
   return await prisma.$transaction(async tx => {
     if (result.authorize !== undefined && !await result.authorize(tx, claim.job.userId)) return false
-    // WHY: Serialize presentation changes with legacy thumbnail publication using file-first lock order.
+    // WHY: Serialize presentation changes with thumbnail publication using file-first lock order.
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${claim.job.fileId} FOR UPDATE`
     const changed = await tx.mediaRecoveryJob.updateMany({ where: ownership(claim),
       data: { ...data, leaseToken: null, leaseExpiresAt: null } })
+    if (changed.count === 1 && result.kind === 'terminal' && (result.outcome === 'REPAIRED' || result.outcome === 'PARTIAL')) {
+      await refreshThumbnails(tx, claim)
+    }
     return changed.count === 1
   })
 }

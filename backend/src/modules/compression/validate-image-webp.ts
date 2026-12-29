@@ -1,3 +1,4 @@
+import type { WebpFrameInput } from '../media-frames/webp-frame-input.js'
 import { maxAnimationFrames } from './raster-budget.js'
 import { unsafe } from './validate-io.js'
 import type { WebpFacts } from './validate-image-types.js'
@@ -46,6 +47,7 @@ const WEBP_FLAG_ANIMATION = 0x02, WEBP_FLAG_XMP = 0x04, WEBP_FLAG_EXIF = 0x08, W
 
 type WebpChunk = { type: string; length: number; start: number; end: number }
 type WebpState = {
+  framesForDecode?: WebpFrameInput[]
   bytes: Buffer
   position: number
   frames: number
@@ -58,7 +60,7 @@ type WebpState = {
   lossless: boolean
   seen: Set<string>
 }
-type WebpFrame = { subchunkStart: number; subchunkEnd: number }
+type WebpFrame = { width: number; height: number; subchunkStart: number; subchunkEnd: number }
 type WebpFrameContext = {
   state: WebpState
   coded: number
@@ -133,7 +135,7 @@ function validateWebpAnimationFrameHeader(state: WebpState, chunk: WebpChunk): W
   const delay = bytes.readUIntLE(start + WEBP_ANMF_DELAY_OFFSET, WEBP_UINT24_BYTES)
   if (offsetX + width > state.width || offsetY + height > state.height || delay === 0 || delay > MAX_WEBP_FRAME_DELAY) unsafe()
   return {
-    subchunkStart: start + WEBP_ANMF_DATA_OFFSET,
+    width, height, subchunkStart: start + WEBP_ANMF_DATA_OFFSET,
     subchunkEnd: start + WEBP_CHUNK_HEADER_BYTES + chunk.length,
   }
 }
@@ -186,6 +188,8 @@ function parseWebpFrameSubchunks(state: WebpState, frame: WebpFrame): void {
 function parseWebpAnimationFrame(state: WebpState, chunk: WebpChunk): void {
   const frame = validateWebpAnimationFrameHeader(state, chunk)
   parseWebpFrameSubchunks(state, frame)
+  if (state.frames >= maxAnimationFrames) unsafe()
+  state.framesForDecode?.push({ width: frame.width, height: frame.height, image: state.bytes.subarray(frame.subchunkStart, frame.subchunkEnd) })
   state.frames++
 }
 
@@ -239,10 +243,10 @@ function parseWebpChunks(state: WebpState): void {
   }
 }
 
-export function parseWebp(bytes: Buffer): WebpFacts {
+export function parseWebp(bytes: Buffer, framesForDecode?: WebpFrameInput[]): WebpFacts {
   validateWebpHeader(bytes)
   const state: WebpState = {
-    bytes,
+    bytes, framesForDecode,
     position: WEBP_STREAM_START,
     frames: 0,
     imageChunks: 0,

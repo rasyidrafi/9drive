@@ -249,3 +249,44 @@ test('recovers a sandbox-decoded AVC movie with the exact 932-sample 12-wrap tim
     expect(repaired.subarray(outMdat + 4, outMdat + 4 + payloadLength).equals(wrapped.subarray(sourceMdat + 4, sourceMdat + 4 + payloadLength))).toBe(true)
   } finally { await rm(dir, { recursive: true, force: true }) }
 }, 20_000)
+
+test('repairs a final oversized moov with rounded clocks and complete unwrapped AVC samples', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'recovery-rounded-'))
+  try {
+    const source = join(dir, 'source.mp4')
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=30000/1001',
+      '-frames:v', '44', '-c:v', 'libx264', '-threads', '1', '-bf', '2', '-video_track_timescale', '30000', '-movie_timescale', '1000', source])
+    const movie = await readFile(source)
+    const moov = movie.lastIndexOf('moov') - 4
+    movie.writeUInt32BE(2_458_974_315, moov)
+    movie.writeUInt32BE(15, movie.indexOf('tkhd', moov) + 4)
+    movie.writeUInt32BE(1469, movie.indexOf('mvhd', moov) + 20)
+    movie.writeUInt32BE(1468, movie.indexOf('tkhd', moov) + 24)
+    movie.writeUInt32BE(1468, movie.indexOf('elst', moov) + 12)
+    const signal = AbortSignal.timeout(15_000)
+    const plan = await planBmffRecovery(asset(movie), signal)
+    expect(plan?.frames).toBe(44)
+    expect(plan?.asset.size).toBe(BigInt(movie.length))
+    const output = join(dir, 'output')
+    expect(await renderPresentation(asset(movie), { signal, output })).toEqual({ kind: 'REPAIRED', mime: 'video/mp4' })
+    const repaired = await readFile(output)
+    expect(repaired.subarray(repaired.indexOf('mdat') + 4)).toEqual(movie.subarray(movie.indexOf('mdat') + 4, moov))
+    const reordered = Buffer.from(movie)
+    const secondRunOffset = reordered.indexOf('ctts', moov) + 24
+    reordered.writeUInt32BE(reordered.readUInt32BE(secondRunOffset) + 1, secondRunOffset)
+    const delayed = join(dir, 'rounded')
+    expect(await renderPresentation(asset(reordered), { signal, output: delayed })).toEqual({ kind: 'REPAIRED', mime: 'video/mp4' })
+    const verified = await readFile(delayed)
+    expect(verified.readUInt32BE(verified.indexOf('ctts') + 24)).toBe(reordered.readUInt32BE(secondRunOffset))
+    const ordinary = renderRecoveryVideo(asset(verified), { format: 'mp4', signal, output: join(dir, 'ordinary') })
+    await expect(ordinary).rejects.toThrow()
+    reordered.writeUInt32BE(movie.readUInt32BE(secondRunOffset) + 10, secondRunOffset)
+    expect(await planBmffRecovery(asset(reordered), signal)).toBeNull()
+    const trim = Buffer.from(movie)
+    trim.writeUInt32BE(1000, trim.indexOf('elst', moov) + 12)
+    expect(await planBmffRecovery(asset(trim), signal)).toBeNull()
+    const changed = Buffer.from(movie)
+    changed.writeUInt32BE(44, changed.indexOf('elst', moov) + 16)
+    expect(await planBmffRecovery(asset(changed), signal)).toBeNull()
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}, 20_000)

@@ -1,7 +1,8 @@
 import sharp from 'sharp'
 import { gifFrameInput, parseGif, RESTORE_PREVIOUS } from './animation-gif.js'
 import { type Bounds, checkAbort, invalid, OPAQUE_ALPHA, PROBE_INTERVAL, RGB_CHANNELS, RGBA, rowOffset, SHARP_TIMEOUT_SECONDS, validatePixels, yieldAfterAbortCheck } from './animation-guards.js'
-import { convertIcc, iccPngChunk, parseWebp, webpFrameInput } from './animation-webp.js'
+import { webpFrameInput } from './webp-frame-input.js'
+import { convertIcc, iccPngChunk, parseWebp } from './animation-webp.js'
 import { sequenceFrames } from './sequence.js'
 import { MAX_INPUT_PIXELS } from './still.js'
 import { adaptiveFaceMaxCandidates, limitAdaptiveTargets, maxAnimationFrames, maxDecodedPixels, maxImageBytes,

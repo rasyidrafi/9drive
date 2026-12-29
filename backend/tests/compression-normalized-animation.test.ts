@@ -123,3 +123,35 @@ test('pixel and frame limits apply before decoding long sequences', async () => 
   assert.equal(withinRasterBudget(2_000_000, 226), false)
   assert.equal(withinRasterBudget(64_000_001, 1), false)
 })
+
+test('tries a smaller encoding for an already lossy animation and verifies every frame', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'normal-lossy-webp-'))
+  try {
+    const width = 160, height = 96, frames = 8
+    const pixels = Buffer.alloc(width * height * frames * 3)
+    let state = 0x13579
+    for (let offset = 0; offset < pixels.length; offset += 3) {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      pixels.fill((state >>> 26) + 60 + Math.floor(offset / 3) % 100, offset, offset + 3)
+    }
+    const delay = Array.from({ length: frames }, (_, index) => (index + 1) * 20)
+    const input = await sharp(pixels, { raw: { width, height: height * frames, channels: 3, pageHeight: height } })
+      .webp({ quality: 64, effort: 6, loop: 3, delay }).toBuffer()
+    const sourcePath = join(dir, 'input')
+    const outputPath = join(dir, 'output')
+    await writeFile(sourcePath, input)
+    const signal = AbortSignal.timeout(30_000)
+    const source = await localAsset(sourcePath, 'image/webp')
+    assert.deepEqual(await bestEffort('image')(sourcePath, { output: outputPath, signal }), { normalized: 'image/webp' })
+    const output = await readFile(outputPath)
+    assert.ok(output.length * 100 <= input.length * 95)
+    const meta = await sharp(output, { animated: true }).metadata()
+    assert.equal(meta.loop, 3)
+    assert.deepEqual(meta.delay, delay)
+    await validateNormalized({ source, output: await localAsset(outputPath, 'image/webp'),
+      expectedHash: createHash('sha256').update(output).digest('hex'), signal })
+    assert.deepEqual(await readFile(sourcePath), input)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30_000)

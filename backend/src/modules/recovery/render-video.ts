@@ -88,11 +88,11 @@ function checkTrackFlags(moov: Buffer, count: number) {
 }
 
 // WHY: Structural checks prove full sample partition and reject hidden edits.
-async function checkMovie(asset: Asset, signal: AbortSignal) {
+async function checkMovie(asset: Asset, { signal, repaired }: { signal: AbortSignal; repaired: boolean }) {
   const { facts } = await inspectContainer({ asset, signal })
   if (facts.tracks < 1 || facts.tracks > maxTracks) throw new Error('Unsupported track inventory')
   const { moov, start, end } = await readMovieBoxes(asset, signal)
-  const timeline = assertCompleteRecoveryMovie(moov, { start, end })
+  const timeline = assertCompleteRecoveryMovie(moov, { start, end, repaired })
   checkTrackFlags(moov, facts.tracks)
   return { timeline, tracks: facts.tracks }
 }
@@ -110,8 +110,14 @@ function* decodedFrames(report: string): Generator<Frame> {
   }
 }
 
-function advanceFrame(state: FrameState, { frame, maxCount }: { frame: Frame; maxCount: number }) {
-  if (frame.duration <= zero || (state.lastEnd !== undefined && frame.pts !== state.lastEnd)) throw new Error('Unproven frame timing')
+function followsFrame(state: FrameState, { frame, timeline }: { frame: Frame; timeline?: Timeline }) {
+  if (state.lastEnd === undefined || frame.pts === state.lastEnd) return true
+  if (!timeline || timeline.jitter === zero || state.denominator !== frame.denominator || state.numerator !== frame.numerator) return false
+  return withinTolerance((frame.pts - state.lastEnd) * frame.numerator * timeline.scale, timeline.jitter * frame.denominator)
+}
+
+function advanceFrame(state: FrameState, { frame, maxCount, timeline }: { frame: Frame; maxCount: number; timeline?: Timeline }) {
+  if (frame.duration <= zero || !followsFrame(state, { frame, timeline })) throw new Error('Unproven frame timing')
   state.first ??= frame.pts
   state.lastEnd = frame.pts + frame.duration
   state.numerator = frame.numerator
@@ -136,7 +142,7 @@ function checkVideoFrame(frame: Frame, { state, timeline }: { state: FrameState;
   const outputTick = frame.numerator * timeline.scale
   const millisecond = frame.denominator * timeline.scale / milliseconds
   const tolerance = outputTick < millisecond ? outputTick : millisecond
-  if (!withinTolerance(delta, tolerance) || !withinTolerance(length, tolerance)) throw new Error('Frame timeline mismatch')
+  if (!withinTolerance(delta, tolerance) || !withinTolerance(length, tolerance + timeline.jitter * frame.denominator)) throw new Error('Frame timeline mismatch')
 }
 
 function checkVideoDuration(state: FrameState, { frames, durationMs }: { frames: number; durationMs: number }) {
@@ -149,7 +155,7 @@ function checkVideoDuration(state: FrameState, { frames, durationMs }: { frames:
 function checkFrames(report: string, options: { frames: number; durationMs: number; timeline: Timeline }) {
   const state = emptyFrameState()
   for (const frame of decodedFrames(report)) {
-    advanceFrame(state, { frame, maxCount: options.frames })
+    advanceFrame(state, { frame, maxCount: options.frames, timeline: options.timeline })
     checkVideoFrame(frame, { state, timeline: options.timeline })
   }
   checkVideoDuration(state, options)
@@ -269,7 +275,7 @@ async function copyVerified(source: Asset, options: { path: string; signal: Abor
 export async function renderRecoveryVideo(source: Asset, options: RecoveryVideoOptions): Promise<{ mime: string } | null> {
   options.signal.throwIfAborted()
   if (!supportedOptions(source, options)) return null
-  const movie = await checkMovie(source, options.signal)
+  const movie = await checkMovie(source, { signal: options.signal, repaired: options.sourceBytesBeforeRepair !== undefined })
   const timing = expectedTiming(movie.timeline, options)
   const digest = await verifyDecoded(source, { ...movie, ...timing, signal: options.signal })
   await copyVerified(source, { path: options.output, signal: options.signal, digest })

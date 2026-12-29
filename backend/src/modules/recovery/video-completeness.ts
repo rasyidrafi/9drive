@@ -1,3 +1,4 @@
+import { presentationJitter } from './presentation-timing.js'
 import { unsafe } from '../compression/validate-io.js'
 import { checkDataReference, movieReader } from '../compression/validate-mp4.js'
 
@@ -162,12 +163,10 @@ function presentationIntervals(stts: Buffer, offsets?: Buffer): PresentationInte
 // WHY: Reordered samples must partition the intended interval, not hide edits.
 function provePresentation(intervals: PresentationInterval[], timing: Timeline) {
   intervals.sort((left, right) => left.start < right.start ? -1 : left.start > right.start ? 1 : 0)
-  let cursor = timing.start
-  for (const interval of intervals) {
-    if (interval.start !== cursor) unsafe()
-    cursor += interval.duration
-  }
-  if (cursor - timing.start !== timing.ticks) unsafe()
+  if (intervals[0]?.start !== timing.start) unsafe()
+  const jitter = presentationJitter(intervals, timing)
+  if (jitter === undefined) unsafe()
+  return jitter
 }
 
 function checkPresentation(reader: Reader, { boxes, timing, samples }: { boxes: Box[]; timing: Timeline; samples: number }) {
@@ -182,8 +181,8 @@ function checkPresentation(reader: Reader, { boxes, timing, samples }: { boxes: 
   const offsets = composition === undefined ? undefined : payload(reader.data, composition)
   if (offsets !== undefined) checkTiming(offsets, { samples })
   const intervals = presentationIntervals(stts, offsets)
-  provePresentation(intervals, timing)
-  return { scale: timing.scale, intervals }
+  const jitter = provePresentation(intervals, timing)
+  return { scale: timing.scale, intervals, jitter }
 }
 
 function checkSync(bytes: Buffer, samples: number) {
@@ -311,13 +310,14 @@ function checkStreams(reader: Reader, { roots, extents }: { roots: Box[]; extent
   return { ...presentation, audio: audio ? { duration: audio.duration, scale: movie.scale } : undefined }
 }
 
-export function assertCompleteRecoveryMovie(data: Buffer, { start, end }: Extent) {
+export function assertCompleteRecoveryMovie(data: Buffer, { start, end, repaired = false }: Extent & { repaired?: boolean }) {
   if (start < zero || end <= start) unsafe()
   const reader = movieReader(data, true)
   const roots = reader.parse(0, data.length)
   if (roots.some(box => !['mvhd', 'trak', 'udta', 'free'].includes(box.type))) unsafe()
   const extents: Extent[] = []
   const presentation = checkStreams(reader, { roots, extents })
+  if (presentation.jitter !== zero && (!repaired || presentation.audio !== undefined)) unsafe()
   checkPartition(extents, { start, end })
   return presentation
 }

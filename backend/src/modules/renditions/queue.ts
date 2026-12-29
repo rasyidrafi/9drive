@@ -74,8 +74,7 @@ export function setting(name: string, bounds: { fallback: number; min: number; m
 }
 
 export function maxInputBytes(kind: RenditionKind): number {
-  // WHY: Staging streams to disk. The compression module's in-memory limit does
-  // WHY: Keep the image bound aligned with the Sharp renderer.
+  // WHY: Bound direct worker inputs to the renderer's decode budget.
   return kind === 'image'
     ? setting('RENDITION_IMAGE_MAX_INPUT_BYTES', { fallback: IMAGE_INPUT_LIMIT_BYTES, min: 1, max: IMAGE_INPUT_LIMIT_BYTES })
     : setting('RENDITION_VIDEO_MAX_INPUT_BYTES', { fallback: DEFAULT_VIDEO_INPUT_LIMIT_BYTES, min: 1, max: MAX_VIDEO_INPUT_LIMIT_BYTES })

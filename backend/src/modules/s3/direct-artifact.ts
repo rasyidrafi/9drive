@@ -56,13 +56,14 @@ function mismatch(): never {
 }
 
 async function readbackTicket(store: Awaited<ReturnType<typeof storage>>, target: {
-  key: string; etag: string; version: string | null; expiresAt: Date | null
+  key: string; etag: string; version: string | null; expiresAt: Date | null; range?: string
 }): Promise<VerificationTicket> {
-  const command = new GetObjectCommand({ Bucket: store.bucket, Key: target.key, VersionId: target.version ?? undefined, IfMatch: target.etag })
+  const command = new GetObjectCommand({ Bucket: store.bucket, Key: target.key, VersionId: target.version ?? undefined, IfMatch: target.etag, Range: target.range })
   const url = signedStorageUrl(await getSignedUrl(store.client, command, {
-    ...signingWindow(target.expiresAt), signableHeaders: new Set(['if-match']),
+    ...signingWindow(target.expiresAt), signableHeaders: new Set(['if-match', 'range']),
   }))
-  if (!url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) mismatch()
+  const signed = url.searchParams.get('X-Amz-SignedHeaders')?.split(';')
+  if (!signed?.includes('if-match') || (target.range !== undefined && !signed.includes('range'))) mismatch()
   return { url: url.href, etag: target.etag }
 }
 
@@ -131,6 +132,15 @@ async function checkedGeneration(file: ArtifactSource, { options, store, checksu
     if (generation.etag !== options.archiveGeneration?.etag || generation.version !== options.archiveGeneration.version) mismatch()
   } else await requireArtifactGeneration(file, { ...options, ...generation })
   return generation
+}
+
+export async function signArtifactInput(file: ArtifactSource, options: Retrieval & { expiresAt: Date | null; range?: string }) {
+  const checksum = validate(file, options)
+  const store = await storage(file)
+  try {
+    const generation = await checkedGeneration(file, { options, store, checksum })
+    return await readbackTicket(store, { ...generation, key: options.key, range: options.range, expiresAt: options.expiresAt })
+  } finally { store.release() }
 }
 
 export async function verifyArtifactHead(file: ArtifactSource, options: Retrieval) {

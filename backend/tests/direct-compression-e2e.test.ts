@@ -156,6 +156,10 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         if (req.headers['if-match'] && (dated || req.headers['if-match'] !== etag(data))) return res.writeHead(412).end()
         if (req.method === 'GET' && req.headers['if-match'] === etag(data) &&
           url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) verifiedKeys.add(objectKey)
+        if (req.method === 'GET' && req.headers.range && objectKey.startsWith('.9drive-private/recovery-v1/')) {
+          const headers = url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
+          if (!headers.includes('range') || !headers.includes('if-match') || req.headers['if-match'] !== etag(data)) return res.writeHead(403).end()
+        }
         const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
         const start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1
         if (start > end) return res.writeHead(416).end()

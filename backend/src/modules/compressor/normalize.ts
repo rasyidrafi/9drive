@@ -46,7 +46,7 @@ async function convertMovie(source: Asset, options: CompressionEngineOptions & {
 
 async function convertImage(source: Asset, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {
   const { bytes, mime } = await normalizeImage(source, signal)
-  if (!savesEnough(source.size, BigInt(bytes.length))) return 'insufficient'
+  if (!bytes || !savesEnough(source.size, BigInt(bytes.length))) return 'insufficient'
   await writeFile(output, bytes, { flag: 'wx', mode: 0o600, signal })
   return { normalized: mime }
 }

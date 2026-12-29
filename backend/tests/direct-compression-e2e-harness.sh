@@ -9,6 +9,7 @@ case "${1:-compression}" in
   lossless) test_file=tests/direct-compression-e2e-lossless.test.ts ;;
   resume) test_file=tests/direct-compression-e2e-resume.test.ts ;;
   recovery) test_file=tests/recovery-direct-e2e.test.ts ;;
+  recovery-job) test_file=tests/recovery-job-db.test.ts ;;
   backfill) test_file=tests/recovery-backfill.test.ts ;;
   pending) test_file=tests/recovery-pending-verification.test.ts ;;
   ai-jobs) test_file=tests/ai/ai-jobs.test.ts; db=ai_job_test; db_env=AI_JOB_TEST_DATABASE_URL ;;

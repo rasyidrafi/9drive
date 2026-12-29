@@ -38,13 +38,14 @@ export function parseCompletion(metadata: unknown, sourceBytes: bigint) {
   const parsed = completion.safeParse(metadata)
   if (!parsed.success) return invalidResult()
   const { result, proof, format, detectedKind } = parsed.data
-  if ('mime' in result) return verifiedPresentation(parsed.data, sourceBytes)
+  const identity = { detectedFormat: format, detectedKind, detectedMimeType: presentationMime(format, detectedKind) }
+  if ('mime' in result) return { ...verifiedPresentation(parsed.data, sourceBytes), ...identity }
   if (proof !== undefined) return invalidResult()
   if (result.kind === 'UNCHANGED') {
     if (presentationMime(format, detectedKind) === undefined) return invalidResult()
-    return { outcome: 'NORMAL' as const }
+    return { outcome: 'NORMAL' as const, ...identity }
   }
   // WHY: All current workers must advertise the complete profile set before claiming.
   if (result.reason === 'RECOVERY_PROFILE_DISABLED' || result.reason === 'RECOVERY_PARTIAL_GIF_DISABLED') return invalidResult()
-  return { outcome: result.kind, reasonCode: result.reason }
+  return { outcome: result.kind, reasonCode: result.reason, ...identity }
 }

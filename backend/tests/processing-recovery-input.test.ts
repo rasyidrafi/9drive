@@ -4,6 +4,7 @@ import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import type { Response } from 'express'
 import type { ProcessingJob } from '@prisma/client'
 
 Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -11,7 +12,7 @@ Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', F
 const { prisma } = await import('../src/config/prisma.js')
 const { sourceVersion } = await import('../src/modules/media/version.js')
 const { encryptText } = await import('../src/utils/crypto.js')
-const { prepareSource, processingSource, registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
+const { prepareSource, processingSource, serveProviderInput, registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
 const { processingDir } = await import('../src/modules/workers/processing-store.js')
 const id = '00000000-0000-4000-8000-000000000001'
 const digest = 'a'.repeat(64)
@@ -27,6 +28,16 @@ async function fixture(run: (state: { current: FileFixture; restricted: boolean;
   const state = { current: file(), restricted: false, etag: '"etag-v1"', bytes: 3, heads: 0 }
   process.env.RENDITION_ROOT = root
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
+  const originalArtifact = prisma.privateArtifact.findFirst
+  Reflect.set(prisma.privateArtifact, 'findFirst', async ({ where }: any) => {
+    assert.equal(where.userId, state.current.userId)
+    assert.equal(where.accountId, state.current.connectedAccountId)
+    assert.equal(where.fileId, state.current.id)
+    assert.equal(where.bytes, 42n)
+    assert.equal(where.digest, digest)
+    assert.equal(where.deleteAfter, null)
+    return { objectKey: where.objectKey, verifiedEtag: '"etag-v1"', verifiedVersion: null }
+  })
   const encrypted = encryptText('fixture')
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async () => ({ region: 'us-east-1', endpoint: 'https://storage.example.test',
     forcePathStyle: true, bucket: 'fixture', accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted }))
@@ -47,6 +58,7 @@ async function fixture(run: (state: { current: FileFixture; restricted: boolean;
   try { await mkdir(processingDir(id), { recursive: true }); await run(state) }
   finally {
     discardPreviewCheck(id); send.mockRestore()
+    Reflect.set(prisma.privateArtifact, 'findFirst', originalArtifact)
     Reflect.set(prisma.file, 'findFirst', originalFile); Reflect.set(prisma.mediaRecoveryJob, 'findFirst', originalRecovery)
     Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
     if (oldRoot === undefined) delete process.env.RENDITION_ROOT; else process.env.RENDITION_ROOT = oldRoot
@@ -107,6 +119,17 @@ test('AI and people preview tickets require a current registered producer and ve
     registerPreviewCheck(id, async () => { if (!allowed) throw new Error('revoked') })
     const source = await processingSource(personJob)
     assert.deepEqual(source?.preview, preview)
+    let ticket: any
+    const res = { set: () => res, json: (value: unknown) => { ticket = value } } as unknown as Response
+    const serve = () => serveProviderInput(res, { job: personJob, check: async () => {} })
+    assert.equal(await serve(), true)
+    assert.equal(ticket.etag, state.etag)
+    assert.ok(new URL(ticket.url).searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match'))
+    ticket = undefined
+    state.etag = '"changed"'
+    await assert.rejects(serve, { code: 'ARTIFACT_STALE' })
+    assert.equal(ticket, undefined)
+    state.etag = '"etag-v1"'
     await check()
     allowed = false
     await assert.rejects(processingSource(personJob), /revoked/)

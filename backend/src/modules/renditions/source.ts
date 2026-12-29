@@ -5,18 +5,30 @@ import { abortable, abortFailure, changed, unavailable, type SourceFile, type So
 
 type Provider = ReturnType<typeof provider>
 type ObjectInfo = NonNullable<Awaited<ReturnType<Provider['inspect']>>>
+type Rejection = 'MISSING' | 'IDENTITY' | 'CHECKSUM' | 'DATED_GENERATION' | 'MEDIA_TYPE'
+
+function rejectSource(reason: Rejection): never {
+  console.warn('[renditions] Source inspection rejected:', reason)
+  throw changed()
+}
+
+function matchesIdentity(info: ObjectInfo, { file, total }: { file: SourceFile; total: bigint }) {
+  return info.id === file.providerFileId && info.size === total && typeof info.etag === 'string' && info.etag.length > 0
+}
+
 export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
   let info: Awaited<ReturnType<Provider['inspect']>>
   try {
     info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
   } catch {
     if (signal.aborted) throw abortFailure(signal)
+    console.warn('[renditions] Source inspection unavailable')
     throw unavailable()
   }
-  if (!info || info.id !== file.providerFileId || info.size !== total ||
-      typeof info.etag !== 'string' || !info.etag) throw changed()
-  if (!await matchesPublishedOutput(file, info)) throw changed()
-  if (!hasExpectedMimeType(info, file)) throw changed()
+  if (!info) rejectSource('MISSING')
+  if (!matchesIdentity(info, { file, total })) rejectSource('IDENTITY')
+  if (!await matchesPublishedOutput(file, info)) rejectSource(info.etag === '""' ? 'DATED_GENERATION' : 'CHECKSUM')
+  if (!hasExpectedMimeType(info, file)) rejectSource('MEDIA_TYPE')
   return info
 }
 

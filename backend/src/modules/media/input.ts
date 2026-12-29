@@ -7,6 +7,8 @@ import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { provider } from '../compression/provider.js'
 import { inspectVersion } from '../renditions/source.js'
 import { sourcePin } from '../s3/source-condition.js'
+import { pinnedRecoveryInput, recoveredPin } from './recovered-input.js'
+import { signArtifactInput, verifyArtifactHead } from '../s3/direct-artifact.js'
 import { signedInput } from '../workers/signed-input.js'
 import { checkLease } from './scheduler.js'
 import { databaseTime } from './scheduler-lease.js'
@@ -72,12 +74,22 @@ export async function inspectMediaSource(job: Job): Promise<string> {
   await assertOriginalPreviewAllowed(source)
   const info = await inspectVersion(source, {
     store: provider(source), total: source.sizeBytes, length: source.sizeBytes, signal: AbortSignal.timeout(SOURCE_INSPECTION_TIMEOUT_MS),
+  }).catch((error: unknown) => {
+    // WHY: A changed storage validator is an input failure. HTTP 409 tells the worker its lease is already gone.
+    if (error instanceof HttpError && error.code === 'RENDITION_SOURCE_CHANGED') {
+      throw new HttpError(HTTP.BAD_GATEWAY, 'MEDIA_INPUT_UNAVAILABLE', 'The storage source could not be verified.')
+    }
+    throw error
   })
   if (info.etag.length > MAX_SOURCE_ETAG_LENGTH) throw sourceChanged()
   return sourcePin(info, { digest: source.contentSha256 })
 }
 
 export async function verifyMediaSource(job: Job): Promise<void> {
+  if (recoveredPin(job.sourceEtag)) {
+    await verifyArtifactHead(job.file, await pinnedRecoveryInput(job.file, job.sourceEtag))
+    return
+  }
   if (job.sourceEtag === null || job.sourceEtag === '' || await inspectMediaSource(job) !== job.sourceEtag) throw sourceChanged()
 }
 
@@ -96,14 +108,28 @@ async function pinSource({ access, initial, etag }: { access: InputLease; initia
   })
 }
 
-export async function serveInput({ req, res }: { req: Request; res: Response }, access: InputLease): Promise<void> {
-  const first = await prisma.$transaction(tx => checkLease(tx, access))
-  await assertOriginalPreviewAllowed(first.file)
-  let range: string | undefined
-  try { range = selection(req.headers.range, first.file.sizeBytes) } catch (error) {
-    res.setHeader('Content-Range', `bytes */${first.file.sizeBytes}`)
+function requestedRange({ req, res }: { req: Request; res: Response }, size: bigint) {
+  try { return selection(req.headers.range, size) } catch (error) {
+    res.setHeader('Content-Range', `bytes */${size}`)
     throw error
   }
+}
+
+async function serveRecoveryInput(first: Job, { req, res, access }: { req: Request; res: Response; access: InputLease }) {
+  const artifact = await pinnedRecoveryInput(first.file, first.sourceEtag)
+  const range = requestedRange({ req, res }, BigInt(artifact.bytes))
+  const ticket = await signArtifactInput(first.file, { ...artifact, range, expiresAt: first.leaseExpiresAt })
+  const current = await prisma.$transaction(tx => checkLease(tx, access))
+  if (!sameSource(first, current) || current.sourceEtag !== first.sourceEtag) throw sourceChanged()
+  await pinnedRecoveryInput(current.file, current.sourceEtag)
+  res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
+}
+
+export async function serveInput({ req, res }: { req: Request; res: Response }, access: InputLease): Promise<void> {
+  const first = await prisma.$transaction(tx => checkLease(tx, access))
+  if (recoveredPin(first.sourceEtag)) return await serveRecoveryInput(first, { req, res, access })
+  await assertOriginalPreviewAllowed(first.file)
+  const range = requestedRange({ req, res }, first.file.sizeBytes)
   const etag = await inspectMediaSource(first)
   const pinned = await pinSource({ access, initial: first, etag })
   const ticket = await signedInput({ file: pinned.file, leaseExpiresAt: pinned.leaseExpiresAt, range, etag }).catch(() => null)

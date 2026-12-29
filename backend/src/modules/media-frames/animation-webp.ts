@@ -1,3 +1,4 @@
+import { EXTENDED, FIELD_BYTES, RIFF } from './webp-frame-input.js'
 import sharp from 'sharp'
 import { crc32, deflate } from 'node:zlib'
 import { promisify } from 'node:util'
@@ -9,11 +10,8 @@ const MAX_ICC_BYTES = 0x40_0000
 const MAX_ICC_TILE_PIXELS = 1_000_000
 const deflateAsync = promisify(deflate)
 const DEFAULT_DELAY_MS = 100
-const RIFF = { headerBytes: 8, tagBytes: 4, bodyOffset: 12 }
-const EXTENDED = { bytes: 10, reserved: 0xc1, animation: 2, alpha: 0x10, width: 4, height: 7 }
 const ANIMATION_BYTES = 6
 const FRAME = { headerBytes: 16, top: 3, width: 6, height: 9, delay: 12, flags: 15, reserved: 0xfc, replace: 2 }
-const FIELD_BYTES = 3
 
 function chunk(input: Buffer, at: number) {
   const start = at + RIFF.headerBytes
@@ -130,32 +128,6 @@ function recordFrame(state: WebpState, { frame, image: { alpha, pixels } }: { fr
     transparent: false, transparentIndex: 0, image: alpha ? Buffer.concat([alpha, pixels]) : pixels })
   state.duration += frame.duration
   state.count++
-}
-
-function webpChunk(tag: string, payload: Buffer): Buffer {
-  const result = Buffer.alloc(RIFF.headerBytes + payload.length + (payload.length & 1))
-  result.write(tag, 0, RIFF.tagBytes, 'ascii')
-  result.writeUInt32LE(payload.length, RIFF.tagBytes)
-  payload.copy(result, RIFF.headerBytes)
-  return result
-}
-
-// WHY: Decode one frame, without ICC; blend in the source colour space first.
-export function webpFrameInput(frame: Bounds & { image: Buffer }): Buffer {
-  const parts: Buffer[] = [Buffer.from('WEBP')]
-  if (frame.image.toString('ascii', 0, RIFF.tagBytes) === 'ALPH') {
-    const vp8x = Buffer.alloc(EXTENDED.bytes)
-    vp8x[0] = EXTENDED.alpha
-    vp8x.writeUIntLE(frame.width - 1, EXTENDED.width, FIELD_BYTES)
-    vp8x.writeUIntLE(frame.height - 1, EXTENDED.height, FIELD_BYTES)
-    parts.push(webpChunk('VP8X', vp8x))
-  }
-  parts.push(frame.image)
-  const body = Buffer.concat(parts)
-  const header = Buffer.alloc(RIFF.headerBytes)
-  header.write('RIFF', 0, RIFF.tagBytes, 'ascii')
-  header.writeUInt32LE(body.length, RIFF.tagBytes)
-  return Buffer.concat([header, body])
 }
 
 const PNG_CHUNK = { overhead: 12, tag: 4, payload: 8, afterIhdr: 33 }

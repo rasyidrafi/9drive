@@ -184,6 +184,8 @@ test.skipIf(!database)('direct S3 standalone worker repairs owner media without 
         await delay(250); job = await currentJob()
       }
       assert.equal(job.status, 'READY', `${job.stage}:${job.reasonCode} ${requests.map(r => r.method).join(",")}`); assert.equal(job.outcome, mime === 'image/gif' ? 'PARTIAL' : 'REPAIRED'); assert.equal(job.outputMime, mime); assert.ok(job.artifactKey)
+      assert.equal(job.detectedFormat, mime === 'video/mp4' ? 'bmff' : mime.slice('image/'.length))
+      assert.equal(job.detectedMimeType, mime)
       const candidates = [...objects.entries()].filter(([key]) => key.includes(job.artifactKey as string))
       assert.equal(candidates.length, 1)
       const artifact = candidates[0]?.[1]; assert.ok(artifact); assert.equal(sha(artifact), job.outputDigest); assert.equal(BigInt(artifact.length), job.outputBytes)

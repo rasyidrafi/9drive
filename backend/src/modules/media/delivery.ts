@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { processingObjectKey } from '../workers/processing-object.js'
+import { recoveredPin, thumbnailPresentationPin } from './recovered-input.js'
 import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { MediaJob } from '@prisma/client'
@@ -34,11 +35,11 @@ export async function assertThumbnailCurrent(file: ThumbnailSource): Promise<voi
   if (thumbnailVersion(current) !== thumbnailVersion(file)) throw staleThumbnail()
 }
 
-type JobSnapshot = Pick<MediaJob, 'id' | 'status' | 'outputKey' | 'outputBytes' | 'priority' | 'updatedAt'>
+type JobSnapshot = Pick<MediaJob, 'id' | 'status' | 'outputKey' | 'outputBytes' | 'priority' | 'updatedAt'> & { sourceEtag?: string | null }
 const INTERACTIVE_THUMBNAIL_PRIORITY = 100
 type Lookup = QueueSource & ThumbnailSource & {
   jobStatus: string | null; jobTask: string | null; jobSource: string | null
-  jobId: string | null; outputKey: string | null; outputBytes: number | null; priority: number | null; updatedAt: Date | null
+  jobId: string | null; sourceEtag: string | null; outputKey: string | null; outputBytes: number | null; priority: number | null; updatedAt: Date | null
 }
 
 // DESIGN: The joined job is only a hint; fall back to the exact key on identity mismatch.
@@ -49,7 +50,7 @@ export async function lookupThumbnail(userId: string, fileId: string) {
            f.mime_type AS mimeType, f.status, f.deleted_at AS deletedAt,
            f.thumbnailOverrideVersion, f.thumbnailOverrideSource,
            j.task AS jobTask, j.sourceVersion AS jobSource, j.status AS jobStatus,
-           j.id AS jobId, j.outputKey, j.outputBytes, j.priority, j.updatedAt
+           j.id AS jobId, j.sourceEtag, j.outputKey, j.outputBytes, j.priority, j.updatedAt
     FROM files f LEFT JOIN media_jobs j ON j.fileId = f.id AND j.userId = f.user_id
       AND j.profileVersion = ${profileVersion}
     WHERE f.id = ${fileId} AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL AND f.pending_sha256 IS NULL
@@ -59,7 +60,7 @@ export async function lookupThumbnail(userId: string, fileId: string) {
   const job = file.jobStatus === null ? null :
     file.jobTask === taskFor(file.mimeType) && file.jobSource === sourceVersion(file) &&
     file.jobId !== null && file.priority !== null && file.updatedAt !== null
-      ? { id: file.jobId, status: file.jobStatus, outputKey: file.outputKey, outputBytes: file.outputBytes, priority: file.priority, updatedAt: file.updatedAt }
+      ? { id: file.jobId, status: file.jobStatus, sourceEtag: file.sourceEtag, outputKey: file.outputKey, outputBytes: file.outputBytes, priority: file.priority, updatedAt: file.updatedAt }
       : undefined
   return { file, job }
 }
@@ -105,7 +106,13 @@ async function readOverride(file: QueueSource & ThumbnailSource, kind: 'thumbnai
     throw staleThumbnail()
   })
   await assertThumbnailCurrent(file)
+  await assertOriginalPreviewAllowed(file)
   return url
+}
+
+function matchesPresentation(job: JobSnapshot | null, pin: string | null) {
+  const source = job?.sourceEtag
+  return recoveredPin(source) ? source === pin : pin === null
 }
 
 // DESIGN: The caller must authorize both the active file and its preview capability.
@@ -118,19 +125,20 @@ export async function getOverridePoster(file: QueueSource & ThumbnailSource, ver
 }
 
 export async function getThumbnail(file: QueueSource & ThumbnailSource, snapshot?: JobSnapshot | null): Promise<string | null> {
-  await assertOriginalPreviewAllowed(file)
-  // WHY: Manual frames support more containers than automatic thumbnails.
-  if (activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
+  const pin = await thumbnailPresentationPin(file)
+  // WHY: Manual frames are generated from the original and must never bypass a repair.
+  if (pin === null && activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
   const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file) }
   const { artifact, job } = await thumbnailPublication({ identity, userId: file.userId, snapshot })
-  if (artifact) {
+  if (artifact && matchesPresentation(job, pin)) {
     const url = await signArtifactGet(file, artifact).catch((error: unknown) => {
       if (!artifactNeedsRepair(error)) throw error
       return null
     })
     await assertThumbnailCurrent(file)
+    if (await thumbnailPresentationPin(file) !== pin) throw staleThumbnail()
     if (url !== null) return url
   }
   if (job?.status === 'failed') {
@@ -147,7 +155,7 @@ type ThumbnailPublication = {
   userId: string; snapshot?: JobSnapshot | null
 }
 
-const thumbnailJobSelect = { id: true, status: true, outputKey: true, outputBytes: true, priority: true, updatedAt: true } as const
+const thumbnailJobSelect = { id: true, status: true, sourceEtag: true, outputKey: true, outputBytes: true, priority: true, updatedAt: true } as const
 
 async function thumbnailPublication(lookup: ThumbnailPublication): Promise<{ artifact: Artifact | null; job: JobSnapshot | null }> {
   const publication = await findThumbnailArtifact(lookup)

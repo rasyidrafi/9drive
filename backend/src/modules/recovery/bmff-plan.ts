@@ -1,3 +1,4 @@
+import { presentationJitter } from './presentation-timing.js'
 import { Readable } from 'node:stream'
 import { open, range } from '../compression/validate-io.js'
 import { checkDataReference, inspectMoov, movieReader } from '../compression/validate-mp4.js'
@@ -15,10 +16,8 @@ const unitRate = 0x10000
 const zero = 0n
 const bigOne = 1n
 const boxHeaderWide = BigInt(boxHeaderBytes)
-const wrapCount = 12n
 const wordBits = 32n
 const wrapModulus = bigOne << wordBits
-const wraps = wrapCount * wrapModulus
 const maxFrames = 200_000
 const wordMax = 0xffff_ffffn
 const narrowClockBytes = 20
@@ -41,8 +40,8 @@ const wideLanguageOffset = 32
 const narrowLanguageOffset = 20
 const maxResizableBox = 0xfffffff3
 const millisecondsPerSecond = 1000n
-const minimumHeaderMs = 289n
-const maximumHeaderMs = 290n
+const nanoClock = 1_000_000_000n
+const allTrackFlags = 15
 const maxTopBoxes = 32
 const extendedHeaderWide = 16n
 const maxFtypBytes = 1024n
@@ -93,27 +92,19 @@ function compositionOffsets(data: Buffer, { boxes, frames }: { boxes: Box[]; fra
   requireValue(offsets.length === frames)
   return offsets
 }
-function presentationStart(durations: bigint[], { offsets, total }: { offsets: bigint[]; total: bigint }) {
+function presentationStart(durations: bigint[], { offsets, total, scale }: { offsets: bigint[]; total: bigint; scale: bigint }) {
   let dts = zero
   const presentation = durations.map((duration, index) => {
     const offset = offsets.at(index)
     requireValue(offset !== undefined)
     const start = dts + offset
     dts += duration
-    return { start, end: start + duration }
+    return { start, duration }
   }).sort((left, right) => left.start < right.start ? -1 : left.start > right.start ? 1 : 0)
-  const start = presentation[0].start
-  requireValue(start >= zero)
-  let end = start
-  for (const frame of presentation) {
-    // WHY: The decode durations also prove that the presented intervals form a complete partition.
-    requireValue(frame.start === end)
-    end = frame.end
-  }
-  requireValue(end - start === total)
-  return start
+  requireValue(presentationJitter(presentation, { ticks: total, scale }) !== undefined)
+  return presentation[0].start
 }
-function timing(data: Buffer, boxes: Box[]) {
+function timing(data: Buffer, { boxes, scale }: { boxes: Box[]; scale: bigint }) {
   const stts = table(data, { box: one(boxes, 'stts'), width: boxHeaderBytes })
   const durations: bigint[] = []
   let total = zero
@@ -126,7 +117,7 @@ function timing(data: Buffer, boxes: Box[]) {
   }
   requireValue(durations.length > 0)
   const offsets = compositionOffsets(data, { boxes, frames: durations.length })
-  return { start: presentationStart(durations, { offsets, total }), total, frames: durations.length }
+  return { start: presentationStart(durations, { offsets, total, scale }), total, frames: durations.length }
 }
 function sampleSizes(data: Buffer, { boxes, frames }: { boxes: Box[]; frames: number }) {
   const sizes = bytes(data, one(boxes, 'stsz'))
@@ -223,13 +214,13 @@ function videoTable(reader: Reader, mdia: Box[]) {
   requireValue(entries.length === 1 && entries[0].type === 'avc1' && bytes(body, entries[0]).readUInt16BE(referenceOffset) === 1)
   return stbl
 }
-function readMovie(header: Buffer, repaired: boolean) {
+function readMovie(header: Buffer) {
   const rootSize = header.readUInt32BE(0)
   requireValue(rootSize === header.length && rootSize >= boxHeaderBytes && header.toString('latin1', wordBytes, boxHeaderBytes) === 'moov')
   const body = header.subarray(boxHeaderBytes)
   requireValue(inspectMoov(body).tracks === 1)
   const reader = movieReader(body, true)
-  const root = fields(reader.parse(0, body.length), repaired ? ['mvhd', 'trak', 'udta'] : ['mvhd', 'trak', 'udta', 'free'])
+  const root = fields(reader.parse(0, body.length), ['mvhd', 'trak', 'udta'])
   const movie = clock(body, one(root, 'mvhd'))
   const trackBox = one(root, 'trak')
   const track = fields(reader.children(trackBox), ['tkhd', 'edts', 'mdia'])
@@ -246,27 +237,32 @@ function readMovie(header: Buffer, repaired: boolean) {
   return { body, reader, root, movie, trackBox, track, tkhd, trackDuration, mediaBox, mdhdBox, mdhd, mediaClock, stbl }
 }
 type ParsedMovie = ReturnType<typeof readMovie>
-function validateShortHeaders({ movie, trackDuration, mediaClock, editDuration }: {
-  movie: ParsedMovie['movie']; trackDuration: bigint; mediaClock: ParsedMovie['mediaClock']; editDuration: bigint
-}) {
+function validateShortHeaders(parsed: ParsedMovie, editDuration: bigint) {
+  const { movie, trackDuration, mediaClock, tkhd } = parsed
   const shortClock = { scale: movie.scale, ticks: mediaClock.duration, mediaScale: mediaClock.scale }
-  requireValue(trackDuration === movie.duration && editDuration === movie.duration && withinTick(movie.duration, shortClock))
-  // WHY: Restrict this adapter to the observed short header, not unrelated duration errors.
-  requireValue(movie.duration * millisecondsPerSecond >= minimumHeaderMs * movie.scale && movie.duration * millisecondsPerSecond <= maximumHeaderMs * movie.scale)
+  if (movie.duration === trackDuration && movie.duration === editDuration && withinTick(movie.duration, shortClock)) return
+  // WHY: Some muxers round the outer movie clock up and truncate the edit or track to whole milliseconds.
+  const floor = mediaClock.duration * movie.scale / mediaClock.scale
+  requireValue(tkhd.readUInt32BE(0) === allTrackFlags && movie.scale === millisecondsPerSecond &&
+    movie.duration === floor + bigOne && trackDuration > zero && editDuration > zero &&
+    [floor, movie.duration].includes(trackDuration) && [floor, movie.duration].includes(editDuration))
 }
-function validateTimeline({ body, reader, movie, track, trackDuration, mediaClock, stbl }: ParsedMovie) {
-  const time = timing(body, stbl)
-  requireValue(time.total >= wraps && time.total < wraps + wrapModulus && time.total - wraps === mediaClock.duration)
+function validateTimeline(parsed: ParsedMovie) {
+  const { body, reader, movie, track, mediaClock, stbl } = parsed
+  const time = timing(body, { boxes: stbl, scale: mediaClock.scale })
+  const wrapped = time.total >= wrapModulus
+  requireValue(time.total % wrapModulus === mediaClock.duration)
+  if (wrapped) requireValue(mediaClock.scale === nanoClock)
   const editBox = one(track, 'edts')
   const edit = bytes(body, one(fields(reader.children(editBox), ['elst']), 'elst'))
   requireValue(edit.length === editBytes && edit.readUInt32BE(0) === 0 && edit.readUInt32BE(wordBytes) === 1 && edit.readUInt32BE(editRateOffset) === unitRate)
   const editDuration = BigInt(edit.readUInt32BE(boxHeaderBytes))
   const editStart = BigInt(edit.readInt32BE(editStartOffset))
   requireValue(editStart === time.start)
-  validateShortHeaders({ movie, trackDuration, mediaClock, editDuration })
+  validateShortHeaders(parsed, editDuration)
   const duration = (time.total * movie.scale + mediaClock.scale - bigOne) / mediaClock.scale
   requireValue(duration > zero && duration <= wordMax && withinTick(duration, { scale: movie.scale, ticks: time.total, mediaScale: mediaClock.scale }))
-  return { time, edit, duration }
+  return { time, edit, duration, wrapped }
 }
 function relocateOffsets(offsets: Buffer, { width, offsetDelta }: { width: number; offsetDelta: bigint }) {
   for (let pos = boxHeaderBytes; pos < offsets.length; pos += width) {
@@ -295,16 +291,17 @@ function writeHeader(header: Buffer, { parsed, total }: { parsed: ParsedMovie; t
   result.writeUInt32BE(result.length, 0)
   return result
 }
-function rebuild(header: Buffer, { media, offsetDelta, repaired }: { media: Extent; offsetDelta: bigint; repaired: boolean }) {
-  const parsed = readMovie(header, repaired)
-  const { time, edit, duration } = validateTimeline(parsed)
+function rebuild(header: Buffer, media: Extent) {
+  const parsed = readMovie(header)
+  const { time, edit, duration, wrapped } = validateTimeline(parsed)
+  const offsetDelta = BigInt(header.length + (wrapped ? mdhdExpansionBytes : 0))
   const { offsets, width } = partition(parsed.body, { boxes: parsed.stbl, media, frames: time.frames })
   bytes(parsed.body, one(parsed.root, 'mvhd')).writeUInt32BE(Number(duration), clockDurationOffset)
   parsed.tkhd.writeUInt32BE(Number(duration), trackDurationOffset)
   edit.writeUInt32BE(Number(duration), boxHeaderBytes)
   relocateOffsets(offsets, { width, offsetDelta })
-  const result = writeHeader(header, { parsed, total: time.total })
-  return { header: result, frames: time.frames, durationMs: Number(time.total) * Number(millisecondsPerSecond) / Number(parsed.mediaClock.scale) }
+  const result = wrapped ? writeHeader(header, { parsed, total: time.total }) : header
+  return { header: result, adapter: wrapped ? 'bmff-mdhd-v0-wrap' : 'bmff-final-moov', frames: time.frames, durationMs: Number(time.total) * Number(millisecondsPerSecond) / Number(parsed.mediaClock.scale) }
 }
 
 type TopBox = { type: string; start: bigint; end: bigint; data: bigint; repaired?: boolean }
@@ -410,11 +407,10 @@ async function buildPlan(source: Asset, signal: AbortSignal) {
   const insertion = ftyp.end
   const input = await range(source, { start: moov.start, end: moov.end - bigOne, signal })
   input.writeUInt32BE(input.length, 0)
-  const offsetDelta = BigInt(input.length + mdhdExpansionBytes)
   let result: ReturnType<typeof rebuild>
-  try { result = rebuild(input, { media: { start: mdat.data, end: mdat.end }, offsetDelta, repaired: true }) }
+  try { result = rebuild(input, { start: mdat.data, end: mdat.end }) }
   catch { invalid() }
-  return { asset: virtualAsset(source, { signal, moov, header: result.header, insertion }), adapter: 'bmff-mdhd-v0-12-wrap', frames: result.frames, durationMs: result.durationMs }
+  return { asset: virtualAsset(source, { signal, moov, header: result.header, insertion }), adapter: result.adapter, frames: result.frames, durationMs: result.durationMs }
 }
 
 export async function planBmffRecovery(source: Asset, signal: AbortSignal): Promise<{ asset: Asset; adapter: string; frames: number; durationMs: number } | null> {

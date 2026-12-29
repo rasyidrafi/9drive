@@ -2,30 +2,14 @@ import { Prisma, type File } from '@prisma/client'
 import { artifactNeedsRepair } from '../s3/direct-artifact.js'
 import { recoverySourceFence } from './job.js'
 import type { Request, Response } from 'express'
-import { recoveryDeliveryEnabled } from '../../config/recovery.js'
+import { lookupRecoveryPresentation } from './lookup.js'
 import { prisma } from '../../config/prisma.js'
 import { HTTP } from '../../utils/http-status.js'
 import { sourceVersion } from '../media/version.js'
 import { resolvePreview } from '../renditions/session.js'
-import { artifactPattern, recoveryPublication, type RecoveryPublication } from './publication.js'
+import { artifactPattern, type RecoveryPublication } from './publication.js'
 
-export async function lookupRecoveryPresentation(file: File): Promise<RecoveryPublication | undefined> {
-  if (!recoveryDeliveryEnabled() || file.contentSha256 === null || file.contentSha256 === '' || file.pendingSha256 !== null) return undefined
-  const job = await prisma.mediaRecoveryJob.findFirst({
-    where: {
-      userId: file.userId, fileId: file.id, sourceVersion: sourceVersion(file), sourceSha256: file.contentSha256,
-      status: 'READY', artifactKey: { not: null }, outcome: { in: ['NORMAL', 'REPAIRED', 'PARTIAL'] },
-      file: {
-        id: file.id, userId: file.userId, provider: file.provider, connectedAccountId: file.connectedAccountId,
-        providerFileId: file.providerFileId, checksum: file.checksum, sizeBytes: file.sizeBytes, mimeType: file.mimeType,
-        status: 'active', deletedAt: null, pendingSha256: null, contentSha256: file.contentSha256,
-        connectedAccount: { status: 'connected' }, user: { status: 'active' },
-      },
-    },
-    orderBy: [{ policyVersion: 'desc' }, { completedAt: 'desc' }],
-  })
-  return job === null ? undefined : recoveryPublication(job)
-}
+export { lookupRecoveryPresentation }
 
 function samePublication(original: RecoveryPublication, current: RecoveryPublication | undefined) {
   return current !== undefined && current.artifactKey === original.artifactKey && current.outputDigest === original.outputDigest &&

@@ -32,10 +32,20 @@ test.skipIf(!testDatabase)('recovery publication is visible to a fenced legacy w
     await prisma.$transaction(tx => enqueueRecoveryInTransaction(tx, { file, enabled: true }))
     const claim = await claimRecoveryJob(15_000)
     assert.ok(claim)
+    const oldJob = await prisma.mediaJob.create({ data: { fileId: file.id, userId: owner.id, sourceVersion: claim.job.sourceVersion,
+      task: 'image.thumbnail', profileVersion: 1, status: 'leased', attempt: 2, sourceEtag: '"source"', leaseHash: 'e'.repeat(64),
+      leaseExpiresAt: new Date(Date.now() + 30000) } })
     await prisma.$transaction(async tx => {
       assert.equal(await requiresRecoveryPresentation(file, tx), false)
       assert.equal(await finishRecoveryJob(claim, { kind: 'terminal', outcome: 'REPAIRED', artifactKey: 'b'.repeat(64),
-        outputDigest: 'c'.repeat(64), outputMime: 'image/png', outputBytes: 10n }), true)
+        outputDigest: 'c'.repeat(64), outputMime: 'image/gif', outputBytes: 11n }), true)
+      const requeued = await tx.mediaJob.findUniqueOrThrow({ where: { id: oldJob.id } })
+      assert.equal(requeued.status, 'queued')
+      assert.equal(requeued.leaseHash, null)
+      assert.equal(requeued.attempt, 0)
+      assert.equal(requeued.sourceEtag, null)
+      const { thumbnailInput } = await import('../src/modules/media/recovered-input.js')
+      assert.deepEqual(await thumbnailInput(file, tx), { bytes: 11n, pin: `recovery:${'b'.repeat(64)}:${'c'.repeat(64)}` })
       await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
       assert.equal(await requiresRecoveryPresentation(file, tx), true)
     }, { isolationLevel: 'ReadCommitted' })

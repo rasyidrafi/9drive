@@ -55,3 +55,36 @@ test('rejects unsupported, truncated, over-budget and aborted inputs without an 
     assert.equal(await readFile(output, 'utf8'), 'keep')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
+
+test('checks every animation tile, repairs RIFF size and preserves timing and alpha', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'recovery-animated-webp-'))
+  try {
+    const { renderPresentation } = await import('../src/modules/recovery/presentation.js')
+    const width = 64, height = 32
+    const pixels = Buffer.alloc(width * height * 4 * 3)
+    for (let index = 0; index < pixels.length; index += 4) {
+      pixels[index] = Math.floor(index / (width * height * 4)) * 80
+      pixels[index + 1] = index % 255
+      pixels[index + 2] = 133
+      pixels[index + 3] = index % 9 === 0 ? 80 : 255
+    }
+    const input = await sharp(pixels, { raw: { width, height: height * 3, channels: 4, pageHeight: height } })
+      .webp({ quality: 78, alphaQuality: 100, loop: 2, delay: [80, 120, 220] }).toBuffer()
+    const signal = AbortSignal.timeout(30_000)
+    const output = join(dir, 'output')
+    assert.deepEqual(await renderPresentation({ ...asset(input), mimeType: 'image/webp' }, { output, signal }), { kind: 'UNCHANGED' })
+    assert.deepEqual(await readFile(output), input)
+    const broken = Buffer.from(input)
+    broken.writeUInt32LE(1, 4)
+    const repaired = join(dir, 'repaired')
+    assert.deepEqual(await renderPresentation(asset(broken), { output: repaired, signal }), { kind: 'REPAIRED', mime: 'image/webp' })
+    assert.deepEqual(await readFile(repaired), input)
+    const damaged = Buffer.from(input)
+    const last = damaged.lastIndexOf('VP8 ')
+    assert.ok(last > damaged.lastIndexOf('ANMF'))
+    damaged.fill(0, last + 8)
+    const rejected = join(dir, 'rejected')
+    await assert.rejects(renderRecoveryImage(asset(damaged), { output: rejected, format: 'webp', signal }))
+    await assert.rejects(readFile(rejected))
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}, 30_000)

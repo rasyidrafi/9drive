@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Readable } from 'node:stream'
+import { presentationJitter } from '../src/modules/recovery/presentation-timing.js'
 import { planBmffRecovery } from '../src/modules/recovery/bmff-plan.js'
 import type { Asset } from '../src/modules/compression/validate.js'
 
@@ -216,6 +217,49 @@ describe('BMFF overflow recovery planner', () => {
     data.writeInt32BE(-(step - 1), ctts + 24)
     const plan = await planBmffRecovery(asset(data), signal())
     expect(plan?.durationMs).toBe(Number(changed) / 1_000_000)
+  })
+  test('proves another wrapped nanosecond clock with reordered, rounded display times', async () => {
+    const base = fixture()
+    const moov = base.lastIndexOf('moov') - 4
+    const data = Buffer.concat([base.subarray(0, moov), Buffer.alloc(60), base.subarray(moov)])
+    const count = 992
+    const total = (12n << 32n) + 3_626_614_000n
+    const delta = Number(total / BigInt(count))
+    const residual = Number(total % BigInt(count))
+    data.writeUInt32BE(count + 8, data.indexOf('mdat') - 4)
+    data.writeUInt32BE(3627, data.indexOf('mvhd') + 20)
+    data.writeUInt32BE(15, data.indexOf('tkhd') + 4)
+    data.writeUInt32BE(3626, data.indexOf('tkhd') + 24)
+    data.writeUInt32BE(3626, data.indexOf('elst') + 12)
+    data.writeUInt32BE(Number(total % (1n << 32n)), data.indexOf('mdhd') + 20)
+    u32(count - residual, delta, residual, delta + 1).copy(data, data.indexOf('stts') + 12)
+    u32(1, delta + 55_611, 1, -delta, count - 2, 0).copy(data, data.indexOf('ctts') + 12)
+    data.writeUInt32BE(count, data.indexOf('stsc') + 16)
+    data.writeUInt32BE(count, data.indexOf('stsz') + 12)
+    const plan = await planBmffRecovery(asset(data), signal())
+    expect(plan?.frames).toBe(count)
+    if (!plan) throw new Error('missing plan')
+    const output = await read(plan.asset)
+    expect(output.readBigUInt64BE(output.indexOf('mdhd') + 28)).toBe(total)
+    expect(output.readUInt32BE(output.indexOf('ctts') + 16)).toBe(delta + 55_611)
+    expect(output.readUInt32BE(output.indexOf('elst') + 12)).toBe(Number((total + 999_999n) / 1_000_000n))
+    data.writeUInt32BE(3625, data.indexOf('elst') + 12)
+    expect(await planBmffRecovery(asset(data), signal())).toBeNull()
+  })
+  test('permits exact VFR but rejects drift, duplicates, missing intervals and sub-frame cuts', () => {
+    const timing = { scale: 1_000_000n, ticks: 200_000n }
+    const cadence = (starts: number[]) => starts.map(start => ({ start: BigInt(start), duration: 40_000n }))
+    expect(presentationJitter([{ start: 0n, duration: 1n }, { start: 1n, duration: 199_999n }], timing)).toBe(0n)
+    expect(presentationJitter(cadence([0, 40_056, 80_000, 120_000, 160_000]), timing)).toBe(250n)
+    for (const starts of [
+      [0, 40_200, 80_400, 120_200, 160_000],
+      [0, 40_000, 40_000, 120_000, 160_000],
+      [0, 40_000, 120_000, 160_000],
+      [0, 40_000, 80_000, 120_000, 160_251],
+      [-1, 40_000, 80_000, 120_000, 160_000],
+    ]) expect(presentationJitter(cadence(starts), timing)).toBeUndefined()
+    const fast = [{ start: 0n, duration: 1000n }, { start: 1011n, duration: 1000n }]
+    expect(presentationJitter(fast, { scale: timing.scale, ticks: 2000n })).toBeUndefined()
   })
   test('rounds the restored movie duration up so the final frame is not trimmed', async () => {
     const data = fixture()

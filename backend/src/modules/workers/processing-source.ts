@@ -9,7 +9,7 @@ import { sourceVersion } from '../media/version.js'
 import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { inspectVersion } from '../renditions/source.js'
 import { changed } from '../renditions/source-provider.js'
-import { signArtifactGet, verifyArtifactHead } from '../s3/direct-artifact.js'
+import { signArtifactInput, verifyArtifactHead } from '../s3/direct-artifact.js'
 import { processingDir } from './processing-store.js'
 import { sourcePin } from '../s3/source-condition.js'
 import { offerInput } from './signed-input.js'
@@ -94,9 +94,9 @@ export async function serveProviderInput(res: Response, options: { job: Processi
   if (!source) return false
   const checkSource = async () => { await check(); if (!await processingSource(job)) throw changed() }
   if (source.preview) {
-    const url = await signArtifactGet(source.file, { ...source.preview, expiresAt: job.leaseExpiresAt })
+    const ticket = await signArtifactInput(source.file, { ...source.preview, expiresAt: job.leaseExpiresAt })
     await checkSource()
-    res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json({ url })
+    res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
   } else await offerInput(res, { ...source, check: checkSource })
   return true
 }
