@@ -1,4 +1,4 @@
-import { GetObjectCommand } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import type { File } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
@@ -105,6 +105,10 @@ type SigningOptions = {
 async function signPlaybackUrl(key: string, { config, expiresIn, trust }: SigningOptions) {
   const { client, release } = acquireS3Client(config)
   try {
+    // WHY: Chrome aborts demuxing when a provider returns ETag "" across range reads,
+    // WHY: so fail closed to the HLS/proxy path instead of a Direct stream that cannot play.
+    const head = await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }))
+    if (head.ETag === undefined || head.ETag === '' || head.ETag === '""') return undefined
     const signed = await getSignedUrl(
       client,
       new GetObjectCommand({ Bucket: config.bucket, Key: key, ResponseCacheControl: 'private, no-store' }),

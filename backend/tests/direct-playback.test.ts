@@ -1,5 +1,6 @@
-import { onTestFinished, test } from 'bun:test'
+import { onTestFinished, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, {
   DATABASE_URL: 'mysql://test:test@localhost/test',
@@ -12,6 +13,13 @@ async function loadServices() {
   const { encryptText } = await import('../src/utils/crypto.js')
   const { prisma } = await import('../src/config/prisma.js')
   const direct = await import('../src/modules/renditions/direct.js')
+  // WHY: Direct signing now HEADs the object first; default to a usable ETag so
+  // WHY: signing tests stay hermetic. ETag-failure tests override this stub.
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    return { ETag: '"abc123"' }
+  }) as never)
+  onTestFinished(() => send.mockRestore())
   const config = {
     id: 's3-config',
     userId: 'owner',
@@ -186,6 +194,26 @@ test('directPlaybackUrl verifies the signed URL host and validates expiry bounds
   for (const invalid of ['0', '-1', 'abc', '1.5']) {
     process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS = invalid
     assert.equal(await directPlaybackUrl(video), undefined, invalid)
+  }
+})
+
+test('directPlaybackUrl fails closed when the provider returns no usable ETag', async () => {
+  const { directPlaybackUrl, config } = await loadServices()
+  configurePlayback()
+  await withConfig(() => config)
+  for (const etag of ['""', '', undefined]) {
+    const send = spyOn(S3Client.prototype, 'send').mockImplementation((async () => ({ ETag: etag })) as never)
+    try {
+      assert.equal(await directPlaybackUrl(video), undefined, String(etag))
+    } finally {
+      send.mockRestore()
+    }
+  }
+  const failing = spyOn(S3Client.prototype, 'send').mockImplementation(async () => { throw new Error('head failed') })
+  try {
+    assert.equal(await directPlaybackUrl(video), undefined)
+  } finally {
+    failing.mockRestore()
   }
 })
 
