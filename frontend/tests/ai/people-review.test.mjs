@@ -905,7 +905,7 @@ test('ignoring and restoring a face in the People inspector does not restart the
         person: { id: face.id, name: ignored ? null : 'Ada', profileId: face.profileId, revision, ignored } }
       const detections = [{ box: { box, score, label: 'Face' }, isFace: true, frames: [frame] }]
       const model = { modelId: 'model', modelRevision: 'v1' }
-      return Response.json({ tasks: [{ task, jobs: [{ ...model, id: 'face-job', task, status: 'completed',
+      return Response.json({ tasks: [{ task, jobs: [{ ...model, id: 'face-job', task, status: 'completed', isVideo: true,
         resultId: 'faces', multiFrame: true, updatedAt: date, output: { detections }, published: { ...model, completedAt: date } }] }] })
     }
     return new Response(null, { status: 404 })
@@ -925,7 +925,7 @@ test('ignoring and restoring a face in the People inspector does not restart the
   const inspector = document.querySelector('aside.media-details')
   const button = (text, scope = inspector) => [...scope.querySelectorAll('button')].find(control => control.textContent === text)
   await click(button('AI results'))
-  await click(button('Face & object detection'))
+  assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'true')
   const expectPreview = (time, paused) => {
     assert.ok(video() === player, 'the original video element stays mounted')
     assert.equal(player.getAttribute('src'), source)

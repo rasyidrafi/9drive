@@ -8,6 +8,7 @@ import './style.css'
 import './layouts/window-overlay.css'
 import { watchWindowOverlay } from './layouts/window-overlay'
 import { removeLegacyCredentials } from './lib/auth'
+import { registerServiceWorker } from './lib/service-worker-updates'
 import { watchThumbnailSession } from './lib/thumbnail-session'
 
 try {
@@ -17,6 +18,9 @@ try {
 }
 const stopThumbnails = watchThumbnailSession()
 if (import.meta.hot) import.meta.hot.dispose(stopThumbnails)
+
+const stopServiceWorker = registerServiceWorker()
+if (import.meta.hot) import.meta.hot.dispose(stopServiceWorker)
 
 let stopMediaMetrics: (() => void) | undefined
 let mediaMetricsDisposed = false

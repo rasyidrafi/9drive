@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, ScanFace, Layers, Eye, EyeOff, Captions } from 'lucide-react'
 import { useToast } from '@/components/ui/toast'
 import { formatDate } from '@/lib/api'
@@ -159,20 +159,30 @@ const mergedDetectionId = 'merged-face-object-detections'
 
 function MergedDetectionSection({ rows, now, overlay, onChange, refreshing }: { rows: TaskSection[]; now: number; overlay: Overlay; onChange: () => void; refreshing: boolean }) {
   const { playable, setEnabled } = useTimedDetections()
-  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState<boolean>()
   const jobs = useMemo(() => rows.filter(row => row.task === objectDetectionTask || row.task === faceAnalysisTask)
     .flatMap(row => row.jobs), [rows])
   const groups = useMemo(() => jobs.flatMap(job => job.output && 'detections' in job.output && job.resultId !== null
     ? job.output.detections : []), [jobs])
   const published = jobs.filter(job => job.output && 'detections' in job.output && job.resultId !== null)
+  const open = expanded ?? published.some(job => job.isVideo)
   const showing = overlay.active === mergedDetectionId
+  const activated = useRef(false)
+  // WHY: Match the manual open so timeline markers appear without a click; boxes stay hidden until a Show action.
+  useEffect(() => {
+    if (!open || activated.current || !playable || !published.length) return
+    activated.current = true
+    setEnabled(false)
+    overlay.select(mergedDetectionId)
+  }, [open, playable, published.length, overlay, setEnabled])
   function toggle() {
     if (open && showing) overlay.select(null)
     if (!open && playable && published.length) {
+      activated.current = true
       setEnabled(false)
       overlay.select(mergedDetectionId)
     }
-    setOpen(!open)
+    setExpanded(!open)
   }
   return <section>
     <MergedDetectionHeader jobs={jobs} now={now} open={open} toggle={toggle} />

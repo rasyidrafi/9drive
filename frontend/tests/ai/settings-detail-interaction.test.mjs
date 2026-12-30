@@ -1096,11 +1096,41 @@ function resultJob(task, output, fields = {}) {
   const id = fields.id ?? task
   const now = '2026-01-01T00:00:00Z'
   const modelId = fields.modelId ?? 'model/current'
-  return { id, task, output, modelId, modelRevision: 'v1', status: output ? 'completed' : 'leased', updatedAt: now,
+  return { id, task, output, modelId, modelRevision: 'v1', status: output ? 'completed' : 'leased', updatedAt: now, isVideo: false,
     profileId: task === 'face.analysis' || task === 'image.embedding' ? id : null,
     resultId: output ? `${id}:result` : null, multiFrame: false,
     published: output ? { modelId, modelRevision: 'v1', completedAt: now, taxonomyVersion: 1 } : null, ...fields }
 }
+
+test('published video detections open by default, register markers with boxes hidden, and stay closed after a manual collapse', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const { TimedDetectionsProvider, TimedOverlay, useTimedDetections } = await vite.ssrLoadModule('/src/components/drive/timed-detections.tsx')
+  const frame = { frameIndex: 0, timestampMs: 1234, score: 0.9, box: [0.2, 0.3, 0.6, 0.7] }
+  const task = 'face.analysis'
+  globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [
+    resultJob(task, { detections: [detection(detectedFace, [frame])] }, { isVideo: true, multiFrame: true }),
+  ] }] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  let observed
+  function Observe() { observed = useTimedDetections(); return null }
+  await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: true },
+    createElement(Observe), createElement(TimedOverlay, { timestampMs: frame.timestampMs }), createElement(FileImageTasks, { fileId: 'video' }))))
+  const header = button('Face & object detection')
+  assert.equal(header.getAttribute('aria-expanded'), 'true')
+  assert.match(container.textContent, /Detected across 1 frame/)
+  assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Face', frame.timestampMs]])
+  assert.equal(observed.enabled, false)
+  assert.ok(container.querySelector('[data-testid="timed-overlay"]') === null)
+  await act(async () => container.querySelector('[aria-label="Show Face at Frame 1 · 1.234 s"]').click())
+  assert.equal(observed.seek?.timestampMs, frame.timestampMs)
+  assert.equal(observed.enabled, true)
+  assert.equal(container.querySelector('[data-testid="timed-overlay"]').textContent, 'Face')
+  await act(async () => header.click())
+  assert.equal(header.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(observed.markers, [])
+  await act(async () => container.querySelector('[aria-label="Refresh results"]').click())
+  assert.equal(header.getAttribute('aria-expanded'), 'false')
+})
 
 test('OCR and faces share one overlay and classification displays scores without explanatory copy', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
@@ -1263,14 +1293,15 @@ for (const video of [true, false]) {
       detection({ ...detectedFace, score: 0.85 }, [frame(2, 5000), frame(1, 2000)])]
     const task = 'face.analysis'
     globalThis.fetch = async () => Response.json({ tasks: [{ task, jobs: [
-      resultJob(task, { detections }, { multiFrame: true }),
+      resultJob(task, { detections }, { multiFrame: true, isVideo: video }),
     ] }] })
     container = document.createElement('div'); document.body.append(container); root = createRoot(container)
     let observed
     function Observe() { observed = useTimedDetections(); return null }
     await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video },
       createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
-    await act(async () => button('Face & object detection').click())
+    if (!video) await act(async () => button('Face & object detection').click())
+    assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'true')
     const times = []
     for (const show of container.querySelectorAll('button[aria-label^="Show Face at"]')) {
       await act(async () => show.click())

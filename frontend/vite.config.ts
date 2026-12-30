@@ -9,6 +9,10 @@ export default defineConfig(({ mode }) => ({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      // WHY: Manual registration in src/lib/service-worker-updates.ts needs
+      // updateViaCache 'none' plus a periodic /sw.js re-check; the injected
+      // script registers once and can be answered from the HTTP cache.
+      injectRegister: false,
       includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: '9Drive',
