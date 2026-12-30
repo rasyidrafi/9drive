@@ -1,3 +1,5 @@
+import { validationFingerprint } from './worker-proof.js'
+import { sourcePin } from '../s3/source-condition.js'
 import { requestQuotaRefresh } from '../s3/quota-holds.js'
 import type { CompressionJob, CompressionObject, File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
@@ -66,6 +68,17 @@ async function retireOriginal(storage: JournalStorage, { row, job }: { row: Comp
     id: job.file.providerFileId, etag: job.outputEtag, size: job.file.sizeBytes, sha256: job.file.contentSha256,
   })
   verifyObject(output, { size: job.file.sizeBytes, checksum: job.file.checksum, etag: job.outputEtag })
+  if (row.etag?.startsWith('modified:')) {
+    const digest = row.etag.split(':')[2]
+    if (!digest || job.workerProof !== validationFingerprint({ ...job, file: { contentSha256: digest } }, job.outputEtag) || job.sourceEtag !== row.etag || job.originalBytes !== row.bytes ||
+      job.sha256 !== job.file.contentSha256 || job.file.pendingSha256 != null) conflict()
+    const source = await storage.store.inspect(storage.context, row.objectId)
+    if (!source) return true
+    if (hasValue(source.versionId) || source.size !== row.bytes || source.modifiedMs === undefined ||
+      sourcePin(source, { digest }) !== row.etag) conflict()
+    await storage.store.removeDated(storage.context, { id: row.objectId, modifiedMs: source.modifiedMs, size: source.size })
+    return true
+  }
   return await removeUnreferenced(storage, row)
 }
 

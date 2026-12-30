@@ -1,5 +1,4 @@
 import { requestVerification } from '../uploads/verification-admission.js'
-import { requireStorageEtag } from '../s3/direct-requirements.js'
 import { validationFingerprint } from './worker-proof.js'
 import { HTTP } from '../../utils/http-status.js'
 import { type CompressionJob, Prisma } from '@prisma/client'
@@ -69,7 +68,6 @@ async function prepareReplacement(job: Job) {
   if (!hasValue(job.sourceEtag) || !hasValue(job.outputEtag) || !hasValue(contentSha256)) conflict()
   const original = await inspectSource(job)
   await current(job).requireUnversioned(job.file)
-  requireStorageEtag(original.etag)
   const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? original.verifiedSha256
   if (!hasValue(originalSha256)) throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_SOURCE_HASH_REQUIRED', 'A verified source hash is required for replacement.')
   const output = await inspectOutput(job)

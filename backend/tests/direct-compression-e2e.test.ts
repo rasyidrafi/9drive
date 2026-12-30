@@ -167,7 +167,12 @@ test.skipIf(!database)('browser upload and external compressor publish through d
           datedReads.add(objectKey)
         }
         if (req.headers['if-match'] && (dated || req.headers['if-match'] !== etag(data))) return res.writeHead(412).end()
-        if (req.method === 'DELETE') { objects.delete(objectKey); return res.writeHead(204).end() }
+        if (req.method === 'DELETE') {
+          if (dated && (req.headers['x-amz-if-match-last-modified-time'] !== lastModified ||
+            req.headers['x-amz-if-match-size'] !== String(data.length))) return res.writeHead(412).end()
+          objects.delete(objectKey)
+          return res.writeHead(204).end()
+        }
         if (req.method === 'GET' && req.headers['if-match'] === etag(data) &&
           url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) verifiedKeys.add(objectKey)
         if (req.method === 'GET' && req.headers.range && objectKey.startsWith('.9drive-private/recovery-v1/')) {
@@ -401,7 +406,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     await checkIntegrity?.()
     if (datedSources) {
       assert.ok(datedReads.size >= cases.length)
-      assert.deepEqual(datedReads, new Set([...datedKeys].filter(key => objects.has(key))))
+      for (const key of datedKeys) if (objects.has(key)) assert.ok(datedReads.has(key))
       console.log('Dated S3 sources verified on external workers')
     }
     if (ui && workers && !lossless) {

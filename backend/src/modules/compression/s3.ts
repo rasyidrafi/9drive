@@ -61,9 +61,19 @@ export async function requireUnversioned(file: StorageContext): Promise<void> {
 
 export async function remove(file: StorageContext, { id, etag }: ObjectVersion): Promise<void> {
   if (typeof etag !== 'string' || etag === '') throw new Error('A conditional S3 delete requires an ETag.')
+  await deleteConditional(file, { Key: id, IfMatch: etag })
+}
+
+export async function removeDated(file: StorageContext, { id, modifiedMs, size }: { id: string; modifiedMs: number; size: bigint }) {
+  await deleteConditional(file, { Key: id, IfMatchLastModifiedTime: new Date(modifiedMs), IfMatchSize: Number(size) })
+}
+
+type DeleteCondition = { Key: string } & ({ IfMatch: string } | { IfMatchLastModifiedTime: Date; IfMatchSize: number })
+
+async function deleteConditional(file: StorageContext, condition: DeleteCondition) {
   await withS3(file, async ({ bucket, client }) => {
     try {
-      const response = await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: id, IfMatch: etag }))
+      const response = await client.send(new DeleteObjectCommand({ Bucket: bucket, ...condition }))
       if (responseStatus(response) === HTTP.NOT_FOUND) return
       assertSuccess(response, 'The S3 object could not be deleted.')
     } catch (error) {
