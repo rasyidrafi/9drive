@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, mock, test } from 'bun:test'
 import { DIGEST, JOB_ID, file, receiptDispatch, signal } from './receipt-preview-fixture.js'
 
 Object.assign(process.env, {
@@ -8,10 +8,40 @@ Object.assign(process.env, {
 })
 const { prisma } = await import('../../src/config/prisma.js')
 const { sourceVersion } = await import('../../src/modules/media/version.js')
+const recovered = await import('../../src/modules/media/recovered-input.js')
+const restrictions = await import('../../src/modules/recovery/restrictions.js')
+let cropInputResult: { pin: string | null; bytes: number; mime: string; artifact?: unknown } =
+  { pin: null, bytes: 100, mime: 'image/png' }
+let validPin: string | null = null
+let pinnedArtifact = { key: '.9drive-private/recovery-v1/fixture', bytes: 100, mime: 'image/png', digest: 'f'.repeat(64) }
+let pinnedCalls = 0
+let cropCalls = 0
+let cropDb: unknown
+let assertCalls = 0
+let restricted = false
+const blocked = () => Object.assign(new Error('unavailable'), { status: 404, code: 'PREVIEW_UNAVAILABLE' })
+mock.module('../../src/modules/recovery/restrictions.js', () => ({ ...restrictions,
+  assertOriginalPreviewAllowed: async () => { assertCalls++; if (restricted) throw blocked() },
+}))
+mock.module('../../src/modules/media/recovered-input.js', () => ({ ...recovered,
+  cropRecoveryInput: async (_file: unknown, db: unknown) => { cropCalls++; cropDb = db; return cropInputResult },
+  pinnedRecoveryPresentation: async (_file: unknown, pin: string) => {
+    pinnedCalls++
+    if (pin !== validPin) throw blocked()
+    return pinnedArtifact
+  },
+}))
 const { createVisualFrames } = await import('../../src/modules/ai/still-preview.js')
 const { MAX_PREVIEW_BYTES } = await import('../../src/modules/ai/input-rendition.js')
+const { MAX_STILL_BYTES } = await import('../../src/modules/ai/preview-policy.js')
 const originalFindFirst = prisma.file.findFirst
-afterEach(() => { Reflect.set(prisma.file, 'findFirst', originalFindFirst) })
+afterEach(() => {
+  Reflect.set(prisma.file, 'findFirst', originalFindFirst)
+  cropInputResult = { pin: null, bytes: 100, mime: 'image/png' }
+  validPin = null
+  pinnedArtifact = { key: '.9drive-private/recovery-v1/fixture', bytes: 100, mime: 'image/png', digest: 'f'.repeat(64) }
+  pinnedCalls = 0; cropCalls = 0; cropDb = undefined; assertCalls = 0; restricted = false
+})
 
 function lookup(current: ReturnType<typeof file> | (() => ReturnType<typeof file> | null)) {
   Reflect.set(prisma.file, 'findFirst', async (query: any) => {
@@ -116,4 +146,92 @@ test('caller cancellation propagates to the worker signal and prevents receipt d
   controller.abort()
   await expect(pending).rejects.toMatchObject({ code: 'THUMBNAIL_UNAVAILABLE' })
   expect(observed).toBe(true)
+})
+
+test('pinned still preview skips original restrictions and reports recovery pin and recovered size', async () => {
+  const source = file(); lookup(source)
+  const pin = `recovery:${'d'.repeat(64)}:${'e'.repeat(64)}`
+  restricted = true
+  validPin = pin
+  pinnedArtifact = { ...pinnedArtifact, bytes: 4321, mime: 'image/png' }
+  cropInputResult = { pin, bytes: 4321, mime: 'image/png', artifact: pinnedArtifact }
+  const frames = await createVisualFrames({ ...options(source), recoveryPin: pin,
+    dispatch: receiptDispatch({ inspect: request => {
+      expect(request.sourceRef).toEqual({ id: source.id, size: 4321, version: sourceVersion(source), recoveryPin: pin })
+      expect(request.rangeSource).toBeUndefined()
+      expect(request.params).toEqual({ mediaTask: 'image.ocr', edge: 1536, mimeType: 'image/png',
+        singleFrame: false, adaptiveFace: false })
+    } }) })
+  expect(frames.length).toBe(1)
+  expect(assertCalls).toBe(0)
+  expect(cropCalls).toBe(1)
+  expect(cropDb).toBe(prisma)
+  expect(pinnedCalls).toBeGreaterThan(0)
+})
+
+test('pinned video preview uses recovered bytes for source, range and params', async () => {
+  const source = file({ mimeType: 'video/mp4', sizeBytes: 12345n }); lookup(source)
+  const pin = `recovery:${'d'.repeat(64)}:${'e'.repeat(64)}`
+  validPin = pin
+  pinnedArtifact = { ...pinnedArtifact, bytes: 4321, mime: 'video/mp4' }
+  cropInputResult = { pin, bytes: 4321, mime: 'video/mp4', artifact: pinnedArtifact }
+  const frames = await createVisualFrames({ ...options(source), task: 'face.analysis', recoveryPin: pin,
+    dispatch: receiptDispatch({ adaptiveFace: true, timestamps: [0, 1000], inspect: request => {
+      expect(request.sourceRef).toEqual({ id: source.id, size: 4321, version: sourceVersion(source), recoveryPin: pin })
+      expect(request.rangeSource).toEqual({ size: 4321 })
+      expect(request.params).toEqual({ mediaTask: 'face.analysis', edge: 1536, mimeType: 'video/mp4',
+        singleFrame: false, adaptiveFace: true, inputMode: 'range', sizeBytes: 4321 })
+    } }) })
+  expect(frames.map(frame => frame.timestampMs)).toEqual([0, 1000])
+})
+
+test('preview checks fail when the recovery pin changes after dispatch starts', async () => {
+  const source = file(); lookup(source)
+  const pin = `recovery:${'d'.repeat(64)}:${'e'.repeat(64)}`
+  const changed = `recovery:${'a'.repeat(64)}:${'b'.repeat(64)}`
+  validPin = pin
+  pinnedArtifact = { ...pinnedArtifact, bytes: 4321, mime: 'image/png' }
+  cropInputResult = { pin, bytes: 4321, mime: 'image/png', artifact: pinnedArtifact }
+  let checked: boolean | undefined
+  await expect(createVisualFrames({ ...options(source), recoveryPin: pin,
+    dispatch: receiptDispatch({ inspect: async request => {
+      validPin = changed
+      checked = await request.check?.()
+    } }) })).rejects.toMatchObject({ code: 'THUMBNAIL_UNAVAILABLE' })
+  expect(checked).toBe(false)
+  expect(pinnedCalls).toBeGreaterThanOrEqual(2)
+})
+
+test('pinned preview rejects a pin mismatch and validates recovered size and mime before dispatch', async () => {
+  const source = file(); lookup(source)
+  const pin = `recovery:${'d'.repeat(64)}:${'e'.repeat(64)}`
+  let dispatched = false
+  const dispatch = async () => { dispatched = true; return {} }
+  cropInputResult = { pin: 'recovery:other', bytes: 100, mime: 'image/png' }
+  await expect(createVisualFrames({ ...options(source), recoveryPin: pin, dispatch }))
+    .rejects.toMatchObject({ code: 'THUMBNAIL_UNAVAILABLE' })
+  for (const [input, code] of [
+    [{ bytes: MAX_STILL_BYTES + 1, mime: 'image/png' }, 'THUMBNAIL_TOO_LARGE'],
+    [{ bytes: 100, mime: 'application/pdf' }, 'THUMBNAIL_UNSUPPORTED'],
+    [{ bytes: 0, mime: 'image/png' }, 'THUMBNAIL_UNSUPPORTED'],
+    [{ bytes: 1.5, mime: 'image/png' }, 'THUMBNAIL_UNSUPPORTED'],
+  ] as const) {
+    cropInputResult = { pin, ...input }
+    await expect(createVisualFrames({ ...options(source), recoveryPin: pin, dispatch }))
+      .rejects.toMatchObject({ code })
+  }
+  expect(dispatched).toBe(false)
+})
+
+test('unpinned preview preserves the original source size and skips recovery resolution', async () => {
+  const source = file(); lookup(source)
+  await createVisualFrames({ ...options(source), dispatch: receiptDispatch({ inspect: request => {
+    const ref = request.sourceRef
+    expect(ref).toEqual({ id: source.id, size: 100, version: sourceVersion(source) })
+    if (!ref) throw new Error('missing sourceRef')
+    expect('recoveryPin' in ref).toBe(false)
+  } }) })
+  expect(cropCalls).toBe(0)
+  expect(pinnedCalls).toBe(0)
+  expect(assertCalls).toBe(1)
 })

@@ -2,6 +2,7 @@ import type { ConnectedAccount, File, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import { cropRecoveryPin, pinnedRecoveryPresentation } from '../media/recovered-input.js'
 import { assertOriginalPreviewAllowed, requiresRecoveryPresentation } from '../recovery/restrictions.js'
 import { inputRendition } from './input-rendition.js'
 import { mediaAllowsTask } from './media-task-policy.js'
@@ -87,6 +88,18 @@ export async function loadOwnedActiveFileTx(tx: Prisma.TransactionClient, input:
   return file
 }
 
+export async function loadOwnedActiveFileForCrop(input: FileKey): Promise<{ file: OwnedFile; recoveryPin: string | null }> {
+  const file = await findOwnedActiveFile(prisma, input)
+  return { file, recoveryPin: await cropRecoveryPin(file, prisma) }
+}
+
+export async function loadOwnedActiveFileForCropTx(
+  tx: Prisma.TransactionClient, input: FileKey,
+): Promise<{ file: OwnedFile; recoveryPin: string | null }> {
+  const file = await findOwnedActiveFile(tx, input)
+  return { file, recoveryPin: await cropRecoveryPin(file, tx) }
+}
+
 export function sameFileContent(original: OwnedFile, current: OwnedFile): boolean {
   return resultSourceVersion(original) === resultSourceVersion(current)
 }
@@ -102,18 +115,21 @@ function faceProfile(profileId?: string) {
   return profile
 }
 
-export async function reconstructSourceFrame(file: OwnedFile, { digest, signal, profileId, authorize }: {
-  digest: string; signal: AbortSignal; profileId: string; authorize: () => Promise<boolean>
+export async function reconstructSourceFrame(file: OwnedFile, { digest, signal, profileId, authorize, recoveryPin }: {
+  digest: string; signal: AbortSignal; profileId: string; authorize: () => Promise<boolean>; recoveryPin?: string | null
 }): Promise<WebpReceipt> {
-  await assertOriginalPreviewAllowed(file)
+  if (recoveryPin != null) await pinnedRecoveryPresentation(file, recoveryPin)
+  else await assertOriginalPreviewAllowed(file)
   const profile = faceProfile(profileId)
   if (!mediaAllowsTask(file.mimeType, FACE_ANALYSIS_TASK) || !await authorize()) throw notFound()
-  const stored = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
-  if (stored) return stored
+  if (recoveryPin == null) {
+    const stored = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
+    if (stored) return stored
+  }
   const { edge, adaptiveFace } = inputRendition(FACE_ANALYSIS_TASK, profile)
   const frames = await createVisualFrames({
     file, task: FACE_ANALYSIS_TASK, edge, adaptiveFace, singleFrame: profile?.sampling === 'single-v1',
-    signal, authorize,
+    signal, authorize, recoveryPin,
   })
   // WHY: A rerender can select a different frame. Never apply saved coordinates to another canvas.
   const exact = frames.find(frame => frame.digest === digest)

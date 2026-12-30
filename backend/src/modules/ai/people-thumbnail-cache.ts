@@ -10,7 +10,7 @@ import { digest as fingerprint } from './people-repository.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { cropIdentityKey } from './people-crop-identity.js'
 import {
-  type FileKey, type OwnedFile, loadOwnedActiveFile, loadOwnedActiveFileTx, parseBox,
+  type FileKey, type OwnedFile, loadOwnedActiveFileForCrop, loadOwnedActiveFileForCropTx, parseBox,
   sameFileContent, sourceFrameTimeout, reconstructSourceFrame,
 } from './people-thumbnail.js'
 import { webpReceipt, type WebpReceipt } from './still-preview-remote.js'
@@ -26,7 +26,7 @@ const THUMBNAIL_FILE = 'thumbnail.webp'
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/
 const CROP_KEY = /^\.9drive-private\/processing\/[a-f0-9-]{36}\/thumbnail\.webp\/[a-f0-9]{64}$/
 type FaceKey = FileKey & { faceId: string }
-type CropIdentity = { key: FaceKey; file: OwnedFile; source: ThumbnailSource; cropKey: string }
+type CropIdentity = { key: FaceKey; file: OwnedFile; source: ThumbnailSource; cropKey: string; recoveryPin: string | null }
 type FaceRequest = { userId: string; faceId: string; signal?: AbortSignal; background?: boolean; frameIndex?: number; ignored?: boolean }
 
 function notFound() {
@@ -40,19 +40,20 @@ function scope({ key, source }: CropIdentity) {
 async function identity({ userId, faceId, frameIndex, ignored }: FaceRequest): Promise<CropIdentity> {
   const source = await loadThumbnailSource({ id: faceId, userId, frameIndex, ignored })
   const key = { userId, faceId, fileId: source.fileId }
-  const file = await loadOwnedActiveFile(key)
+  const { file, recoveryPin } = await loadOwnedActiveFileForCrop(key)
   if (file.provider !== 's3' || !DIGEST_PATTERN.test(source.digest) ||
       !mediaAllowsTask(file.mimeType, 'face.analysis') || resultSourceVersion(file) !== source.sourceVersion) throw notFound()
   const cropKey = cropIdentityKey({ userId, fileId: file.id, sourceVersion: source.sourceVersion,
-    digest: source.digest, box: parseBox(source.box) })
-  return { key, file, source, cropKey }
+    digest: source.digest, box: parseBox(source.box), recoveryPin })
+  return { key, file, source, cropKey, recoveryPin }
 }
 
 async function checkCurrent(item: CropIdentity, signal: AbortSignal): Promise<boolean> {
   signal.throwIfAborted()
-  const file = await loadOwnedActiveFile(item.key)
+  const { file, recoveryPin } = await loadOwnedActiveFileForCrop(item.key)
   const source = await loadThumbnailSource(scope(item))
-  if (!sameFileContent(item.file, file) || !sameThumbnailSource({ left: source, right: item.source })) throw notFound()
+  if (!sameFileContent(item.file, file) || recoveryPin !== item.recoveryPin ||
+      !sameThumbnailSource({ left: source, right: item.source })) throw notFound()
   signal.throwIfAborted()
   return true
 }
@@ -62,7 +63,8 @@ async function lockCropWrite(tx: Prisma.TransactionClient, item: CropIdentity) {
   const owners = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`
   const files = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM files WHERE id = ${fileId} AND user_id = ${userId} FOR UPDATE`
   if (!owners.length || !files.length) throw notFound()
-  if (!sameFileContent(item.file, await loadOwnedActiveFileTx(tx, item.key))) throw notFound()
+  const loaded = await loadOwnedActiveFileForCropTx(tx, item.key)
+  if (!sameFileContent(item.file, loaded.file) || loaded.recoveryPin !== item.recoveryPin) throw notFound()
   const current = await loadThumbnailSourceTx(tx, scope(item))
   if (!sameThumbnailSource({ left: current, right: item.source })) throw notFound()
 }
@@ -104,11 +106,13 @@ async function renderCrop(item: CropIdentity, signal: AbortSignal) {
   const check = () => checkCurrent(item, signal)
   const preview = await reconstructSourceFrame(file, {
     digest: source.digest, profileId: source.profileId, signal, authorize: check,
+    recoveryPin: item.recoveryPin,
   })
   let receipt: WebpReceipt | undefined
   await dispatch({
     task: 'people.thumbnail', userId: file.userId, signal, check,
-    sourceRef: { id: file.id, version: sourceVersion(file), size: preview.bytes, preview },
+    sourceRef: { id: file.id, version: sourceVersion(file), size: preview.bytes, preview,
+      ...(item.recoveryPin != null ? { recoveryPin: item.recoveryPin } : {}) },
     params: { box: source.box, digest: preview.digest, mimeType: preview.mime },
     readReceipts: async context => {
       if (context.result.file !== THUMBNAIL_FILE) throw unavailable()

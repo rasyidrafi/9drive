@@ -19,7 +19,9 @@ import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
 import { videoOutputLimits, type VideoOutputLimits } from '../renditions/video-output-budget.js'
 import { verifiedEtagSchema } from '../s3/direct-requirements.js'
-import { signArtifactPut, confirmArtifact } from '../s3/direct-artifact.js'
+import { signArtifactPut, confirmArtifact, signArtifactInput } from '../s3/direct-artifact.js'
+import { pinnedRecoveryPresentation } from '../media/recovered-input.js'
+import { changed } from '../renditions/source-provider.js'
 import { processingObjectKey } from './processing-object.js'
 
 export const PROCESSING_LEASE_MS = 120_000
@@ -695,10 +697,19 @@ async function serveRange({ res, worker, proof }: InputRequest, job: ProcessingJ
     await readProcessingRange(job.id, { header, signal, offer: async () => {
       const source = await processingSource(job)
       if (!source) throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'PROCESSING_INPUT_UNAVAILABLE', 'Processing input unavailable.')
-      await offerInput(res, { ...source, range: header, check: async () => {
+      const checkSource = async () => {
         await requireLease({ worker, proof })
         if (!await processingSource(job)) notFound()
-      } })
+      }
+      if (source.recoveryPin != null && !source.preview) {
+        const artifact = await pinnedRecoveryPresentation(source.file, source.recoveryPin)
+        if (BigInt(artifact.bytes) !== job.inputBytes) throw changed()
+        const ticket = await signArtifactInput(source.file, { ...artifact, range: header, expiresAt: job.leaseExpiresAt })
+        await checkSource()
+        res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
+        return
+      }
+      await offerInput(res, { ...source, range: header, check: checkSource })
     } })
   } finally {
     res.off('close', close)

@@ -8,7 +8,7 @@ import { sourceVersion, type MediaSource } from '../media/version.js'
 export async function requiresRecoveryPresentation(file: MediaSource, db: Pick<Prisma.TransactionClient, 'mediaRecoveryJob'> = prisma): Promise<boolean> {
   if ('pendingSha256' in file && file.pendingSha256 != null) return true
   if (!recoveryRestrictionsEnabled()) return false
-  const current = await db.mediaRecoveryJob.findFirst({ where: {
+  const rows = await db.mediaRecoveryJob.findMany({ where: {
     userId: file.userId, fileId: file.id, sourceVersion: sourceVersion(file),
     OR: [
       { previewRestricted: true },
@@ -17,7 +17,7 @@ export async function requiresRecoveryPresentation(file: MediaSource, db: Pick<P
     ],
     file: { status: 'active', deletedAt: null, pendingSha256: null, user: { status: 'active' }, connectedAccount: { status: 'connected' } },
   }, select: { previewRestricted: true, sourceSha256: true, file: { select: { contentSha256: true } } } })
-  return current !== null && (current.previewRestricted || (current.sourceSha256 !== null && current.sourceSha256 === current.file.contentSha256))
+  return rows.some(row => row.previewRestricted || (row.sourceSha256 !== null && row.sourceSha256 === row.file.contentSha256))
 }
 
 export async function assertOriginalPreviewAllowed(file: MediaSource): Promise<void> {

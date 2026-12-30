@@ -87,6 +87,7 @@ const db = {
   },
   privateArtifact: {
     upsert: async ({ create }: Row) => ({ ...create, deleteAfter: null }),
+    updateMany: async () => ({ count: 1 }),
   },
   registeredWorker: {
     findFirst: async ({ where }: Row) => {
@@ -241,10 +242,11 @@ beforeAll(async () => {
     const name = key.split('/').at(-2)!
     const actualDigest = key.split('/').at(-1)!
     const mime = name.endsWith('.m4s') ? 'video/iso.segment' : name.endsWith('.mp4') ? 'video/mp4' : name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'image/webp'
-    return { ContentLength: (outputSizes.get(name) ?? 0) + headSizeOffset, ContentType: mime,
+    return { ETag: '"fixture-etag"', ContentLength: (outputSizes.get(name) ?? 0) + headSizeOffset, ContentType: mime,
       ChecksumSHA256: Buffer.from(actualDigest, 'hex').toString('base64'), $metadata: { httpStatusCode: 200 } }
   }) as typeof S3Client.prototype.send)
   Reflect.set(prisma, '$transaction', async (run: (tx: unknown) => Promise<unknown>) => run(db))
+  Reflect.set(prisma.privateArtifact, 'updateMany', db.privateArtifact.updateMany)
   Reflect.set(prisma.registeredWorker, 'findFirst', db.registeredWorker.findFirst)
   Reflect.set(prisma.registeredWorker, 'updateMany', db.registeredWorker.updateMany)
   Reflect.set(prisma.processingJob, 'findFirst', db.processingJob.findFirst)
@@ -413,11 +415,11 @@ test('acknowledgements reject failed HEAD, source revocation and lease loss with
 
 test('input and output signing recheck recovery authorization before returning a ticket', async () => {
   const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const originalRecovery = prisma.mediaRecoveryJob.findFirst
+  const originalRecovery = prisma.mediaRecoveryJob.findMany
   const originalConfig = prisma.s3StorageConfig.findFirstOrThrow
   let restricted = false
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null)
+  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => restricted ? [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }] : [])
   Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async (...args: unknown[]) => {
     restricted = true
     return await Reflect.apply(originalConfig, prisma.s3StorageConfig, args)
@@ -429,7 +431,7 @@ test('input and output signing recheck recovery authorization before returning a
     restricted = false
     assert.notEqual((await ticket(lease, 'frame.webp', 3)).status, 200, 'a revoked recovery decision must prevent output ticket delivery')
   } finally {
-    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', originalRecovery)
+    Reflect.set(prisma.mediaRecoveryJob, 'findMany', originalRecovery)
     Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
     if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
@@ -570,13 +572,13 @@ test('revoked source or recovery access prevents new direct range tickets', asyn
   const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
   const previous = env.AI_ENABLED
   const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findRecovery = prisma.mediaRecoveryJob.findFirst
+  const findRecovery = prisma.mediaRecoveryJob.findMany
   env.AI_ENABLED = true
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   let restricted = false
-  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => restricted ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null)
+  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => restricted ? [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }] : [])
   onTestFinished(() => {
-    env.AI_ENABLED = previous; Reflect.set(prisma.mediaRecoveryJob, 'findFirst', findRecovery)
+    env.AI_ENABLED = previous; Reflect.set(prisma.mediaRecoveryJob, 'findMany', findRecovery)
     if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
     discardRange(JOB_ID); discardPreviewCheck(JOB_ID)

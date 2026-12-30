@@ -28,11 +28,21 @@ let onSign: (() => void) | undefined
 let dispatchFail = false
 let staleSign = false
 let receiptOverride: Record<string, unknown> | undefined
+let recoveryPinState: string | null = null
+const reconstructedPins: (string | null | undefined)[] = []
+const sourceRefs: any[] = []
 const JOB = '11111111-2222-4333-8444-555555555555'
 const cropDigest = 'e'.repeat(64)
 const cropReceipt = { key: `.9drive-private/processing/${JOB}/thumbnail.webp/${cropDigest}`, bytes: 123, digest: cropDigest, mime: 'image/webp' }
 mock.module('../../src/modules/ai/people-thumbnail.js', () => ({ ...thumbnail,
+  loadOwnedActiveFileForCrop: async (key: any) => ({
+    file: await thumbnail.loadOwnedActiveFile(key), recoveryPin: recoveryPinState,
+  }),
+  loadOwnedActiveFileForCropTx: async (tx: any, key: any) => ({
+    file: await thumbnail.loadOwnedActiveFileTx(tx, key), recoveryPin: recoveryPinState,
+  }),
   reconstructSourceFrame: async (_file: unknown, options: any) => {
+    reconstructedPins.push(options.recoveryPin)
     await options.authorize()
     return { key: `.9drive-private/processing/${JOB}/frame-0.webp/${options.digest}`, bytes: 99, digest: options.digest, mime: 'image/webp' }
   },
@@ -48,6 +58,7 @@ mock.module('../../src/modules/workers/dispatch.js', () => ({ ...worker, dispatc
   assert.equal(options.sourceRef.preview.digest, options.params.digest)
   assert.equal(options.sourceRef.preview.bytes, options.sourceRef.size)
   assert.ok(!('input' in options))
+  sourceRefs.push(options.sourceRef)
   await options.check()
   await onDispatch?.()
   if (dispatchFail) throw new Error('worker unavailable')
@@ -60,7 +71,7 @@ mock.module('../../src/modules/workers/dispatch.js', () => ({ ...worker, dispatc
 const { createPeopleThumbnailCache } = require('../../src/modules/ai/people-thumbnail-cache.js')
 const { loadThumbnailSourceTx, loadThumbnailSourcesTx } = require('../../src/modules/ai/people-thumbnail-access.js')
 beforeAll(loadProfileCatalog)
-beforeEach(() => { dispatches = 0; signs = 0; heads = 0; onDispatch = undefined; onSign = undefined; dispatchFail = false; staleSign = false; receiptOverride = undefined })
+beforeEach(() => { dispatches = 0; signs = 0; heads = 0; onDispatch = undefined; onSign = undefined; dispatchFail = false; staleSign = false; receiptOverride = undefined; recoveryPinState = null; reconstructedPins.length = 0; sourceRefs.length = 0 })
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
@@ -525,6 +536,46 @@ test('concurrent requests coalesce the same receipt while each request rechecks 
   assert.ok(loads() >= 4)
 })
 
+
+test('recovery pin binds crop identity, render source and stored receipt', async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  const cache = createPeopleThumbnailCache()
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), 'https://s3.example.test/signed')
+  assert.equal(dispatches, 1)
+  const unpinned = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } } })
+  assert.ok(unpinned?.identity)
+  assert.equal(reconstructedPins[0], null)
+  assert.ok(!('recoveryPin' in sourceRefs[0]))
+
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), 'https://s3.example.test/signed')
+  assert.equal(dispatches, 1)
+  const again = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } } })
+  assert.equal(again?.identity, unpinned.identity)
+
+  recoveryPinState = 'recovery:artifact-key:digest'
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), 'https://s3.example.test/signed')
+  assert.equal(dispatches, 2)
+  assert.equal(reconstructedPins.at(-1), recoveryPinState)
+  assert.equal(sourceRefs.at(-1).recoveryPin, recoveryPinState)
+  const pinned = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: { userId: OWNER_ID, profileId: faceProfileId, faceId: FACE_ID_A } } })
+  assert.notEqual(pinned?.identity, unpinned.identity)
+})
+
+test('recovery pin change during render or write lock rejects the stale crop', async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  recoveryPinState = 'recovery:artifact-key:digest'
+  const cache = createPeopleThumbnailCache()
+  onDispatch = () => { recoveryPinState = 'recovery:other-key:digest' }
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }))
+  assert.equal(signs, 0)
+  recoveryPinState = 'recovery:artifact-key:digest'
+  onDispatch = undefined
+  state.onTxFileLookup = () => { recoveryPinState = 'recovery:other-key:digest' }
+  await assert.rejects(cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }))
+  assert.equal(signs, 0)
+})
 
 test('single and batch share scope, disposition, frame and current source authorization', async () => {
   const state = await makeState(await quadrantPng())

@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { provider } from '../compression/provider.js'
 import { sourceVersion } from '../media/version.js'
+import { pinnedRecoveryPresentation } from '../media/recovered-input.js'
 import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
 import { inspectVersion } from '../renditions/source.js'
 import { changed } from '../renditions/source-provider.js'
@@ -22,17 +23,23 @@ const preview = z.strictObject({
 const reference = z.strictObject({
   id: z.string().min(1), version: z.string().regex(/^[a-f0-9]{64}$/),
   etag: z.string().min(1).optional(), preview: preview.optional(),
+  recoveryPin: z.string().regex(/^recovery:[a-f0-9]{64}:[a-f0-9]{64}$/).optional(),
 })
 const metadata = (id: string) => join(processingDir(id), 'source.json')
-export type SourceRef = { id: string; version: string; size: number; preview?: z.infer<typeof preview> }
+export type SourceRef = { id: string; version: string; size: number; preview?: z.infer<typeof preview>; recoveryPin?: string }
 type Owner = { userId: string; inputBytes: bigint }
 
 async function load(ref: Omit<SourceRef, 'size'>, owner: Owner) {
   const file = await prisma.file.findFirst({ where: { id: ref.id, userId: owner.userId, status: 'active', deletedAt: null, pendingSha256: null, provider: 's3' },
     include: { connectedAccount: true } })
   if (!file || file.id !== ref.id || file.userId !== owner.userId || sourceVersion(file) !== ref.version) throw changed()
-  if ((ref.preview ? BigInt(ref.preview.bytes) : file.sizeBytes) !== owner.inputBytes) throw changed()
-  await assertOriginalPreviewAllowed(file)
+  if (ref.recoveryPin != null) {
+    const artifact = await pinnedRecoveryPresentation(file, ref.recoveryPin)
+    if ((ref.preview ? BigInt(ref.preview.bytes) : BigInt(artifact.bytes)) !== owner.inputBytes) throw changed()
+  } else {
+    if ((ref.preview ? BigInt(ref.preview.bytes) : file.sizeBytes) !== owner.inputBytes) throw changed()
+    await assertOriginalPreviewAllowed(file)
+  }
   provider(file)
   return file
 }
@@ -47,11 +54,16 @@ export async function prepareSource(id: string, options: Owner & { ref: SourceRe
       await verifyArtifactHead(file, preview.parse(ref.preview))
       return undefined
     }
+    if (ref.recoveryPin != null) {
+      const artifact = await pinnedRecoveryPresentation(file, ref.recoveryPin)
+      await verifyArtifactHead(file, artifact)
+      return undefined
+    }
     const info = await inspectVersion(file, { store: provider(file), total, length: total, signal })
     return sourcePin(info, { digest: file.contentSha256 })
   }
   const etag = await inspect()
-  const record = reference.parse({ id: ref.id, version: ref.version, etag, preview: ref.preview })
+  const record = reference.parse({ id: ref.id, version: ref.version, etag, preview: ref.preview, recoveryPin: ref.recoveryPin })
   await writeFile(metadata(id), JSON.stringify(record), { flag: 'wx', mode: 0o600 })
   return async () => {
     await load(ref, options)
@@ -84,8 +96,9 @@ export async function processingSource(job: ProcessingJob) {
   })
   if (raw === null) return null
   const ref = reference.parse(JSON.parse(raw))
-  if ((job.task === 'people.thumbnail') !== Boolean(ref.preview) || (!ref.preview && ref.etag === undefined)) throw changed()
-  return { file: await load(ref, job), etag: ref.etag, preview: ref.preview, leaseExpiresAt: job.leaseExpiresAt }
+  if ((job.task === 'people.thumbnail') !== Boolean(ref.preview) ||
+    (!ref.preview && ref.etag === undefined && ref.recoveryPin === undefined)) throw changed()
+  return { file: await load(ref, job), etag: ref.etag, preview: ref.preview, recoveryPin: ref.recoveryPin, leaseExpiresAt: job.leaseExpiresAt }
 }
 
 export async function serveProviderInput(res: Response, options: { job: ProcessingJob; check: () => Promise<unknown> }) {
@@ -95,6 +108,12 @@ export async function serveProviderInput(res: Response, options: { job: Processi
   const checkSource = async () => { await check(); if (!await processingSource(job)) throw changed() }
   if (source.preview) {
     const ticket = await signArtifactInput(source.file, { ...source.preview, expiresAt: job.leaseExpiresAt })
+    await checkSource()
+    res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
+  } else if (source.recoveryPin != null) {
+    const artifact = await pinnedRecoveryPresentation(source.file, source.recoveryPin)
+    if (BigInt(artifact.bytes) !== job.inputBytes) throw changed()
+    const ticket = await signArtifactInput(source.file, { ...artifact, expiresAt: job.leaseExpiresAt })
     await checkSource()
     res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
   } else await offerInput(res, { ...source, check: checkSource })

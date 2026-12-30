@@ -258,14 +258,14 @@ test('manual frame queue publishes receipts from remote extraction', async () =>
 
   // The recovery can publish after source loading, while the remote frame is rendering.
   const { prisma } = await import('../src/config/prisma.js')
-  const original = prisma.mediaRecoveryJob.findFirst
+  const original = prisma.mediaRecoveryJob.findMany
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
   let restrictedReads = 0
   let cleared = false
   const recoveryTx = { ...tx,
-    mediaRecoveryJob: { findFirst: async () => {
+    mediaRecoveryJob: { findMany: async () => {
       restrictedReads += 1
-      return { sourceSha256: 'a'.repeat(64), file: { contentSha256: 'a'.repeat(64) } }
+      return [{ sourceSha256: 'a'.repeat(64), file: { contentSha256: 'a'.repeat(64) } }]
     } },
     thumbnailOverride: { ...tx.thumbnailOverride, update: async ({ data }: { data: { requestStatus?: string | null } }) => {
       cleared = data.requestStatus === null
@@ -273,14 +273,14 @@ test('manual frame queue publishes receipts from remote extraction', async () =>
   }
   try {
     process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => null)
+    Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => [])
     const fencedDb = { ...db, $transaction: async (run: (client: typeof recoveryTx) => Promise<boolean>) => await run(recoveryTx) }
     assert.equal(await processManualFrame(root, { db: fencedDb as never, claim: claim as never,
       deps: { dispatch }, shutdown: new AbortController().signal }), true)
     assert.equal(restrictedReads, 1)
     assert.equal(cleared, true)
   } finally {
-    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', original)
+    Reflect.set(prisma.mediaRecoveryJob, 'findMany', original)
     if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
   }

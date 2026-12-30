@@ -11,15 +11,15 @@ const { reconstructSourceFrame } = require('../../src/modules/ai/people-thumbnai
 
 test('restricted recovery generations cannot enter AI rendering or retained-frame lookup', async () => {
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findFirst = prisma.mediaRecoveryJob.findFirst
+  const findMany = prisma.mediaRecoveryJob.findMany
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   let queries = 0
-  Reflect.set(prisma.mediaRecoveryJob, 'findFirst', async () => {
+  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => {
     queries++
-    return { sourceSha256: 'digest', file: { contentSha256: 'digest' } }
+    return [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }]
   })
   onTestFinished(() => {
-    Reflect.set(prisma.mediaRecoveryJob, 'findFirst', findFirst)
+    Reflect.set(prisma.mediaRecoveryJob, 'findMany', findMany)
     if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
   })

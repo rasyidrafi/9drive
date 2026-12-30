@@ -344,11 +344,11 @@ test('backfill checkpoints and waits for reserved capacity rather than skipping'
 test('recovery restriction arriving before or during rendering prevents dispatch or publication', async () => {
   const { prisma } = await import('../src/config/prisma.js')
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findJob = prisma.mediaRecoveryJob.findFirst
+  const findJob = prisma.mediaRecoveryJob.findMany
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   let restricted = false
-  prisma.mediaRecoveryJob.findFirst = (async () => restricted
-    ? { sourceSha256: 'digest', file: { contentSha256: 'digest' } } : null) as typeof findJob
+  prisma.mediaRecoveryJob.findMany = (async () => restricted
+    ? [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }] : []) as unknown as typeof findJob
   try {
     for (const phase of ['before', 'render'] as const) {
       restricted = false
@@ -370,7 +370,7 @@ test('recovery restriction arriving before or during rendering prevents dispatch
       assert.equal(await readManifest(artifactDirectory(source), renditionVersion(source)), undefined)
     }
   } finally {
-    prisma.mediaRecoveryJob.findFirst = findJob
+    prisma.mediaRecoveryJob.findMany = findJob
     if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
   }

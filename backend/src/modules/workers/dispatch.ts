@@ -64,6 +64,7 @@ async function prepareInput(submission: Submission) {
   const { id, options } = submission
   if (options.task === 'people.grouping') return await prepareGrouping(submission)
   if (!options.sourceRef) throw new Error('Direct processing source required')
+  if (options.rangeSource && options.rangeSource.size !== options.sourceRef.size) throw new Error('Invalid range source')
   if (options.task === 'people.thumbnail' || options.task === 'ai.preview') {
     if (!options.check || !options.readReceipts) throw new Error('Missing preview authority')
     registerPreviewCheck(id, () => verifySubmission(submission))

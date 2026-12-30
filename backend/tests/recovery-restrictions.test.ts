@@ -17,7 +17,7 @@ test('restrictions include ambiguous outcomes and require a matching verified di
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   let where: any
   let row: any = { sourceSha256: 'source', file: { contentSha256: 'source' } }
-  const db = { mediaRecoveryJob: { findFirst: async (args: any) => { where = args.where; return row } } }
+  const db = { mediaRecoveryJob: { findMany: async (args: any) => { where = args.where; return [row] } } }
   try {
     assert.equal(await requiresRecoveryPresentation(file, db), true)
     assert.deepEqual(where.OR[0], { previewRestricted: true })
@@ -45,9 +45,10 @@ test('provider view and public sharing reject restricted originals before contac
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
   const findFile = prisma.file.findFirstOrThrow
   const findJob = prisma.mediaRecoveryJob.findFirst
+  const findJobs = prisma.mediaRecoveryJob.findMany
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
   prisma.file.findFirstOrThrow = async () => ({ ...file, connectedAccount: {} })
-  prisma.mediaRecoveryJob.findFirst = async () => ({ sourceSha256: 'source', file: { contentSha256: 'source' } })
+  prisma.mediaRecoveryJob.findMany = async () => [{ sourceSha256: 'source', file: { contentSha256: 'source' } }]
   const req = { user: { id: 'owner' }, params: { id: file.id } }
   try {
     for (const handler of [makeFilePublic, getViewUrl]) {
@@ -56,6 +57,7 @@ test('provider view and public sharing reject restricted originals before contac
   } finally {
     prisma.file.findFirstOrThrow = findFile
     prisma.mediaRecoveryJob.findFirst = findJob
+    prisma.mediaRecoveryJob.findMany = findJobs
     if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
   }
@@ -64,10 +66,11 @@ test('provider view and public sharing reject restricted originals before contac
 test('ambiguous editorial outcome denies legacy streams and existing renditions', async () => {
   const previous = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
   const findJob = prisma.mediaRecoveryJob.findFirst
+  const findJobs = prisma.mediaRecoveryJob.findMany
   process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  prisma.mediaRecoveryJob.findFirst = async ({ where }: any) => {
+  prisma.mediaRecoveryJob.findMany = async ({ where }: any) => {
     assert.ok(where.OR.some((item: any) => item.status === 'UNAVAILABLE' && item.reasonCode === 'AMBIGUOUS_PRESENTATION'))
-    return { sourceSha256: 'source', file: { contentSha256: 'source' } }
+    return [{ sourceSha256: 'source', file: { contentSha256: 'source' } }]
   }
   const res: any = { setHeader: () => {}, set: () => res }
   try {
@@ -79,6 +82,7 @@ test('ambiguous editorial outcome denies legacy streams and existing renditions'
     ]) await assert.rejects(operation(), (error: any) => error.code === 'PREVIEW_UNAVAILABLE')
   } finally {
     prisma.mediaRecoveryJob.findFirst = findJob
+    prisma.mediaRecoveryJob.findMany = findJobs
     if (previous === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
     else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = previous
   }
