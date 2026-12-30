@@ -9,6 +9,7 @@ const CLAIM_LIMIT = 32_768
 const TIMEOUT_MS = 30_000
 const IDLE_MS = 5_000
 const ERROR_MS = 10_000
+const LOG_INTERVAL_MS = 60_000
 const PATH_WITH_BUCKET = 7
 const PATH_SEGMENTS = 6
 const hex = z.string().regex(/^[a-f0-9]{64}$/)
@@ -16,6 +17,19 @@ const claimSchema = z.object({ job: z.object({ lease: hex, bytes: z.int().positi
   url: z.string(), ifMatch: z.string().max(MAX_ETAG).regex(/^"[^"\x00-\x1f\x7f]+"$/).optional() }).nullable() })
 type Job = NonNullable<z.infer<typeof claimSchema>['job']>
 type CopyOptions = { endpoint: string; token: string; signal: AbortSignal; fetcher?: typeof fetch }
+type Stage = 'claim-transport' | 'claim-status' | 'claim-shape' | 'storage-transport' | 'storage-status' |
+  'source-mime' | 'source-encoding' | 'source-length' | 'source-etag' | 'source-digest' | 'copy-transport' | 'copy-status'
+
+class WorkerFailure extends Error {
+  constructor(readonly stage: Stage, readonly status?: number) { super('Replica worker failure') }
+}
+
+async function classify<T>(stage: Stage, operation: () => Promise<T>): Promise<T> {
+  try { return await operation() } catch (error) {
+    if (error instanceof WorkerFailure) throw error
+    throw new WorkerFailure(stage)
+  }
+}
 
 export function replicaEndpoint(value: string | undefined): string | undefined {
   if (value === undefined || value === '') return undefined
@@ -88,7 +102,7 @@ function discard(response: Response): void {
   if (response.body !== null) void response.body.cancel().catch(ignoreCancellation)
 }
 
-async function collect(reader: ReadableStreamDefaultReader<Uint8Array>, options: { limit: number; signal: AbortSignal }): Promise<Uint8Array> {
+async function collect(reader: ReadableStreamDefaultReader<Uint8Array>, options: { limit: number; signal: AbortSignal; overflow?: Stage }): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let size = 0
   for (;;) {
@@ -96,13 +110,13 @@ async function collect(reader: ReadableStreamDefaultReader<Uint8Array>, options:
     options.signal.throwIfAborted()
     if (result.done) break
     size += result.value.length
-    if (size > options.limit) throw new Error('Body too large')
+    if (size > options.limit) throw new WorkerFailure(options.overflow ?? 'claim-shape')
     chunks.push(result.value)
   }
   return Buffer.concat(chunks, size)
 }
 
-async function bounded(response: Response, options: { limit: number; signal: AbortSignal }): Promise<Uint8Array> {
+async function bounded(response: Response, options: { limit: number; signal: AbortSignal; overflow?: Stage }): Promise<Uint8Array> {
   const { signal } = options
   if (signal.aborted) { discard(response); signal.throwIfAborted() }
   if (response.body === null) throw new Error('Missing body')
@@ -119,11 +133,11 @@ async function bounded(response: Response, options: { limit: number; signal: Abo
   }
 }
 
-function checkResponse(response: Response, { status, signal }: { status: number; signal: AbortSignal }): void {
+function checkResponse(response: Response, { status, signal, stage }: { status: number; signal: AbortSignal; stage: Stage }): void {
   if (signal.aborted || response.status !== status) {
     discard(response)
     signal.throwIfAborted()
-    throw new Error('Request failed')
+    throw new WorkerFailure(stage, response.status)
   }
 }
 
@@ -132,31 +146,35 @@ function validateSource(response: Response, job: Job): void {
   const encoding = headers.get('content-encoding')
   const length = headers.get('content-length')
   const etag = headers.get('etag')
-  if (headers.get('content-type')?.toLowerCase() !== 'image/webp' ||
-      (encoding !== null && encoding.toLowerCase() !== 'identity') ||
-      (length !== null && length !== String(job.bytes)) ||
-      (job.ifMatch !== undefined && etag !== null && etag !== job.ifMatch)) {
+  const stage = headers.get('content-type')?.toLowerCase() !== 'image/webp' ? 'source-mime' :
+    encoding !== null && encoding.toLowerCase() !== 'identity' ? 'source-encoding' :
+    length !== null && length !== String(job.bytes) ? 'source-length' :
+    job.ifMatch !== undefined && etag !== null && etag !== job.ifMatch ? 'source-etag' : null
+  if (stage !== null) {
     discard(response)
-    throw new Error('Invalid source')
+    throw new WorkerFailure(stage)
   }
 }
 
 async function claimJob({ endpoint, token, signal, fetcher }: Required<CopyOptions>): Promise<Job | null> {
   const response = await fetcher(`${endpoint}/claim`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Length': '0' },
     redirect: 'error', signal })
-  checkResponse(response, { status: HTTP.OK, signal })
-  const value: unknown = JSON.parse(new TextDecoder().decode(await bounded(response, { limit: CLAIM_LIMIT, signal })))
-  return parseJob(value)
+  checkResponse(response, { status: HTTP.OK, signal, stage: 'claim-status' })
+  return await classify('claim-shape', async () => {
+    const value: unknown = JSON.parse(new TextDecoder().decode(await bounded(response, { limit: CLAIM_LIMIT, signal })))
+    return parseJob(value)
+  })
 }
 
 async function readSource(job: Job, { signal, fetcher }: Required<CopyOptions>): Promise<Uint8Array> {
   signal.throwIfAborted()
   const response = await fetcher(job.url, { method: 'GET', headers: job.ifMatch === undefined ? {} : { 'If-Match': job.ifMatch },
     credentials: 'omit', redirect: 'error', signal })
-  checkResponse(response, { status: HTTP.OK, signal })
+  checkResponse(response, { status: HTTP.OK, signal, stage: 'storage-status' })
   validateSource(response, job)
-  const bytes = await bounded(response, { limit: job.bytes, signal })
-  if (bytes.length !== job.bytes || createHash('sha256').update(bytes).digest('hex') !== job.digest) throw new Error('Invalid bytes')
+  const bytes = await bounded(response, { limit: job.bytes, signal, overflow: 'source-length' })
+  if (bytes.length !== job.bytes) throw new WorkerFailure('source-length')
+  if (createHash('sha256').update(bytes).digest('hex') !== job.digest) throw new WorkerFailure('source-digest')
   return bytes
 }
 
@@ -166,18 +184,18 @@ async function uploadCopy({ job, bytes, options }: { job: Job; bytes: Uint8Array
   const response = await fetcher(`${endpoint}/copy`, { method: 'POST', headers: { Authorization: `Bearer ${token}`,
     'X-Worker-Lease': job.lease, 'Content-Type': 'image/webp', 'Content-Length': String(bytes.length) },
     body: bytes, redirect: 'error', signal })
-  checkResponse(response, { status: HTTP.NO_CONTENT, signal })
+  checkResponse(response, { status: HTTP.NO_CONTENT, signal, stage: 'copy-status' })
   discard(response)
 }
 
 export async function copyReplicaOnce(options: CopyOptions): Promise<boolean> {
   const request = { ...options, fetcher: options.fetcher ?? fetch, signal: AbortSignal.any([options.signal, AbortSignal.timeout(TIMEOUT_MS)]) }
   request.signal.throwIfAborted()
-  const job = await claimJob(request)
+  const job = await classify('claim-transport', () => claimJob(request))
   request.signal.throwIfAborted()
   if (job === null) return false
-  const bytes = await readSource(job, request)
-  await uploadCopy({ job, bytes, options: request })
+  const bytes = await classify('storage-transport', () => readSource(job, request))
+  await classify('copy-transport', () => uploadCopy({ job, bytes, options: request }))
   return true
 }
 
@@ -191,11 +209,24 @@ async function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+function reportFailure(error: unknown, { signal, lastLogged }: { signal: AbortSignal; lastLogged: Map<Stage, number> }) {
+  if (signal.aborted || !(error instanceof WorkerFailure)) return
+  const now = Date.now()
+  if (now - (lastLogged.get(error.stage) ?? -Infinity) < LOG_INTERVAL_MS) return
+  lastLogged.set(error.stage, now)
+  if (error.status === undefined) console.warn('Replica worker:', error.stage)
+  else console.warn('Replica worker:', error.stage, error.status)
+}
+
 export async function runReplicaWorker({ endpoint, token, signal }: { endpoint: string | undefined; token: string; signal: AbortSignal }): Promise<void> {
   if (endpoint === undefined) return
+  const lastLogged = new Map<Stage, number>()
   while (!signal.aborted) {
     try {
       if (!await copyReplicaOnce({ endpoint, token, signal })) await pause(IDLE_MS, signal)
-    } catch { await pause(ERROR_MS, signal) }
+    } catch (error) {
+      reportFailure(error, { signal, lastLogged })
+      await pause(ERROR_MS, signal)
+    }
   }
 }

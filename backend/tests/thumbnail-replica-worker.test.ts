@@ -118,4 +118,57 @@ describe('replica worker', () => {
     })) as typeof fetch
     await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: controller.signal, fetcher: mock })).rejects.toThrow()
   })
+  test('classifies failures without including sensitive data', async () => {
+    const cases: { responses: (() => Response)[]; stage: string; status?: number }[] = [
+      { responses: [() => new Response(null, { status: 503 })], stage: 'claim-status', status: 503 },
+      { responses: [() => Response.json({ job: { url: 'secret' } })], stage: 'claim-shape' },
+      { responses: [() => Response.json({ job }), () => new Response(null, { status: 403 })], stage: 'storage-status', status: 403 },
+      ...[
+        [{ 'content-type': 'text/plain' }, 'source-mime'],
+        [{ 'content-type': 'image/webp', 'content-encoding': 'gzip' }, 'source-encoding'],
+        [{ 'content-type': 'image/webp', 'content-length': '1' }, 'source-length'],
+        [{ 'content-type': 'image/webp', etag: 'secret' }, 'source-etag'],
+      ].map(([headers, stage]) => ({ responses: [() => Response.json({ job }), () => new Response(data, { headers: headers as Record<string, string> })], stage: stage as string })),
+      { responses: [() => Response.json({ job }), () => new Response(Buffer.alloc(data.length), { headers: { 'content-type': 'image/webp' } })], stage: 'source-digest' },
+      { responses: [() => Response.json({ job }), () => new Response(data, { headers: { 'content-type': 'image/webp' } }), () => new Response(null, { status: 500 })], stage: 'copy-status', status: 500 },
+    ]
+    for (const item of cases) {
+      const mock = Object.assign(async () => {
+        const next = item.responses.shift()
+        if (!next) throw new Error('Unexpected request')
+        return next()
+      }, { preconnect: fetch.preconnect })
+      try {
+        await copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })
+        throw new Error('Expected failure')
+      } catch (error) {
+        expect(error).toMatchObject({ stage: item.stage, status: item.status, message: 'Replica worker failure' })
+        expect(String(error)).not.toContain('secret')
+      }
+    }
+    for (const [index, stage] of [[0, 'claim-transport'], [1, 'storage-transport'], [2, 'copy-transport']] as const) {
+      let count = 0
+      const mock = Object.assign(async () => {
+        if (count++ === index) throw new Error('secret provider error')
+        return count === 1 ? Response.json({ job }) : new Response(data, { headers: { 'content-type': 'image/webp' } })
+      }, { preconnect: fetch.preconnect })
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock }))
+        .rejects.toMatchObject({ stage, message: 'Replica worker failure' })
+    }
+  })
+  test('worker logs only a fixed stage and numeric status', async () => {
+    const controller = new AbortController()
+    const originalFetch = globalThis.fetch
+    const originalWarn = console.warn
+    const logs: unknown[][] = []
+    globalThis.fetch = Object.assign(async () => new Response(null, { status: 503, statusText: 'secret' }), { preconnect: originalFetch.preconnect })
+    console.warn = (...args: unknown[]) => { logs.push(args); controller.abort() }
+    try {
+      await runReplicaWorker({ endpoint, token: 'secret', signal: controller.signal })
+      expect(logs).toEqual([['Replica worker:', 'claim-status', 503]])
+    } finally {
+      globalThis.fetch = originalFetch
+      console.warn = originalWarn
+    }
+  })
 })
