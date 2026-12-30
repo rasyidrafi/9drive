@@ -43,6 +43,8 @@ function UploadDestination({ LinkComponent }: { LinkComponent: StorageLinkCompon
   </div>
 }
 
+const etagModeLabels: Record<string, string> = { auto: 'auto-detected', strong: 'strong', dated: 'date + digest' }
+
 function StorageAccountRow({ account, syncingId, loading, onSync, onDisconnect }: {
   account: ConnectedAccount; syncingId: string | null; loading: boolean
   onSync: (account: ConnectedAccount) => void; onDisconnect: (account: ConnectedAccount) => void
@@ -55,7 +57,7 @@ function StorageAccountRow({ account, syncingId, loading, onSync, onDisconnect }
   return <div className="storage-row connection-row">
     <div className="storage-identity"><ProviderBadge provider={account.provider} />
       <div><h3>{label}</h3><p className="storage-meta">
-        {account.email !== label ? account.email : providerLabel(account.provider)} · {used === null ? 'Usage unknown' : `${displayBytes(used)} used`}
+        {account.email !== label ? account.email : providerLabel(account.provider)} · {used === null ? 'Usage unknown' : `${displayBytes(used)} used`}{account.s3StorageConfig ? ` · ETag ${etagModeLabels[account.s3StorageConfig.etagMode] ?? account.s3StorageConfig.etagMode}` : ''}
       </p></div>
     </div>
     <div className="storage-actions">

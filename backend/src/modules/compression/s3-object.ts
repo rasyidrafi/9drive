@@ -1,5 +1,4 @@
 import { HeadObjectCommand, type HeadObjectCommandOutput, type S3Client } from '@aws-sdk/client-s3'
-import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import type { ObjectInfo, StorageContext } from './provider.js'
@@ -107,10 +106,13 @@ function objectRevision(response: HeadObjectCommandOutput) {
 }
 
 function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo {
-  const { ContentLength: size, ContentType: mimeType, ETag: etag } = response
+  const { ContentLength: size, ContentType: mimeType, ETag: rawEtag } = response
   if (size === undefined || !Number.isSafeInteger(size) || size < 0)
     throw new Error('S3 returned an invalid object size.')
-  if (etag === undefined || etag === '') throw new DirectStorageUnsupported()
+  /* WHY: Some providers omit the ETag header entirely. Treat it as the blank
+   * validator "" so generation binding falls back to Last-Modified + digest
+   * instead of failing every inspection of that provider's objects. */
+  const etag = rawEtag === undefined || rawEtag === '' ? '""' : rawEtag
   return {
     id: key,
     ...objectRevision(response),

@@ -185,6 +185,14 @@ async function removeDatedOutput(options: RemoveOutputOptions) {
 async function removeStrongOutput(options: RemoveOutputOptions) {
   const { storage: { context, store }, row, info, binding } = options
   if (!sameOutputPin({ pin: row.etag, info, expected: { digest: binding?.digest, size: row.bytes, knownModifiedMs: binding?.knownModifiedMs } })) conflict()
+  /* WHY: The gate above accepts a strong pin whose live ETag flipped to "".
+   * IfMatch would then name a validator the object no longer reports, so
+   * discard through the dated condition instead when unversioned. */
+  if ((info.observedEtag ?? info.etag) === '""') {
+    if (hasValue(info.versionId) || info.modifiedMs === undefined) conflict()
+    await store.removeDated(context, { id: row.objectId, modifiedMs: info.modifiedMs, size: info.size })
+    return
+  }
   await store.remove(context, { id: row.objectId, etag: row.etag })
 }
 

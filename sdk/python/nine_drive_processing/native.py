@@ -405,7 +405,11 @@ class NativeClient:
         status, data, _ = self._request("POST", path, body=_encode_json(ack), lease=lease,
                                         headers=headers, allow_readback=True)
         if status == 202:
-            ack["verifiedEtag"] = _verify_upload(self, _parse_json_object(data), declaration, check, TRANSFER_TIMEOUT)
+            verified_etag, verified_modified = _verify_upload(self, _parse_json_object(data), declaration, check, TRANSFER_TIMEOUT)
+            if verified_etag is not None:
+                ack["verifiedEtag"] = verified_etag
+            if verified_modified is not None:
+                ack["verifiedLastModified"] = verified_modified
             status, data, _ = self._request("POST", path, body=_encode_json(ack), lease=lease, headers=headers)
         if status != 204 or data:
             raise ProtocolError()

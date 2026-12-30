@@ -59,6 +59,45 @@ export async function resolvePeopleAccess({ db, scope, targets }: Resolution) {
 }
 
 type PublicationRequest = Resolution & { delivery?: { known?: string }[] }
+type ResolvedAccess = NonNullable<Awaited<ReturnType<typeof resolvePeopleAccess>>[number]>
+type ReceiptRow = Awaited<ReturnType<Resolution['db']['aiPeopleThumbnail']['findMany']>>[number]
+type FrameCropRow = Awaited<ReturnType<Resolution['db']['aiFrameCrop']['findMany']>>[number]
+
+function variantFor({ variants, target, source, userId }: {
+  variants: FrameCropRow[]; target: Resolution['targets'][number]; source: ResolvedAccess['source']; userId: string
+}) {
+  return source.transient && variants.find(item => item.faceId === target.id && item.profileId === source.profileId &&
+    item.userId === userId && item.identity === frameCropIdentity(source))
+}
+
+function receiptFor({ target, source, row, identity, variants, userId }: {
+  target: Resolution['targets'][number]; source: ResolvedAccess['source']; row: ReceiptRow | undefined
+  identity: string; variants: FrameCropRow[]; userId: string
+}) {
+  const transient = source.transient ? transientReceipt({ userId, faceId: target.id, source, cropKey: identity }) : undefined
+  const variant = variantFor({ variants, target, source, userId })
+  const saved = variant !== false && variant !== undefined
+    ? { key: variant.objectKey, bytes: variant.sizeBytes, digest: variant.digest, mime: 'image/webp' } : undefined
+  return source.transient ? transient ?? saved
+    : row && row.identity === identity && row.proof === digest(source.digest)
+      ? { key: row.objectKey, bytes: row.sizeBytes, digest: row.digest, mime: 'image/webp' } : undefined
+}
+
+function resolveCandidate({ scope, target, current, receipts, variants }: {
+  scope: Resolution['scope']; target: Resolution['targets'][number]; current: ResolvedAccess | undefined
+  receipts: ReceiptRow[]; variants: FrameCropRow[]
+}) {
+  if (!current) return undefined
+  const { source, file } = current
+  const identity = cropIdentityKey({ userId: scope.userId, fileId: file.id, sourceVersion: source.sourceVersion,
+    digest: source.digest, box: parseBox(source.box) })
+  const row = receipts.find(item => item.userId === scope.userId && item.faceId === target.id && item.profileId === source.profileId)
+  const receipt = receiptFor({ target, source, row, identity, variants, userId: scope.userId })
+  if (!receipt || !validReceipt(receipt)) return undefined
+  const artifact: BrowserArtifact = { file, cached: true, receipt }
+  const revision = createHash('sha256').update(JSON.stringify([scope.userId, target.id, frameCropIdentity(source), file.connectedAccountId, receipt.digest, receipt.bytes])).digest('hex')
+  return { target, revision, artifact, task: 'people.thumbnail' } satisfies Cover
+}
 
 export async function resolvePeoplePublications({ db, scope, targets, delivery }: PublicationRequest) {
   const access = await resolvePeopleAccess({ db, scope, targets })
@@ -71,24 +110,8 @@ export async function resolvePeoplePublications({ db, scope, targets, delivery }
     }] : []
   })
   const variants = keys.length ? await db.aiFrameCrop.findMany({ where: { userId: scope.userId, OR: keys } }) : []
-  const candidates = targets.map((target, index) => {
-    const current = access.at(index)
-    if (!current) return undefined
-    const { source, file } = current
-    const identity = cropIdentityKey({ userId: scope.userId, fileId: file.id, sourceVersion: source.sourceVersion,
-      digest: source.digest, box: parseBox(source.box) })
-    const row = receipts.find(item => item.userId === scope.userId && item.faceId === target.id && item.profileId === source.profileId)
-    const transient = source.transient ? transientReceipt({ userId: scope.userId, faceId: target.id, source, cropKey: identity }) : undefined
-    const variant = source.transient && variants.find(item => item.faceId === target.id && item.profileId === source.profileId &&
-      item.userId === scope.userId && item.identity === frameCropIdentity(source))
-    const saved = variant !== false && variant !== undefined ? { key: variant.objectKey, bytes: variant.sizeBytes, digest: variant.digest, mime: 'image/webp' } : undefined
-    const receipt = source.transient ? transient ?? saved : row && row.identity === identity && row.proof === digest(source.digest)
-      ? { key: row.objectKey, bytes: row.sizeBytes, digest: row.digest, mime: 'image/webp' } : undefined
-    if (!receipt || !validReceipt(receipt)) return undefined
-    const artifact: BrowserArtifact = { file, cached: true, receipt }
-    const revision = createHash('sha256').update(JSON.stringify([scope.userId, target.id, frameCropIdentity(source), file.connectedAccountId, receipt.digest, receipt.bytes])).digest('hex')
-    return { target, revision, artifact, task: 'people.thumbnail' } satisfies Cover
-  })
+  const candidates = targets.map((target, index) =>
+    resolveCandidate({ scope, target, current: access.at(index), receipts, variants }))
   const forms = candidates.map((cover, index) => {
     if (!cover || delivery === undefined) return undefined
     if (readsEnabled('people') && localAvailable(cover)) return 'local' as const

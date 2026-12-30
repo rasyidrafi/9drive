@@ -49,8 +49,8 @@ export async function signArtifactPut(file: ArtifactSource, options: ArtifactOpt
   } finally { store.release() }
 }
 
-export type VerificationTicket = { url: string; etag: string }
-type Acknowledgment = { expiresAt: Date | null; verifiedEtag?: string; multipart?: boolean }
+export type VerificationTicket = { url: string; etag?: string; lastModified?: string; sha256?: string }
+type Acknowledgment = { expiresAt: Date | null; verifiedEtag?: string; verifiedLastModified?: string; multipart?: boolean }
 
 function mismatch(): never {
   throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_MISMATCH', 'Artifact metadata mismatch.')
@@ -74,19 +74,22 @@ export function artifactNeedsRepair(error: unknown): boolean {
 
 type Storage = Awaited<ReturnType<typeof storage>>
 
-function observedGeneration(head: HeadObjectCommandOutput, read = false) {
-  const etag = read && head.ETag === '""' ? head.ETag : requireStorageEtag(head.ETag)
+type Generation = ReturnType<typeof observedGeneration>
+
+function observedGeneration(head: HeadObjectCommandOutput) {
+  const etag = head.ETag === undefined || head.ETag === '' || head.ETag === '""'
+    ? '""' : requireStorageEtag(head.ETag)
   return { etag, version: head.VersionId ?? null, modifiedAt: head.LastModified ?? null }
 }
 
-function checkHead(head: HeadObjectCommandOutput, { options, checksum, multipart, read }: {
-  options: ArtifactOptions; checksum: string; multipart: boolean; read?: boolean
+function checkHead(head: HeadObjectCommandOutput, { options, checksum, multipart }: {
+  options: ArtifactOptions; checksum: string; multipart: boolean
 }) {
   if (head.ContentLength !== options.bytes || head.ContentType !== options.mime ||
       (head.ContentEncoding !== undefined && head.ContentEncoding !== 'identity')) mismatch()
   // WHY: Multipart SHA-256 can be composite. The worker verifies the full bytes with a pinned readback.
   if (!multipart && head.ChecksumSHA256 !== undefined && head.ChecksumSHA256 !== checksum) mismatch()
-  return observedGeneration(head, read)
+  return observedGeneration(head)
 }
 
 async function inspectMetadata(store: Storage, key: string) {
@@ -98,6 +101,32 @@ async function inspectMetadata(store: Storage, key: string) {
   }
 }
 
+async function datedReadbackTicket(store: Storage, target: {
+  key: string; version: string | null; expiresAt: Date | null; modifiedAt: Date; digest: string
+}): Promise<VerificationTicket> {
+  const pin = sourcePin({ etag: '""', modifiedMs: target.modifiedAt.getTime() }, { digest: target.digest })
+  const condition = sourceCondition(pin)
+  const url = signedStorageUrl(await getSignedUrl(store.client, new GetObjectCommand({
+    Bucket: store.bucket, Key: target.key, VersionId: target.version ?? undefined, ...condition.command,
+  }), { ...signingWindow(target.expiresAt), signableHeaders: new Set([condition.header]) }))
+  if (!url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes(condition.header)) mismatch()
+  return { url: url.href, ...condition.ticket }
+}
+
+async function readbackTicketIfNeeded({ store, options, generation, needsReadback }: {
+  store: Storage; options: ArtifactOptions & Acknowledgment; generation: Generation; needsReadback: boolean
+}): Promise<VerificationTicket | null> {
+  if (!needsReadback) return null
+  if (generation.etag === '""') {
+    if (generation.modifiedAt == null) mismatch()
+    return await datedReadbackTicket(store, {
+      key: options.key, version: generation.version, expiresAt: options.expiresAt,
+      modifiedAt: generation.modifiedAt, digest: options.digest,
+    })
+  }
+  return await readbackTicket(store, { key: options.key, ...generation, expiresAt: options.expiresAt })
+}
+
 async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
   const checksum = validateArtifact(file, options)
   const store = await storage(file)
@@ -105,11 +134,14 @@ async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Ac
     const head = await inspectMetadata(store, options.key)
     const generation = checkHead(head, { options, checksum, multipart: options.multipart === true })
     if (options.verifiedEtag !== undefined && options.verifiedEtag !== generation.etag) mismatch()
-    if (options.verifiedEtag === undefined && (options.multipart || head.ChecksumSHA256 === undefined)) {
-      const ticket = await readbackTicket(store, { key: options.key, ...generation, expiresAt: options.expiresAt })
-      return { ticket } as const
+    if (options.verifiedLastModified !== undefined) {
+      if (generation.etag !== '""' || generation.modifiedAt == null ||
+          new Date(options.verifiedLastModified).getTime() !== generation.modifiedAt.getTime()) mismatch()
+      return { generation } as const
     }
-    return { generation } as const
+    const needsReadback = options.verifiedEtag === undefined && (options.multipart === true || head.ChecksumSHA256 === undefined)
+    const ticket = await readbackTicketIfNeeded({ store, options, generation, needsReadback })
+    return ticket !== null ? { ticket } as const : { generation } as const
   } finally { store.release() }
 }
 
@@ -131,7 +163,7 @@ async function checkedGeneration(file: ArtifactSource, { options, store, checksu
   options: Retrieval; store: Storage; checksum: string
 }) {
   const head = await inspectMetadata(store, options.key)
-  const generation = checkHead(head, { options, checksum, multipart: false, read: true })
+  const generation = checkHead(head, { options, checksum, multipart: false })
   if (options.key.startsWith('.9drive-private/archives/')) {
     if (!options.archiveGeneration || !sameReadGeneration(generation, options.archiveGeneration)) mismatch()
   } else await requireArtifactGeneration(file, { ...options, ...generation })

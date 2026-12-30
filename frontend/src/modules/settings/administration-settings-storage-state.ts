@@ -7,6 +7,7 @@ import { accountName, type ConnectedAccount } from '@/modules/storage/metrics'
 
 export const S3_QUOTA_MAX_BYTES = 9223372036854775807n
 const S3_DIGITS = /^\d+$/
+export type S3EtagMode = 'auto' | 'strong' | 'dated'
 export const emptyS3Form = {
   name: '',
   bucket: '',
@@ -15,6 +16,7 @@ export const emptyS3Form = {
   accessKeyId: '',
   secretAccessKey: '',
   forcePathStyle: false,
+  etagMode: 'auto' as S3EtagMode,
   quotaBytes: '',
 }
 export type S3Form = typeof emptyS3Form

@@ -1,4 +1,6 @@
-import { HeadBucketCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
+import { randomUUID } from 'node:crypto'
+import { DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3'
+import { isStrongEtagValue } from './source-condition.js'
 import { reservedKeys, requestQuotaRefresh } from './quota-holds.js'
 import { prisma } from '../../config/prisma.js'
 import { acquireS3Client, type S3BucketConfig, type S3Config } from './s3-pool.js'
@@ -24,6 +26,28 @@ export async function testS3Connection(config: S3BucketConfig) {
   try {
     await client.send(new HeadBucketCommand({ Bucket: config.bucket }))
   } finally {
+    release()
+  }
+}
+
+export type S3EtagMode = 'strong' | 'dated'
+
+export function classifyEtagMode(etag: string | undefined): S3EtagMode {
+  return isStrongEtagValue(etag) ? 'strong' : 'dated'
+}
+
+/* WHY: Some providers lose ETags after writing objects. Probe one tiny object
+ * at connect time so the account record carries the observed behavior; the
+ * stored mode is advisory only, generation checks stay digest-bound. */
+export async function probeS3Etag(config: S3BucketConfig) {
+  const { client, release } = acquireS3Client(config)
+  const key = `.9drive-probe/${randomUUID()}`
+  try {
+    await client.send(new PutObjectCommand({ Bucket: config.bucket, Key: key, Body: '9drive-etag-probe', ContentType: 'text/plain' }))
+    const head = await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }))
+    return { etagMode: classifyEtagMode(head.ETag), etagProbeAt: new Date() }
+  } finally {
+    await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key })).catch(() => undefined)
     release()
   }
 }

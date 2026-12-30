@@ -196,6 +196,8 @@ When an artifact PUT using `If-None-Match: *` returns 412, the previous attempt 
 
 Processing and thumbnail result acknowledgments normally return 204. When S3 omits a full-object SHA-256, an acknowledgment can return 202 with `{url,etag}`. Send a direct GET with the signed `If-Match` and identity encoding. Verify the ETag, exact length and SHA-256 against the worker's output. Repeat the acknowledgment once with `verifiedEtag` set to that quoted ETag. Never acknowledge a mismatch. The control service rechecks the generation, owner, source and lease. The same exchange applies to archive completion.
 
+When the provider reports no usable ETag (`""` or absent) for the written object, the acknowledgment instead returns 202 with `{url,lastModified,sha256}`. Send a direct GET with the signed `If-Unmodified-Since` and identity encoding. Verify the Last-Modified, exact length and SHA-256 against the worker's output. Repeat the acknowledgment once with `verifiedLastModified` set to that HTTP date and no `verifiedEtag`. The control service binds it to the same HEAD generation and digest before accepting.
+
 Worker implementations must preserve the signed-URL and receipt protocol described above. A worker must stop and discard unpublished output if a lease or authorization is lost.
 
 ## Media namespace

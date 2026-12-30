@@ -185,7 +185,7 @@ test('history paths carry page, status and task filters', () => {
 
 test('thumbnails subtabs render History with type and status filters, pager and face section', () => {
   const html = renderToString(createElement(MemoryRouter, { initialEntries: ['/settings#processing-history'] }, createElement(MediaProcessing)))
-  assert.match(html, /<nav aria-label="Thumbnails"[^>]*>/)
+  assert.match(html, /<nav aria-label="Thumbnails" class="settings-subtabs">/)
   assert.match(html, /href="\/settings#processing"/)
   assert.match(html, /href="\/settings#processing-history"/)
   assert.match(html, /aria-current="page"[^>]*>History/)
@@ -195,7 +195,14 @@ test('thumbnails subtabs render History with type and status filters, pager and 
   assert.match(html, /aria-label="Thumbnail history pages"/)
   assert.match(html, /Loading page 1/)
   assert.match(html, /Face thumbnails/)
-  assert.match(html, /Loading face thumbnails/)
+  assert.doesNotMatch(html, /Loading face thumbnails/)
+  assert.match(html, /Thumbnail history view/)
+})
+
+test('thumbnail history hides job counts while retaining failed-job retry counts', () => {
+  const history = readFileSync(new URL('../src/modules/settings/media-settings-history.tsx', import.meta.url), 'utf8')
+  assert.doesNotMatch(history, /SettingsJobCounts|HistoryCounts/)
+  assert.match(history, /data\?\.counts\.failed/)
 })
 
 test('all three media panels render without props; Workers adds no second top-level heading', () => {

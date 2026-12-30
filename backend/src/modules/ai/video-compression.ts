@@ -6,6 +6,8 @@ import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
 
+const faceAnalysisTask = 'face.analysis'
+
 
 type PreservedResult = {
   id: string
@@ -30,13 +32,13 @@ type PreservedResult = {
 function preservedProfile(result: Pick<PreservedResult, 'profileId' | 'modelId' | 'modelRevision'>) {
   if (result.profileId == null) return undefined
   const profile = historicalProfile(result.profileId) ?? getProfile(result.profileId)
-  return profile?.task === 'face.analysis' && profile.modelId === result.modelId &&
+  return profile?.task === faceAnalysisTask && profile.modelId === result.modelId &&
     profile.modelRevision === result.modelRevision ? profile : undefined
 }
 
 function hasCropConsent(result: PreservedResult, mimeType: string): boolean {
   const profile = preservedProfile(result)
-  return profile !== undefined && mediaAllowsTask(mimeType, 'face.analysis') &&
+  return profile !== undefined && mediaAllowsTask(mimeType, faceAnalysisTask) &&
     (!isVideo(mimeType) || profile.video === true)
 }
 
@@ -159,14 +161,14 @@ export async function preserveAnalysis(tx: Prisma.TransactionClient, replacement
   const { before, after } = replacement
   const video = isVideo(before.mimeType)
   const scope = { userId: before.userId, fileId: before.id,
-    ...(video ? { task: 'face.analysis', videoFaceConsent: true } : {}) }
+    ...(video ? { task: faceAnalysisTask, videoFaceConsent: true } : {}) }
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
   const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed', 'failed'] } }
   // WHY: A failed or cancelled replacement attempt does not revoke its last publication.
   const published = { ...scope, sourceVersion: previous }
   const results = await tx.aiResult.findMany({
-    where: { ...published, task: 'face.analysis' },
+    where: { ...published, task: faceAnalysisTask },
     select: {
       id: true, userId: true, fileId: true, profileId: true, modelId: true, modelRevision: true,
       completedAt: true, result: true, frameDigests: true,
@@ -181,7 +183,7 @@ export async function preserveAnalysis(tx: Prisma.TransactionClient, replacement
   if (!video) return
   /* WHY: Unclaimed jobs bind to the active object at claim. For a missing job only,
    * let the upload reconciler check original upload time, current grants and video consent. */
-  if (!await tx.aiJob.count({ where: { fileId: before.id, userId: before.userId, task: 'face.analysis' } })) {
+  if (!await tx.aiJob.count({ where: { fileId: before.id, userId: before.userId, task: faceAnalysisTask } })) {
     await tx.file.updateMany({ where: { id: after.id, userId: after.userId, status: 'active', providerFileId: after.providerFileId },
       data: { aiAutomationProcessedAt: null } })
   }

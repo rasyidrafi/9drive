@@ -71,7 +71,6 @@ export async function storageInput(ticket: unknown, options: Operation & {
 }
 
 export async function verifyStored(ticket: unknown, options: Operation & Proof & { preview?: boolean }) {
-  if (isRecord(ticket) && ticket.lastModified !== undefined) invalid()
   const response = await storageInput(ticket, { ...options, requireEtag: !options.preview })
   if (!response.body || response.headers.get('content-length') !== String(options.bytes) ||
     (options.preview && response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'image/webp')) {
@@ -126,14 +125,16 @@ export async function storagePut(ticket: unknown, options: Operation & {
   if (!result.ok && (options.multipart || result.status !== 412)) invalid()
 }
 
-export async function acknowledge(options: Operation & Proof, post: (verifiedEtag?: string) => Promise<Response>) {
+export async function acknowledge(options: Operation & Proof, post: (verifiedEtag?: string, verifiedLastModified?: string) => Promise<Response>) {
   const response = await post()
   if (response.status !== 202) return response
   const ticket = await readJson(response, 'OUTPUT_FAILED')
-  if (!isRecord(ticket) || typeof ticket.etag !== 'string') invalid()
+  if (!isRecord(ticket)) invalid()
+  const lastModified = typeof ticket.lastModified === 'string' ? ticket.lastModified : undefined
+  if (lastModified === undefined && typeof ticket.etag !== 'string') invalid()
   await verifyStored(ticket, options)
   options.signal.throwIfAborted()
-  return post(ticket.etag)
+  return lastModified !== undefined ? post(undefined, lastModified) : post(ticket.etag as string)
 }
 
 export function validWebp(data: Buffer): boolean {

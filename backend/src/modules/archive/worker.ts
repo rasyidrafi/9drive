@@ -215,8 +215,8 @@ async function uploadArchive(options: {
   })
   await upload.body?.cancel()
   if (!canAcknowledgePut(upload, uploadHeaders)) throw new Error('Upload failed')
-  const complete = await acknowledgeUpload({ bytes, digest, signal }, verifiedEtag => post({
-    path: '/archive/complete', body: { bytes, digest, verifiedEtag }, signal,
+  const complete = await acknowledgeUpload({ bytes, digest, signal }, (verifiedEtag, verifiedLastModified) => post({
+    path: '/archive/complete', body: { bytes, digest, verifiedEtag, verifiedLastModified }, signal,
   }))
   if (complete.status !== NO_CONTENT) throw new Error('Completion failed')
 }

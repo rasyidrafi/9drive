@@ -361,10 +361,10 @@ export class ProcessingWorkerClient {
       const bytes = Number(source.size)
       if (!Number.isSafeInteger(bytes)) throw new ProcessingWorkerError('INVALID_OUTPUT')
       const digest = await outputDigest(source, signal)
-      const post = (action: 'sign' | 'ack', verifiedEtag?: string) => this.request({
+      const post = (action: 'sign' | 'ack', verifiedEtag?: string, verifiedLastModified?: string) => this.request({
         path: `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`, method: 'POST',
         headers: leaseHeaders(JSON_CONTENT_TYPE, job),
-        body: jsonBody({ action, bytes, digest, verifiedEtag }, 'INVALID_OUTPUT'),
+        body: jsonBody({ action, bytes, digest, verifiedEtag, verifiedLastModified }, 'INVALID_OUTPUT'),
         signal, timeoutMs: this.apiTimeoutMs, code: 'OUTPUT_FAILED', leased: true,
       })
       const grant = await post('sign')
@@ -378,7 +378,7 @@ export class ProcessingWorkerClient {
       try {
         await storagePut(ticket, { ...transfer, body: Readable.toWeb(stream) as unknown as BodyInit })
       } finally { stream.destroy() }
-      const response = await acknowledge(transfer, etag => post('ack', etag))
+      const response = await acknowledge(transfer, (etag, lastModified) => post('ack', etag, lastModified))
       await discard(response)
       if (response.status !== 204) throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
     } catch (error) {

@@ -68,7 +68,7 @@ test('failed jobs explain finishing failures instead of the generic fallback', (
     assert.ok(html.includes(text), code)
     assert.ok(html.includes(`>${code}<`), code)
   }
-  assert.equal(model.compressionSkipExplanation('DIRECT_STORAGE_UNSUPPORTED'), 'Storage must support signed HTTPS S3 transfers and strong ETags. Check the account before retrying.')
+  assert.equal(model.compressionSkipExplanation('DIRECT_STORAGE_UNSUPPORTED'), 'Storage must support signed HTTPS S3 transfers and conditional reads or dated proofs. Check the account before retrying.')
   assert.equal(model.compressionSkipExplanation('UNKNOWN_LEGACY_CODE'), 'The worker could not safely compress this file.')
 })
 

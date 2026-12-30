@@ -7,5 +7,6 @@
 .thumbnail-backfill h4 { font-size: 15px; }
 .thumbnail-backfill .settings-media-heading { gap: 4px; }
 .thumbnail-backfill button { min-height: 32px; height: 32px; padding-inline: 10.5px; }
+.settings-media .settings-media-history-filters { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; }
 .settings-media .settings-media-filter { flex: 0 1 200px; min-width: min(100%, 150px); }
 .settings-media .settings-media-filter select { height: 34px; }

@@ -220,6 +220,8 @@ model S3StorageConfig {
   accessKeyIdEncrypted     String           @map("access_key_id_encrypted") @db.Text
   secretAccessKeyEncrypted String           @map("secret_access_key_encrypted") @db.Text
   forcePathStyle           Boolean          @default(false) @map("force_path_style")
+  etagMode                 String           @default("auto") @map("etag_mode") @db.VarChar(16)
+  etagProbeAt              DateTime?        @map("etag_probe_at")
   prefix                   String           @default("9drive") @db.VarChar(191)
   quotaBytes               BigInt?          @map("quota_bytes")
   status                   String           @default("active") @db.VarChar(32)

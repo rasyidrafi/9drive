@@ -444,9 +444,9 @@ export class ProcessingWorkerClient {
       const bytes = Number(source.size)
       const digest = await outputDigest(source, signal)
       const path = `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
-      const post = async (action: 'sign' | 'ack', verifiedEtag?: string): Promise<Response> => await this.request({
+      const post = async (action: 'sign' | 'ack', proof: { etag?: string; lastModified?: string } = {}): Promise<Response> => await this.request({
         path, method: 'POST', headers: leaseHeaders(JSON_CONTENT_TYPE, job),
-        body: jsonBody({ action, bytes, digest, verifiedEtag }, ERROR_OUTPUT_FAILED),
+        body: jsonBody({ action, bytes, digest, verifiedEtag: proof.etag, verifiedLastModified: proof.lastModified }, ERROR_OUTPUT_FAILED),
         signal, timeoutMs: this.apiTimeoutMs, code: ERROR_OUTPUT_FAILED, leased: true,
       })
       const signed = await post('sign')
@@ -468,7 +468,7 @@ export class ProcessingWorkerClient {
         throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED, status)
       }
       await discard(response)
-      const ack = await acknowledgeUpload({ bytes, digest, signal }, etag => post('ack', etag))
+      const ack = await acknowledgeUpload({ bytes, digest, signal }, (etag, lastModified) => post('ack', { etag, lastModified }))
       await discard(ack)
       if (ack.status !== HTTP.NO_CONTENT) throw failure(ack.status, { leased: true, code: ERROR_OUTPUT_FAILED })
   }

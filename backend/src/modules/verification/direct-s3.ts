@@ -17,14 +17,15 @@ async function pinSource({ client, bucket }: Storage, { file, signal, verifying 
   const source = { Bucket: bucket, Key: file.providerFileId }
   const inspect = () => client.send(new HeadObjectCommand(source), { abortSignal: signal })
   const head = await inspect()
-  const pin = sourcePin({ etag: head.ETag, modifiedMs: head.LastModified?.getTime() }, { digest: file.contentSha256, verifying })
+  const etag = head.ETag === undefined || head.ETag === '' ? '""' : head.ETag
+  const pin = sourcePin({ etag, modifiedMs: head.LastModified?.getTime() }, { digest: file.contentSha256, verifying })
   const condition = sourceCondition(pin)
   if (head.ContentLength !== Number(file.sizeBytes)) throw new Error('Invalid generation')
   const signed = await getSignedUrl(client, new GetObjectCommand({ ...source, ...condition.command, VersionId: head.VersionId }),
     { expiresIn: ticketSeconds, signableHeaders: new Set([condition.header]) })
   const url = signedStorageUrl(signed)
   if (url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes(condition.header) !== true) throw new DirectStorageUnsupported()
-  const generation = { version: head.VersionId ?? null, etag: head.ETag, modifiedMs: head.LastModified?.getTime(), mime: head.ContentType }
+  const generation = { version: head.VersionId ?? null, etag, modifiedMs: head.LastModified?.getTime(), mime: head.ContentType }
   return { input: { url: signed, ...condition.ticket }, generation, async recheck() {
     const current = await inspect()
     if (current.ETag !== head.ETag || current.VersionId !== head.VersionId || current.ContentLength !== head.ContentLength ||

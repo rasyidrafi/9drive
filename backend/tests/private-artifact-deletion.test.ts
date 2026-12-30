@@ -98,3 +98,47 @@ test.skipIf(!database)('only permanent deletion releases private copies, journal
   assert.equal(await prisma.compressionObject.count({ where: { userId } }), 0)
   assert.ok(await prisma.compressionQuotaRefresh.findUnique({ where: { accountId } }))
 })
+
+test.skipIf(!database)('a private artifact whose ETag flipped to blank deletes through the verified date only', async () => {
+  const { prisma } = await import('../src/config/prisma.js')
+  const { encryptText } = await import('../src/utils/crypto.js')
+  const { cleanPrivateArtifacts } = await import('../src/modules/s3/private-artifacts.js')
+  const user = await prisma.user.create({ data: { name: 'fixture', email: randomUUID()+'@example.invalid', passwordHash: 'unused' } })
+  const userId = user.id
+  const account = await prisma.connectedAccount.create({ data: { userId, provider: 's3', providerAccountId: randomUUID(), email: user.email, scopes: [] } })
+  const accountId = account.id
+  onTestFinished(async () => {
+    await prisma.privateArtifact.deleteMany({ where: { userId } })
+    await prisma.user.delete({ where: { id: userId } })
+    await prisma.$disconnect()
+  })
+  await prisma.s3StorageConfig.create({ data: { userId, connectedAccountId: accountId, name: 'fixture', bucket: 'fixture',
+    region: 'us-east-1', endpoint: 'https://storage.invalid', accessKeyIdEncrypted: encryptText('fixture'), secretAccessKeyEncrypted: encryptText('fixture') } })
+  const digest = 'd'.repeat(64)
+  const key = `.9drive-private/thumb/c/${digest}.webp`
+  const row = await prisma.privateArtifact.create({ data: { userId, accountId, fileId: randomUUID(), objectKey: key,
+    digest, bytes: 100n, verifiedEtag: '"strong"', verifiedModifiedAt: new Date(2000), deleteAfter: new Date(0) } })
+  let modifiedMs = 3000
+  const deleted: Array<Record<string, unknown>> = []
+  const spy = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: HeadObjectCommand | DeleteObjectCommand) => {
+    if (command instanceof HeadObjectCommand) {
+      return { ETag: '""', ContentLength: 100, LastModified: new Date(modifiedMs) }
+    }
+    assert.ok(command instanceof DeleteObjectCommand)
+    deleted.push({ ...(command.input as unknown as Record<string, unknown>) })
+    return {}
+  })
+  onTestFinished(() => spy.mockRestore())
+  await cleanPrivateArtifacts()
+  assert.equal(deleted.length, 0)
+  assert.equal(await prisma.privateArtifact.count({ where: { id: row.id } }), 1)
+  modifiedMs = 2000
+  await prisma.privateArtifact.update({ where: { id: row.id }, data: { deleteAfter: new Date(0) } })
+  await cleanPrivateArtifacts()
+  assert.equal(deleted.length, 1)
+  assert.equal(deleted[0].Key, key)
+  assert.equal(deleted[0].IfMatch, undefined)
+  assert.equal((deleted[0].IfMatchLastModifiedTime as Date).getTime(), 2000)
+  assert.equal(deleted[0].IfMatchSize, 100)
+  assert.equal(await prisma.privateArtifact.count({ where: { id: row.id } }), 0)
+})

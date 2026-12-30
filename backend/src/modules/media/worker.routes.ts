@@ -1,4 +1,4 @@
-import { verifiedEtagSchema } from '../s3/direct-requirements.js'
+import { verifiedEtagSchema, verifiedLastModifiedSchema } from '../s3/direct-requirements.js'
 import { maxAnimationFrames } from '../media-frames/limits.js'
 import { parseMediaDimensions } from '../media-frames/dimensions.js'
 import { renewalProgress } from '../workers/progress.js'
@@ -79,7 +79,7 @@ const heartbeatSchema = z.strictObject({
   ), resources: resourceSchema.optional() }),
 })
 const resultSchema = z.strictObject({
-  action: z.enum(['sign', 'ack']), verifiedEtag: verifiedEtagSchema,
+  action: z.enum(['sign', 'ack']), verifiedEtag: verifiedEtagSchema, verifiedLastModified: verifiedLastModifiedSchema,
   bytes: z.number().int().min(1).max(MAX_RESULT_BYTES),
   digest: z.string().regex(/^[0-9a-f]{64}$/),
 })

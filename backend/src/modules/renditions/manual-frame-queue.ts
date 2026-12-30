@@ -3,7 +3,7 @@ import { isPreviewPending } from '../verification/restrictions.js'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
-import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
+import type { ConnectedAccount, File, Prisma, PrismaClient } from '@prisma/client'
 import { sourceVersion } from '../media/version.js'
 import { manualFrameKind, maxInputBytes, setting } from './queue.js'
 import { renderRemoteFrame } from './remote-render.js'
@@ -116,6 +116,22 @@ function isOwnedConnectedSource(file: SourceFile): boolean {
   return file.connectedAccount.status === 'connected' && file.connectedAccount.userId === file.userId
 }
 
+async function storeFramePublication(tx: Prisma.TransactionClient, { identity, receipts, source, requestX, requestY }: {
+  identity: { fileId: string; sourceVersion: string; timestampMs: number }
+  receipts: { thumbnailReceipt: FrameOutput['thumbnail']; posterReceipt: FrameOutput['poster']; version: string }
+  source: string; requestX: number; requestY: number
+}) {
+  await tx.savedFrame.upsert({ where: { fileId_sourceVersion_timestampMs: identity },
+    create: { ...identity, ...receipts }, update: receipts })
+  await tx.thumbnailOverride.update({ where: { fileId: identity.fileId }, data: {
+    ...receipts, timestampMs: identity.timestampMs, ...clearRequest,
+  } })
+  await tx.file.update({ where: { id: identity.fileId }, data: {
+    thumbnailOverrideVersion: receipts.version, thumbnailOverrideSource: source,
+    thumbnailPositionX: requestX, thumbnailPositionY: requestY,
+  } })
+}
+
 async function publish(db: PrismaClient, { claim, output, signal }: Publication) {
   const version = token()
   return await db.$transaction(async tx => {
@@ -144,15 +160,8 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
     }
     const identity = { fileId: claim.fileId, sourceVersion: claim.source, timestampMs: claim.timestampMs }
     const receipts = { thumbnailReceipt: output.thumbnail, posterReceipt: output.poster, version }
-    await tx.savedFrame.upsert({ where: { fileId_sourceVersion_timestampMs: identity },
-      create: { ...identity, ...receipts }, update: receipts })
-    await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: {
-      ...receipts, timestampMs: claim.timestampMs, ...clearRequest,
-    } })
-    await tx.file.update({ where: { id: claim.fileId }, data: {
-      thumbnailOverrideVersion: version, thumbnailOverrideSource: claim.source,
-      thumbnailPositionX: row.requestX, thumbnailPositionY: row.requestY,
-    } })
+    await storeFramePublication(tx, { identity, receipts, source: claim.source,
+      requestX: row.requestX, requestY: row.requestY })
     return true
   }, { isolationLevel: 'ReadCommitted' })
 }

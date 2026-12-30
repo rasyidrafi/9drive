@@ -5,19 +5,39 @@ import { verificationSourceFence } from '../verification/source-fence.js'
 import { authorizeVerification, type PinnedTransferWorker } from '../verification/remote-auth.js'
 import type { VerifiedType } from '../verification/verified-type.js'
 import type { pinVerificationSource } from '../verification/direct-s3.js'
+import { datedPinParts, isStrongEtagValue, sameValidatorGeneration } from '../s3/source-condition.js'
 
 type Generation = Awaited<ReturnType<typeof pinVerificationSource>>['generation']
 type Proof = { digest: string; pinned: PinnedTransferWorker; detectedType?: VerifiedType; generation: Generation }
 const maxMimeLength = 191
+const secondMs = 1000
+
+function validChecksum(file: File) {
+  const checksum = file.checksum ?? ''
+  if (isStrongEtagValue(checksum)) return true
+  /* WHY: A file published while the gateway had already lost the ETag stores
+   * the dated pin as its checksum; it still admits dated re-verification. */
+  const dated = datedPinParts(checksum)
+  return dated !== null && dated.modifiedMs > 0 && dated.modifiedMs % secondMs === 0 &&
+    dated.digest === file.contentSha256
+}
 
 function validPublication(file: File) {
   return file.provider === 's3' && file.pendingSha256 === null && isCurrentSourceCompressed(file) &&
-    /^"[^"\x00-\x1f\x7f]+"$/.test(file.checksum ?? '') && /^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')
+    /^[a-f0-9]{64}$/.test(file.contentSha256 ?? '') && validChecksum(file)
 }
 
 function publication(file: File): Prisma.CompressionJobWhereInput {
   return { userId: file.userId, fileId: file.id, status: 'completed', objectId: file.providerFileId,
-    sha256: file.contentSha256, outputBytes: file.sizeBytes, outputMime: file.mimeType, outputEtag: file.checksum }
+    sha256: file.contentSha256, outputBytes: file.sizeBytes, outputMime: file.mimeType }
+}
+
+async function publicationGeneration(file: File) {
+  const row = await prisma.compressionJob.findFirst({ where: publication(file),
+    select: { outputEtag: true, outputModifiedAt: true } })
+  if (row === null || row.outputEtag === null || row.outputEtag === '') return null
+  return sameValidatorGeneration({ first: file.checksum ?? '', second: row.outputEtag,
+    digest: file.contentSha256 }) ? row : null
 }
 
 function current(file: File): Prisma.FileWhereInput {
@@ -28,18 +48,39 @@ function current(file: File): Prisma.FileWhereInput {
 // WHY: A changed MIME label or lost validator cannot authorize a ranged read.
 // WHY: A pinned worker must attest the complete immutable published object first.
 export async function requestPublicationCheck(file: File, etag: string) {
-  if (file.verifyAfter !== null || !validPublication(file) || (etag !== '""' && etag !== file.checksum)) return
-  if (!await prisma.compressionJob.findFirst({ where: publication(file), select: { id: true } })) return
+  if (file.verifyAfter !== null || !validPublication(file)) return
+  const published = await publicationGeneration(file)
+  if (!published || !(etag === '""' || etag === file.checksum || etag === published.outputEtag)) return
   await prisma.file.updateMany({ where: current(file), data: { verifyAfter: new Date(), updatedAt: file.updatedAt } })
 }
 
-function verifiedLabel(file: File, { digest, detectedType, generation }: Proof) {
-  if (!validPublication(file) || file.contentSha256 !== digest || detectedType !== file.mimeType) return false
-  if (generation.etag !== '""' && generation.etag !== file.checksum) return false
-  const label = generation.mime ?? ''
+function validMimeLabel(label: string) {
   if (label === '') return true
   const type = label.split(';', 1)[0]
   return label.length <= maxMimeLength && /^[ -~]+$/.test(label) && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type)
+}
+
+function strongStoredValidator(file: File, published: { outputEtag: string | null } | null) {
+  if (isStrongEtagValue(file.checksum)) return file.checksum
+  if (published === null || published.outputEtag === null || published.outputEtag === '') return null
+  return isStrongEtagValue(published.outputEtag) ? published.outputEtag : null
+}
+
+async function generationBinds(file: File, { generation }: Proof) {
+  if (generation.etag === '""' || generation.etag === file.checksum) return true
+  /* WHY: A strong generation ETag must match the strong validator recorded
+   * for this publication (on the file, or on the job row when the file
+   * checksum holds the dated pin). With no stored strong validator, the
+   * worker's digest proof over the whole object is the binding. */
+  const published = await publicationGeneration(file)
+  const storedStrong = strongStoredValidator(file, published)
+  return storedStrong !== null ? generation.etag === storedStrong : isStrongEtagValue(generation.etag)
+}
+
+async function verifiedLabel(file: File, proof: Proof) {
+  if (!validPublication(file) || file.contentSha256 !== proof.digest || proof.detectedType !== file.mimeType) return false
+  if (!await generationBinds(file, proof)) return false
+  return validMimeLabel(proof.generation.mime ?? '')
 }
 
 async function retryMissingFrames(tx: Prisma.TransactionClient, file: File) {
@@ -68,7 +109,7 @@ async function refreshDate(tx: Prisma.TransactionClient, { file, generation }: {
 }
 
 export async function acceptPublicationCheck(file: File, proof: Proof) {
-  const accepted = verifiedLabel(file, proof)
+  const accepted = await verifiedLabel(file, proof)
   const label = proof.generation.mime ?? ''
   const storageMimeType = label === '' || label === file.mimeType ? null : label
   return await prisma.$transaction(async tx => {

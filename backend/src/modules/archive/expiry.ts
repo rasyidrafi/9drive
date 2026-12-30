@@ -3,6 +3,7 @@ import type { ArchiveJob } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { isNotFound } from '../compression/s3-object.js'
 import { requireStorageEtag } from '../s3/direct-requirements.js'
+import { sameReadGeneration } from '../s3/source-condition.js'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { archiveArtifact } from './metadata.js'
 
@@ -10,14 +11,22 @@ const batchSize = 8
 const downloadGraceMs = 120_000
 const retryMs = 300_000
 
-function matchesArchive(job: ArchiveJob, head: HeadObjectCommandOutput) {
+function validArchiveHead(job: ArchiveJob, head: HeadObjectCommandOutput) {
   const { bytes, digest, mime } = archiveArtifact(job)
   if (head.ContentLength !== bytes || head.ContentType !== mime ||
       (head.ContentEncoding !== undefined && head.ContentEncoding !== 'identity')) return false
-  if (head.ChecksumSHA256 !== undefined && head.ChecksumSHA256 !== Buffer.from(digest, 'hex').toString('base64')) return false
+  return head.ChecksumSHA256 === undefined ||
+    head.ChecksumSHA256 === Buffer.from(digest, 'hex').toString('base64')
+}
+
+function matchesArchive(job: ArchiveJob, head: HeadObjectCommandOutput) {
+  if (!validArchiveHead(job, head)) return false
   // WHY: An interrupted publication without a verified generation needs an independent checksum before deletion.
   if (job.verifiedEtag === null) return head.ChecksumSHA256 !== undefined
-  return job.verifiedEtag === head.ETag && job.verifiedVersion === (head.VersionId ?? null)
+  const observed = { etag: head.ETag ?? null, version: head.VersionId ?? null, modifiedAt: head.LastModified ?? null }
+  return sameReadGeneration(observed, {
+    etag: job.verifiedEtag, version: job.verifiedVersion, modifiedAt: job.verifiedModifiedAt,
+  })
 }
 
 async function deleteArchive(job: ArchiveJob, signal: AbortSignal) {
@@ -28,7 +37,11 @@ async function deleteArchive(job: ArchiveJob, signal: AbortSignal) {
     const target = { Bucket: config.bucket, Key: archiveArtifact(job).key, VersionId: job.verifiedVersion ?? undefined }
     const head = await store.client.send(new HeadObjectCommand({ ...target, ChecksumMode: 'ENABLED' }), options)
     if (!matchesArchive(job, head)) throw new Error('Archive generation unavailable')
-    await store.client.send(new DeleteObjectCommand({ ...target, VersionId: head.VersionId, IfMatch: requireStorageEtag(head.ETag) }), options)
+    if (head.ETag !== undefined && head.ETag !== '""') {
+      await store.client.send(new DeleteObjectCommand({ ...target, VersionId: head.VersionId, IfMatch: requireStorageEtag(head.ETag) }), options)
+    } else if (head.ETag === '""' && head.VersionId === undefined && head.LastModified !== undefined) {
+      await store.client.send(new DeleteObjectCommand({ ...target, IfMatchLastModifiedTime: head.LastModified, IfMatchSize: head.ContentLength }), options)
+    } else throw new Error('Archive generation unavailable')
   } catch (error) {
     if (!isNotFound(error)) throw error
   } finally { store.release() }

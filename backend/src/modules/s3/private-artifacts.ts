@@ -70,9 +70,29 @@ function checkKey(objectKey: string) {
 }
 
 function sameGeneration(row: PrivateArtifact, head: HeadObjectCommandOutput) {
-  if (row.verifiedEtag !== null && (row.verifiedEtag !== head.ETag || row.verifiedVersion !== (head.VersionId ?? null))) return false
   const digest = head.ChecksumSHA256 === undefined ? undefined : Buffer.from(head.ChecksumSHA256, 'base64').toString('hex')
-  return digest === undefined ? row.verifiedEtag !== null : digest === row.digest
+  if (digest !== undefined && digest !== row.digest) return false
+  if (row.verifiedEtag === null) return digest !== undefined
+  const observed = { etag: head.ETag ?? null, version: head.VersionId ?? null, modifiedAt: head.LastModified ?? null }
+  return sameReadGeneration(observed, {
+    etag: row.verifiedEtag, version: row.verifiedVersion, modifiedAt: row.verifiedModifiedAt,
+  })
+}
+
+type AcquiredStore = ReturnType<typeof acquireS3Client>
+
+async function deleteArtifactObject({ store, target, head }: {
+  store: AcquiredStore; target: { Bucket: string; Key: string }; head: HeadObjectCommandOutput
+}) {
+  if (head.ETag !== undefined && head.ETag !== '""') {
+    await store.client.send(new DeleteObjectCommand({ ...target, VersionId: head.VersionId, IfMatch: requireStorageEtag(head.ETag) }))
+    return
+  }
+  if (head.ETag === '""' && head.VersionId === undefined && head.LastModified !== undefined) {
+    await store.client.send(new DeleteObjectCommand({ ...target, IfMatchLastModifiedTime: head.LastModified, IfMatchSize: head.ContentLength }))
+    return
+  }
+  stale()
 }
 
 async function removeArtifact(row: PrivateArtifact) {
@@ -87,7 +107,7 @@ async function removeArtifact(row: PrivateArtifact) {
   try {
     const head = await store.client.send(new HeadObjectCommand({ ...target, ChecksumMode: 'ENABLED' }))
     if (!sameGeneration(row, head) || head.ContentLength !== Number(row.bytes)) stale()
-    await store.client.send(new DeleteObjectCommand({ ...target, VersionId: head.VersionId, IfMatch: requireStorageEtag(head.ETag) }))
+    await deleteArtifactObject({ store, target, head })
   } catch (error) {
     if (!isNotFound(error)) throw error
   } finally { store.release() }

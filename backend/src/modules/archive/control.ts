@@ -6,7 +6,7 @@ import { prisma } from '../../config/prisma.js'
 import { HTTP } from '../../utils/http-status.js'
 import { pinVerificationSource } from '../verification/direct-s3.js'
 import { authorizeVerification, type PinnedTransferWorker } from '../verification/remote-auth.js'
-import { verifiedEtagSchema } from '../s3/direct-requirements.js'
+import { verifiedEtagSchema, verifiedLastModifiedSchema } from '../s3/direct-requirements.js'
 import { signArtifactPut, confirmArchiveArtifact } from '../s3/direct-artifact.js'
 import { sourceVersion } from '../media/version.js'
 import { tokenHash } from '../workers/runtime.js'
@@ -76,9 +76,9 @@ async function sign(job: ArchiveJob, body: unknown) {
   return signed
 }
 
-async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: PinnedTransferWorker; verifiedEtag?: string }) {
+async function publish(job: ArchiveJob, { pinned, verifiedEtag, verifiedLastModified }: { pinned: PinnedTransferWorker; verifiedEtag?: string; verifiedLastModified?: string }) {
   const files = await archiveSources(job)
-  const { ticket, generation } = await confirmArchiveArtifact(destination(job, files), { ...archiveArtifact(job), expiresAt: job.leaseUntil, verifiedEtag })
+  const { ticket, generation } = await confirmArchiveArtifact(destination(job, files), { ...archiveArtifact(job), expiresAt: job.leaseUntil, verifiedEtag, verifiedLastModified })
   if (ticket) {
     if (!await prisma.archiveJob.findFirst({ where: fence(job), select: { id: true } })) unavailable()
     return ticket
@@ -108,9 +108,9 @@ export function archiveRouter(pinned: PinnedTransferWorker) {
   router.post('/sign', async (req, res) => res.json(await sign(await active(req, ownerId), req.body)))
   router.post('/complete', async (req, res) => {
     const job = await active(req, ownerId)
-    const { bytes, digest, verifiedEtag } = declaration.extend({ verifiedEtag: verifiedEtagSchema }).parse(req.body)
+    const { bytes, digest, verifiedEtag, verifiedLastModified } = declaration.extend({ verifiedEtag: verifiedEtagSchema, verifiedLastModified: verifiedLastModifiedSchema }).parse(req.body)
     if (digest !== job.digest || BigInt(bytes) !== job.outputBytes) unavailable()
-    const ticket = await publish(job, { pinned, verifiedEtag })
+    const ticket = await publish(job, { pinned, verifiedEtag, verifiedLastModified })
     if (ticket) return void res.status(HTTP.ACCEPTED).json(ticket)
     res.status(HTTP.NO_CONTENT).end()
   })

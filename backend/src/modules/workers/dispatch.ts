@@ -60,19 +60,26 @@ async function prepareGrouping({ id, options }: Submission) {
   return await stageInput(id, { size: bytes })
 }
 
+function registerPreviewInput(submission: Submission) {
+  const { id, options } = submission
+  if (!options.check || !options.readReceipts) throw new Error('Missing preview authority')
+  registerPreviewCheck(id, () => verifySubmission(submission))
+}
+
+function registerRangeInput(submission: Submission) {
+  const { id, options } = submission
+  if (options.task !== 'ai.preview' || options.params.inputMode !== 'range') throw new Error('Invalid range task')
+  if (!options.rangeSource) throw new Error('Invalid range task')
+  registerRange(id, { ...options.rangeSource, signal: options.signal, check: () => verifySubmission(submission) })
+}
+
 async function prepareInput(submission: Submission) {
   const { id, options } = submission
   if (options.task === 'people.grouping') return await prepareGrouping(submission)
   if (!options.sourceRef) throw new Error('Direct processing source required')
   if (options.rangeSource && options.rangeSource.size !== options.sourceRef.size) throw new Error('Invalid range source')
-  if (options.task === 'people.thumbnail' || options.task === 'ai.preview') {
-    if (!options.check || !options.readReceipts) throw new Error('Missing preview authority')
-    registerPreviewCheck(id, () => verifySubmission(submission))
-  }
-  if (options.rangeSource) {
-    if (options.task !== 'ai.preview' || options.params.inputMode !== 'range') throw new Error('Invalid range task')
-    registerRange(id, { ...options.rangeSource, signal: options.signal, check: () => verifySubmission(submission) })
-  }
+  if (options.task === 'people.thumbnail' || options.task === 'ai.preview') registerPreviewInput(submission)
+  if (options.rangeSource) registerRangeInput(submission)
   const inputBytes = await stageInput(id, options.sourceRef)
   submission.verifyObject = await prepareSource(id, {
     userId: options.userId, inputBytes, ref: options.sourceRef, signal: options.signal,

@@ -504,21 +504,36 @@ def _conditional_create_conflict(status: int, headers: dict[str, str]) -> bool:
     return status == 412 and any(k.lower() == "if-none-match" and v == "*" for k, v in headers.items())
 
 
-def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], check, timeout: float) -> str:
-    etag = ticket.get("etag")
-    if (ticket.keys() != {"etag", "url"} or not isinstance(etag, str) or len(etag) > 1024
-            or re.fullmatch(r'"[^"\x00-\x1f\x7f]+"', etag) is None):
-        raise ProtocolError()
+def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], check, timeout: float) -> tuple[str | None, str | None]:
+    dated = "lastModified" in ticket
+    etag: str | None = None
+    modified: str | None = None
+    if dated:
+        if set(ticket) != {"url", "lastModified", "sha256"}:
+            raise ProtocolError()
+        modified, digest = _dated_input(ticket)
+        if digest != declaration["digest"]:
+            raise ProtocolError()
+        condition = ("If-Unmodified-Since", modified)
+        signed_header = "if-unmodified-since"
+    else:
+        etag = ticket.get("etag")
+        if (ticket.keys() != {"etag", "url"} or not isinstance(etag, str) or len(etag) > 1024
+                or re.fullmatch(r'"[^"\x00-\x1f\x7f]+"', etag) is None):
+            raise ProtocolError()
+        condition = ("If-Match", etag)
+        signed_header = "if-match"
     connection, target = Client._storage(client, ticket["url"], timeout)
     try:
         signed = parse_qs(urlsplit(target).query, max_num_fields=100).get("X-Amz-SignedHeaders", [])
-        if len(signed) != 1 or "if-match" not in signed[0].split(";"):
+        if len(signed) != 1 or signed_header not in signed[0].split(";"):
             raise ProtocolError()
         check()
-        connection.request("GET", target, headers={"If-Match": etag, "Accept-Encoding": "identity", "Connection": "close"})
+        connection.request("GET", target, headers={condition[0]: condition[1], "Accept-Encoding": "identity", "Connection": "close"})
         response = connection.getresponse()
         expected = declaration["bytes"]
-        if (response.status != 200 or response.getheader("ETag") != etag
+        generation_ok = response.getheader("Last-Modified") == modified if dated else response.getheader("ETag") == etag
+        if (response.status != 200 or not generation_ok
                 or response.getheader("Content-Length") != str(expected)):
             raise ProtocolError()
         _read_input_length(response, expected)
@@ -534,7 +549,7 @@ def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], 
         check()
         if response.read(1) or digest.hexdigest() != declaration["digest"]:
             raise ProtocolError()
-        return etag
+        return (None, modified) if dated else (etag, None)
     except (http.client.HTTPException, OSError, ValueError):
         raise TransportError("Could not verify direct storage output.") from None
     finally:
@@ -1038,7 +1053,11 @@ class Client:
                 challenge = self._request_json("POST", path, payload=ack, lease=lease,
                                                expect_no_content=True, allow_readback=True)
                 if challenge:
-                    ack["verifiedEtag"] = _verify_upload(self, challenge, declaration, check, timeout)
+                    verified_etag, verified_modified = _verify_upload(self, challenge, declaration, check, timeout)
+                    if verified_etag is not None:
+                        ack["verifiedEtag"] = verified_etag
+                    if verified_modified is not None:
+                        ack["verifiedLastModified"] = verified_modified
                     self._request_json("POST", path, payload=ack, lease=lease, expect_no_content=True)
                 check()
 

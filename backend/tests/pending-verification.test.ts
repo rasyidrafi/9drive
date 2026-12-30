@@ -122,6 +122,50 @@ test.skipIf(!database)('refreshes a compressed source only after matching worker
   assert.equal(queued.requestStatus, 'queued')
 })
 
+test.skipIf(!database)('a dated file checksum admits publication re-verification against a strong output ETag', async () => {
+  const { requestPublicationCheck, acceptPublicationCheck } = await import('../src/modules/renditions/publication-check.js')
+  const { sourceVersion } = await import('../src/modules/media/version.js')
+  const { file, pinned } = await fixture()
+  const where = { id: file.id }
+  // WHY: The publication HEAD already returned "" (stored as the dated pin on
+  // the file) while the job proof kept the strong ETag from the PUT.
+  const next = { ...file, mimeType: 'image/webp', checksum: `modified:1000:${digest}` }
+  const version = sourceVersion(next)
+  const published = await prisma.file.update({ where, data: {
+    mimeType: next.mimeType, checksum: next.checksum, compressedVersion: version,
+    contentSha256: digest, pendingSha256: null, verifyAfter: null,
+  } })
+  const output = await prisma.compressionJob.create({ data: {
+    userId: file.userId, fileId: file.id, task: 'image.compress', status: 'completed', mode: 'replace',
+    sourceVersion: sourceVersion(file), originalBytes: 1000n, mimeType: file.mimeType,
+    outputBytes: file.sizeBytes, outputMime: published.mimeType, objectId: file.providerFileId, sha256: digest,
+    outputEtag: '"strong"', outputModifiedAt: new Date(1000),
+  } })
+  await prisma.mediaJob.create({ data: { userId: file.userId, fileId: file.id, task: 'image.thumbnail',
+    sourceVersion: version, status: 'failed', errorCode: 'INPUT_UNAVAILABLE', attempt: 3 } })
+  await requestPublicationCheck(published, '"other"')
+  assert.equal((await prisma.file.findUniqueOrThrow({ where })).verifyAfter, null)
+  await requestPublicationCheck(published, '""')
+  assert.ok((await prisma.file.findUniqueOrThrow({ where })).verifyAfter)
+  const claim = () => prisma.file.update({ where, data: { verifyAfter: new Date(Date.now() + 60000) } })
+  assert.equal(await acceptPublicationCheck(await claim(), { pinned, digest,
+    generation: { etag: '"other"', mime: 'application/octet-stream', version: null, modifiedMs: 2000 },
+    detectedType: 'image/webp' }), true)
+  assert.equal((await prisma.file.findUniqueOrThrow({ where })).storageMimeType, null)
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: output.id } })).outputModifiedAt?.getTime(), 1000)
+  assert.equal(await acceptPublicationCheck(await claim(), { pinned, digest,
+    generation: { etag: '""', mime: 'application/octet-stream', version: null, modifiedMs: 2000 },
+    detectedType: 'image/webp' }), true)
+  assert.equal((await prisma.compressionJob.findUniqueOrThrow({ where: { id: output.id } })).outputModifiedAt?.getTime(), 2000)
+  const job = await prisma.mediaJob.findFirstOrThrow({ where: { fileId: file.id } })
+  assert.equal(job.status, 'queued')
+  assert.equal(job.errorCode, null)
+  assert.equal(job.attempt, 0)
+  const refreshed = await prisma.file.findUniqueOrThrow({ where })
+  await requestPublicationCheck(refreshed, '"strong"')
+  assert.ok((await prisma.file.findUniqueOrThrow({ where })).verifyAfter)
+})
+
 test.skipIf(!database)('only the owning trusted verifier can bind an existing private thumbnail to a storage time', async () => {
   const { claimOutputCheck, finishOutputCheck } = await import('../src/modules/uploads/output-verification.js')
   const { file, pinned } = await fixture()

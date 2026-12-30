@@ -10,7 +10,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { googleCallbackQuerySchema, googleScopes, handleGoogleCallback, OAUTH_STATE_TTL_MS } from '../google/oauth-callback.js'
 import { createOAuthClient, syncGoogleQuota } from '../google/google.service.js'
 import { getGlobalGoogleConfig } from '../google/google-config.js'
-import { measureS3Quota, syncS3Quota, testS3Connection } from '../s3/s3.service.js'
+import { measureS3Quota, probeS3Etag, syncS3Quota, testS3Connection } from '../s3/s3.service.js'
 
 export const connectedAccountRouter = Router()
 
@@ -24,6 +24,7 @@ const s3ConnectSchema = z.object({
   accessKeyId: z.string().min(1),
   secretAccessKey: z.string().min(1),
   forcePathStyle: z.boolean().optional(),
+  etagMode: z.enum(['auto', 'strong', 'dated']).optional(),
   quotaBytes: z.string().regex(/^\d+$/).optional().nullable(),
 })
 
@@ -37,6 +38,7 @@ const publicAccountSelect = {
   createdAt: true,
   updatedAt: true,
   storageAccount: true,
+  s3StorageConfig: { select: { etagMode: true, etagProbeAt: true } },
 } satisfies Prisma.ConnectedAccountSelect
 
 const badRequest = (code: string, message: string) => new HttpError(HTTP.BAD_REQUEST, code, message)
@@ -97,10 +99,13 @@ function buildS3Connect(body: z.infer<typeof s3ConnectSchema>) {
 }
 
 // WHY: Both probes must succeed before replacing an existing account's credentials, so a failed check never overwrites working credentials with unusable ones.
+// WHY: The ETag probe writes one tiny object; its failure (for example read-only credentials) leaves the mode at auto instead of blocking the connect.
 async function probeS3(config: ReturnType<typeof buildS3Connect>['config']) {
   try {
     await testS3Connection(config)
-    return await measureS3Quota(config)
+    const quota = await measureS3Quota(config)
+    const probed = await probeS3Etag(config).catch(() => null)
+    return { quota, probedMode: probed?.etagMode ?? null, probedAt: probed?.etagProbeAt ?? null }
   } catch {
     throw badRequest('S3_CONNECTION_FAILED', 'Could not connect to the S3 bucket. Check the endpoint, bucket, region and credentials.')
   }
@@ -128,8 +133,10 @@ connectedAccountRouter.post('/s3', requireAuth, async (req: AuthRequest, res) =>
   const body = s3ConnectSchema.parse(req.body)
   const userId = authenticatedUser(req).id
   const connect = buildS3Connect(body)
-  const quota = await probeS3(connect.config)
-  const account = await persistS3Account({ body, config: connect.config, providerAccountId: connect.providerAccountId, quota, userId })
+  const { quota, probedMode, probedAt } = await probeS3(connect.config)
+  const override = body.etagMode !== undefined && body.etagMode !== 'auto' ? body.etagMode : undefined
+  const config = { ...connect.config, etagMode: override ?? probedMode ?? 'auto', etagProbeAt: probedAt }
+  const account = await persistS3Account({ body, config, providerAccountId: connect.providerAccountId, quota, userId })
   res.status(HTTP.CREATED).json({ account: serializeAccount(account) })
 })
 

@@ -204,13 +204,13 @@ export class MediaWorkerClient {
     const path = `/jobs/${encodeURIComponent(job.id)}/result`
     const bytes = output.length
     const digest = createHash('sha256').update(output).digest('hex')
-    const post = (action: 'sign' | 'ack', verifiedEtag?: string) => this.request(path, {
+    const post = (action: 'sign' | 'ack', proof: { etag?: string; lastModified?: string } = {}) => this.request(path, {
       method: 'POST', headers: {
         'X-Worker-Lease': job.lease, 'Content-Type': 'application/json',
         ...(capture !== undefined && { 'X-9Drive-Capture': capture }),
         ...(dimensions && { 'X-9Drive-Dimensions': `${dimensions.width}x${dimensions.height}` }),
       },
-      body: JSON.stringify({ action, bytes, digest, verifiedEtag }), signal,
+      body: JSON.stringify({ action, bytes, digest, verifiedEtag: proof.etag, verifiedLastModified: proof.lastModified }), signal,
     })
     const signed = await post('sign')
     if (!signed.ok) {
@@ -218,7 +218,7 @@ export class MediaWorkerClient {
       throw responseFailure(signed.status, { code: 'RESULT_FAILED', leased: true })
     }
     await uploadResult(signed, { output, signal })
-    const ack = await acknowledgeUpload({ bytes, digest, signal }, etag => post('ack', etag))
+    const ack = await acknowledgeUpload({ bytes, digest, signal }, (etag, lastModified) => post('ack', { etag, lastModified }))
     await discard(ack)
     if (ack.status !== HTTP.NO_CONTENT) throw responseFailure(ack.status, { code: 'RESULT_FAILED', leased: true })
   }

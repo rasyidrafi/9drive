@@ -63,6 +63,40 @@ export async function getThumbnailSettings(id: string, userId: string) {
   }, { isolationLevel: 'RepeatableRead' })
 }
 
+async function applyPositionSettings(tx: Prisma.TransactionClient, { id, file, input }: {
+  id: string; file: SettingsFile; input: SettingsInput
+}) {
+  await tx.file.update({ where: { id }, data: { thumbnailPositionX: input.x, thumbnailPositionY: input.y } })
+  // WHY: A pending frame must publish with the latest crop, not the original request crop.
+  if (file.thumbnailOverride?.requestSource === sourceVersion(file)
+      && isPending(file.thumbnailOverride.requestStatus)) {
+    await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
+  }
+}
+
+async function applyFrameSettings(tx: Prisma.TransactionClient, { id, file, input, timestampMs }: {
+  id: string; file: SettingsFile; input: SettingsInput; timestampMs: number
+}) {
+  await assertOriginalPreviewAllowed(file)
+  assertFrameSelectionSupported(file)
+  const source = sourceVersion(file)
+  const row = file.thumbnailOverride
+  const identity = { fileId: id, sourceVersion: source, timestampMs }
+  if (row?.requestSource === source && row.requestTimestampMs === timestampMs && isPending(row.requestStatus)) {
+    await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
+    return
+  }
+  if (await restoreFrame(tx, { identity, position: input })) return
+  const request = {
+    requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: source,
+    requestTimestampMs: timestampMs, requestX: input.x, requestY: input.y,
+    requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
+  }
+  await tx.thumbnailOverride.upsert({
+    where: { fileId: id }, create: { fileId: id, ...request }, update: request,
+  })
+}
+
 export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSettingsOptions) {
   return await prisma.$transaction(async tx => {
     // WHY: Settings, worker publication and source replacement serialize on the same file row.
@@ -71,12 +105,7 @@ export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSe
     if (!file) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')
 
     if (input.timestampMs === undefined) {
-      await tx.file.update({ where: { id }, data: { thumbnailPositionX: input.x, thumbnailPositionY: input.y } })
-      // WHY: A pending frame must publish with the latest crop, not the original request crop.
-      if (file.thumbnailOverride?.requestSource === sourceVersion(file)
-          && isPending(file.thumbnailOverride.requestStatus)) {
-        await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
-      }
+      await applyPositionSettings(tx, { id, file, input })
     } else if (input.timestampMs === null) {
       await tx.file.update({ where: { id }, data: {
         thumbnailPositionX: input.x, thumbnailPositionY: input.y,
@@ -85,23 +114,7 @@ export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSe
       // WHY: Deleting the override also invalidates any in-flight worker claim.
       await tx.thumbnailOverride.deleteMany({ where: { fileId: id } })
     } else {
-      await assertOriginalPreviewAllowed(file)
-      assertFrameSelectionSupported(file)
-      const source = sourceVersion(file)
-      const row = file.thumbnailOverride
-      const identity = { fileId: id, sourceVersion: source, timestampMs: input.timestampMs }
-      if (row?.requestSource === source && row.requestTimestampMs === input.timestampMs && isPending(row.requestStatus)) {
-        await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
-      } else if (!await restoreFrame(tx, { identity, position: input })) {
-        const request = {
-          requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: source,
-          requestTimestampMs: input.timestampMs, requestX: input.x, requestY: input.y,
-          requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
-        }
-        await tx.thumbnailOverride.upsert({
-          where: { fileId: id }, create: { fileId: id, ...request }, update: request,
-        })
-      }
+      await applyFrameSettings(tx, { id, file, input, timestampMs: input.timestampMs })
     }
     const updated = await tx.file.findFirst({ where: access(id, userId), include: settingsInclude })
     if (!updated) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')

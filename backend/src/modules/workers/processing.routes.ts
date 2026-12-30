@@ -18,7 +18,7 @@ import { canProcess, isTransferTask, needsRange, scratchInputBytes } from './pro
 import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
 import { videoOutputLimits, type VideoOutputLimits } from '../renditions/video-output-budget.js'
-import { verifiedEtagSchema } from '../s3/direct-requirements.js'
+import { verifiedEtagSchema, verifiedLastModifiedSchema } from '../s3/direct-requirements.js'
 import { signArtifactPut, confirmArtifact } from '../s3/direct-artifact.js'
 import { changed } from '../renditions/source-provider.js'
 import { processingObjectKey } from './processing-object.js'
@@ -156,7 +156,7 @@ const completeSchema = z.strictObject({
 })
 const emptySchema = z.strictObject({})
 const claimSchema = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() })
-const outputSchema = z.strictObject({ verifiedEtag: verifiedEtagSchema, action: z.enum(['sign', 'ack']), bytes: z.number().int().nonnegative().safe(), digest: z.string().regex(/^[a-fA-F0-9]{64}$/) })
+const outputSchema = z.strictObject({ verifiedEtag: verifiedEtagSchema, verifiedLastModified: verifiedLastModifiedSchema, action: z.enum(['sign', 'ack']), bytes: z.number().int().nonnegative().safe(), digest: z.string().regex(/^[a-fA-F0-9]{64}$/) })
 const MAX_RECEIPT_KEY_LENGTH = 512
 const MAX_RECEIPT_MIME_LENGTH = 100
 const MAX_RECEIPT_BYTES = 4096
@@ -798,12 +798,12 @@ async function prepareOutputBudget({ job, outputDir, name, bytes }: {
   checkOutputBudget(budget, { declared: bytes, limits })
 }
 
-async function acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag }: {
+async function acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag, verifiedLastModified }: {
   job: ProcessingJob; source: NonNullable<Awaited<ReturnType<typeof processingSource>>>
-  options: ReturnType<typeof outputDeclaration>; verifiedEtag?: string; workspaceDir: string; outputDir: string; name: string
+  options: ReturnType<typeof outputDeclaration>; verifiedEtag?: string; verifiedLastModified?: string; workspaceDir: string; outputDir: string; name: string
   worker: OutputRequest['worker']; proof: OutputRequest['proof']
 }) {
-  const ticket = await confirmArtifact(source.file, { ...options, expiresAt: job.leaseExpiresAt, verifiedEtag })
+  const ticket = await confirmArtifact(source.file, { ...options, expiresAt: job.leaseExpiresAt, verifiedEtag, verifiedLastModified })
   await requireLease({ worker, proof })
   if (!await processingSource(job)) notFound()
   if (ticket) return ticket
@@ -841,7 +841,7 @@ async function storeOutput({ req, worker, proof }: OutputRequest) {
       if (!await processingSource(job)) notFound()
       return signed
     }
-    return await acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag: input.verifiedEtag })
+    return await acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag: input.verifiedEtag, verifiedLastModified: input.verifiedLastModified })
   } finally {
     await lock.release()
   }

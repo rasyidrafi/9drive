@@ -8,22 +8,40 @@ export function canAcknowledgePut(response: Response, headers: Headers) {
 
 const maxTicketBytes = 16_384
 const maxEtagLength = 1024
+const httpDateLength = 29
 
-function parseTicket(value: unknown) {
-  if (value === null || typeof value !== 'object' || !('url' in value) || !('etag' in value) ||
-    typeof value.url !== 'string' || typeof value.etag !== 'string' ||
-    value.etag.length > maxEtagLength || !/^"[^"\x00-\x1f\x7f]+"$/.test(value.etag)) return undefined
-  const url = storageUrl(value.url)
-  return url ? { url, etag: value.etag } : undefined
+type Ticket = { kind: 'strong'; url: URL; etag: string } | { kind: 'dated'; url: URL; lastModified: string }
+
+function storageUrl(value: unknown, header: string): URL | undefined {
+  if (typeof value !== 'string') return undefined
+  const url = URL.parse(value)
+  if (url === null) return undefined
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.hash !== '') return undefined
+  const headers = url.searchParams.get('X-Amz-SignedHeaders') ?? ''
+  if (url.searchParams.get('X-Amz-Signature') === '' || !headers.split(';').includes(header)) return undefined
+  return url
 }
 
-function storageUrl(value: string) {
-  const url = URL.parse(value)
-  if (url?.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.hash !== '') return undefined
-  const headers = url.searchParams.get('X-Amz-SignedHeaders') ?? ''
-  const signature = url.searchParams.get('X-Amz-Signature') ?? ''
-  if (signature === '' || !headers.split(';').includes('if-match')) return undefined
-  return url
+function parseDatedTicket(record: Record<string, unknown>, digest: string): Ticket | undefined {
+  if (typeof record.lastModified !== 'string') return undefined
+  if ('etag' in record || record.lastModified.length !== httpDateLength ||
+      new Date(record.lastModified).toUTCString() !== record.lastModified ||
+      record.sha256 !== digest) return undefined
+  const url = storageUrl(record.url, 'if-unmodified-since')
+  return url ? { kind: 'dated', url, lastModified: record.lastModified } : undefined
+}
+
+function parseStrongTicket(record: Record<string, unknown>): Ticket | undefined {
+  if (typeof record.etag !== 'string' || record.etag.length > maxEtagLength ||
+      !/^"[^"\x00-\x1f\x7f]+"$/.test(record.etag)) return undefined
+  const url = storageUrl(record.url, 'if-match')
+  return url ? { kind: 'strong', url, etag: record.etag } : undefined
+}
+
+function parseTicket(value: unknown, digest: string): Ticket | undefined {
+  if (typeof value !== 'object' || value === null || !('url' in value)) return undefined
+  const record = value as Record<string, unknown>
+  return parseDatedTicket(record, digest) ?? parseStrongTicket(record)
 }
 
 type Verification = { bytes: number; digest: string; signal: AbortSignal }
@@ -50,8 +68,27 @@ async function matches(response: Response, { bytes, digest, signal }: Verificati
   } finally { reader.releaseLock() }
 }
 
+async function verifyReadback(ticket: Ticket, options: Verification) {
+  const headers: Record<string, string> = ticket.kind === 'dated'
+    ? { 'if-unmodified-since': ticket.lastModified, 'accept-encoding': 'identity' }
+    : { 'if-match': ticket.etag, 'accept-encoding': 'identity' }
+  const response = await fetch(ticket.url, { credentials: 'omit', signal: options.signal, redirect: 'error',
+    decompress: false, headers })
+  try {
+    const generationMatches = ticket.kind === 'dated'
+      ? response.headers.get('last-modified') === ticket.lastModified
+      : response.headers.get('etag') === ticket.etag
+    if (!generationMatches || !await matches(response, options)) {
+      throw new Error('Stored output did not match the verified output')
+    }
+  } finally { await response.body?.cancel().catch(() => undefined) }
+}
+
 // WHY: Some S3 services omit SHA-256 on HEAD. Only the worker can verify the stored bytes.
-export async function acknowledgeUpload(options: Verification, post: (verifiedEtag?: string) => Promise<Response>) {
+export async function acknowledgeUpload(
+  options: Verification,
+  post: (verifiedEtag?: string, verifiedLastModified?: string) => Promise<Response>,
+) {
   const challenge = await post()
   if (challenge.status !== HTTP.ACCEPTED) return challenge
   const length = Number(challenge.headers.get('content-length'))
@@ -59,14 +96,8 @@ export async function acknowledgeUpload(options: Verification, post: (verifiedEt
     await challenge.body?.cancel()
     throw new Error('Invalid verification response')
   }
-  const ticket = parseTicket(await challenge.json())
+  const ticket = parseTicket(await challenge.json(), options.digest)
   if (!ticket) throw new Error('Invalid verification ticket')
-  const response = await fetch(ticket.url, { credentials: 'omit', signal: options.signal, redirect: 'error',
-    decompress: false, headers: { 'if-match': ticket.etag, 'accept-encoding': 'identity' } })
-  try {
-    if (response.headers.get('etag') !== ticket.etag || !await matches(response, options)) {
-      throw new Error('Stored output did not match the verified output')
-    }
-  } finally { await response.body?.cancel().catch(() => undefined) }
-  return await post(ticket.etag)
+  await verifyReadback(ticket, options)
+  return await (ticket.kind === 'dated' ? post(undefined, ticket.lastModified) : post(ticket.etag))
 }

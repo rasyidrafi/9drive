@@ -118,7 +118,7 @@ export function compressionJobProgressSummary(
 
 const skipExplanations = new Map([
   ['UPLOAD_DIGEST_MISMATCH', 'Stored bytes differ from the selected file. Upload it again.'],
-  ['DIRECT_STORAGE_UNSUPPORTED', 'Storage must support signed HTTPS S3 transfers and strong ETags. Check the account before retrying.'],
+  ['DIRECT_STORAGE_UNSUPPORTED', 'Storage must support signed HTTPS S3 transfers and conditional reads or dated proofs. Check the account before retrying.'],
   ['NOT_VISUAL_MEDIA', 'Verification found no image or video to compress. The original is unchanged.'],
   ['NORMALIZATION_FAILED', 'The media could not be decoded or converted safely. The original is unchanged.'],
   ['INVALID_CONTAINER', 'The media container is invalid or cannot be safely read.'],

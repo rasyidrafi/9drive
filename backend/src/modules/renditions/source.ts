@@ -1,7 +1,8 @@
 import { requestPublicationCheck } from './publication-check.js'
 import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
-import type { provider } from '../compression/provider.js'
+import { sameOutputPin, type provider } from '../compression/provider.js'
+import { sameValidatorGeneration } from '../s3/source-condition.js'
 import { abortable, abortFailure, changed, unavailable, type SourceFile, type SourceRange } from './source-provider.js'
 
 type Provider = ReturnType<typeof provider>
@@ -37,17 +38,29 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
   return info
 }
 
+function isDatedFallback(file: SourceFile, info: ObjectInfo) {
+  return file.provider === 's3' && info.etag === '""' && info.checksum === info.etag &&
+    info.modifiedMs !== undefined && file.compressedVersion === sourceVersion(file) &&
+    file.contentSha256 !== null && file.checksum !== null
+}
+
 /* WHY: An immutable compression key can lose its S3 ETag. Only accept a blank
- * validator when the committed version, SHA-256, size and provider timestamp all match. */
+ * validator when the committed version, SHA-256, size and provider timestamp all match.
+ * The file checksum and the job output ETag may hold different representations
+ * (dated pin vs strong ETag) of that same committed generation. */
 async function matchesPublishedOutput(file: SourceFile, info: ObjectInfo) {
   if (hasExpectedChecksum(info, file.checksum)) return true
-  if (file.provider !== 's3' || info.etag !== '""' || info.checksum !== info.etag || info.modifiedMs === undefined ||
-      file.compressedVersion !== sourceVersion(file) || file.contentSha256 == null || file.checksum == null) return false
+  if (!isDatedFallback(file, info)) return false
   const published = await prisma.compressionJob.findFirst({ where: {
     userId: file.userId, fileId: file.id, status: 'completed', objectId: info.id, sha256: file.contentSha256,
-    outputBytes: info.size, outputMime: file.mimeType, outputEtag: file.checksum, outputModifiedAt: new Date(info.modifiedMs),
-  }, select: { id: true } })
-  return published !== null
+    outputBytes: info.size, outputMime: file.mimeType,
+  }, select: { id: true, outputEtag: true, outputModifiedAt: true } })
+  if (published === null || published.outputEtag === null || published.outputEtag === '') return false
+  const knownModifiedMs = published.outputModifiedAt?.getTime()
+  return sameValidatorGeneration({ first: file.checksum ?? '', second: published.outputEtag,
+    digest: file.contentSha256 }) && sameOutputPin({ pin: published.outputEtag, info, expected: {
+    digest: file.contentSha256, size: info.size, knownModifiedMs,
+  } })
 }
 
 function hasExpectedChecksum(info: ObjectInfo, checksum: SourceFile['checksum']): boolean {

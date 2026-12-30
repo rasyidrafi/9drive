@@ -247,9 +247,9 @@ export class NativeWorkerClient {
     await this.transfer(async () => {
       const ticket = await this.json(path, { action: 'sign', bytes, digest }, signal, job)
       await storagePut(ticket, { base: this.base, signal, bytes, body: new Uint8Array(output) })
-      const response = await acknowledge({ base: this.base, bytes, digest, signal }, verifiedEtag =>
+      const response = await acknowledge({ base: this.base, bytes, digest, signal }, (verifiedEtag, verifiedLastModified) =>
         this.request(path, { method: 'POST', signal, job, headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'ack', bytes, digest, verifiedEtag }) }))
+          body: JSON.stringify({ action: 'ack', bytes, digest, verifiedEtag, verifiedLastModified }) }))
       await response.body?.cancel().catch(() => undefined)
       if (response.status !== 204) throw new NativeWorkerError('REQUEST_FAILED')
     })

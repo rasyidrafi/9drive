@@ -13,6 +13,7 @@ export type ConnectedAccount = {
   status: string
   createdAt?: string
   storageAccount?: StorageQuota | null
+  s3StorageConfig?: { etagMode: string; etagProbeAt?: string | null } | null
 }
 
 export function accountName(account: ConnectedAccount) {

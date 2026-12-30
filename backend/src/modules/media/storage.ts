@@ -38,8 +38,8 @@ async function recheckPublication(initial: Job, access: Lease) {
   return current
 }
 
-export async function publish({ worker, id, lease, action, bytes, digest, verifiedEtag, capture, dimensions }: Lease & {
-  action: 'sign' | 'ack'; bytes: number; digest: string; verifiedEtag?: string
+export async function publish({ worker, id, lease, action, bytes, digest, verifiedEtag, verifiedLastModified, capture, dimensions }: Lease & {
+  action: 'sign' | 'ack'; bytes: number; digest: string; verifiedEtag?: string; verifiedLastModified?: string
   capture?: Parameters<typeof recordCaptureMetadata>[1]; dimensions?: MediaDimensions
 }): Promise<{ url: string; headers: Record<string, string> } | VerificationTicket | undefined> {
   validateResult({ bytes, digest })
@@ -50,7 +50,7 @@ export async function publish({ worker, id, lease, action, bytes, digest, verifi
   const artifact = { key, bytes, digest, mime: 'image/webp' }
   const ticket = action === 'sign'
     ? await signArtifactPut(initial.file, { ...artifact, expiresAt: initial.leaseExpiresAt })
-    : await confirmArtifact(initial.file, { ...artifact, expiresAt: initial.leaseExpiresAt, verifiedEtag })
+    : await confirmArtifact(initial.file, { ...artifact, expiresAt: initial.leaseExpiresAt, verifiedEtag, verifiedLastModified })
   if (ticket) {
     const current = await recheckPublication(initial, { worker, id, lease })
     await verifyMediaSource(current)
