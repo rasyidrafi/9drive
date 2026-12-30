@@ -8,6 +8,7 @@ import {
   buildAutomationPatch,
   buildRoutingPatch,
   failedMediaJobCount,
+  faceThumbnailsPath,
   formatMediaDate,
   formatMediaFormats,
   isAutomationDirty,
@@ -181,6 +182,8 @@ test('history paths carry page, status and task filters', () => {
   assert.equal(mediaJobsPath({ page: 2, status: 'failed' }), '/system/media/jobs?status=failed&page=2')
   assert.equal(mediaJobsPath({ page: 3, task: 'video.thumbnail' }), '/system/media/jobs?task=video.thumbnail&page=3')
   assert.equal(mediaJobsPath({ status: '', task: '' }), '/system/media/jobs?page=1')
+  assert.equal(faceThumbnailsPath(), '/system/media/face-thumbnails?page=1')
+  assert.equal(faceThumbnailsPath({ page: 3 }), '/system/media/face-thumbnails?page=3')
 })
 
 test('thumbnails subtabs render History with type and status filters, pager and face section', () => {

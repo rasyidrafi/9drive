@@ -12,6 +12,7 @@ import { CompressionPolicyPanel } from './compression-policy-panel'
 import { CompressionReadError, CompressionSettingsLoading } from './compression-settings-loading'
 import {
   type CompressionStatusFilter,
+  type CompressionTaskFilter,
   useCompressionOverview,
 } from './compression-settings-overview'
 import {
@@ -67,10 +68,13 @@ function useOwnerCompression() {
     setListPage(1)
   }
   const [status, setStatus] = useState<CompressionStatusFilter>('')
+  const [task, setTask] = useState<CompressionTaskFilter>('')
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
   const queryStatus = list === 'review' ? 'review' : list === 'history' ? status : ''
+  const queryTask = list === 'history' ? task : ''
   const overview = useCompressionOverview({
     status: queryStatus,
+    task: queryTask,
     page: list ? listPage : undefined,
     failureMessage: 'Could not load compression settings.',
   })
@@ -79,7 +83,7 @@ function useOwnerCompression() {
   const bulk = useCompressionBulk({
     jobs: data?.jobs ?? [],
     reload,
-    scope: `${queryStatus}:${revision}`,
+    scope: `${queryStatus}:${queryTask}:${revision}`,
     setJobFeedback: retry.setJobFeedback,
   })
   function refresh() {
@@ -90,6 +94,12 @@ function useOwnerCompression() {
     if (next === status || bulk.bulkAction) return
     retry.setJobFeedback(null)
     setStatus(next)
+    setListPage(1)
+  }
+  function changeTask(next: CompressionTaskFilter) {
+    if (next === task || bulk.bulkAction) return
+    retry.setJobFeedback(null)
+    setTask(next)
     setListPage(1)
   }
   function setPolicy(policy: CompressionPolicy) {
@@ -110,6 +120,8 @@ function useOwnerCompression() {
     bulk,
     status,
     changeStatus,
+    task,
+    changeTask,
     setPolicy,
     retry,
     setReviewJob,
@@ -127,7 +139,7 @@ function CompressionOwnerSections({
   state: ReturnType<typeof useOwnerCompression>
   data: CompressionOverview
 }) {
-  const { tab, setPolicy, status, changeStatus, bulk, overview, retry, setReviewJob } = state
+  const { tab, setPolicy, status, changeStatus, task, changeTask, bulk, overview, retry, setReviewJob } = state
   const { loading, readBlocked } = overview
   return (
     <div className="storage-stack" aria-busy={loading}>
@@ -149,6 +161,8 @@ function CompressionOwnerSections({
           onPageChange={state.setListPage}
           status={status}
           changeStatus={changeStatus}
+          task={task}
+          changeTask={changeTask}
           bulk={bulk}
           overview={overview}
           retry={retry}

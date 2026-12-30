@@ -181,12 +181,12 @@ Reflect.set(prisma.mediaJob, 'count', async ({ where }: Row) =>
 Reflect.set(prisma, '$queryRaw', async (_sql: TemplateStringsArray, ...params: unknown[]) => {
   const sql = _sql.join('?')
   if (sql.includes('ai_people_thumbnails') && (sql.includes('completed_at') || sql.includes('COUNT'))) {
-    const [userId] = params as string[]
+    const [userId, limit, offset] = params as [string, number?, number?]
     const mine = faceThumbnails.filter(row => row.userId === userId)
     if (sql.includes('COUNT')) return [{ total: mine.length }]
     return mine
       .sort((a, b) => b.completedAt.getTime() - a.completedAt.getTime())
-      .slice(0, 20)
+      .slice(offset ?? 0, (offset ?? 0) + (limit ?? 20))
       .map(row => ({ faceId: row.faceId, fileId: row.fileId, fileName: row.fileName, personName: row.personName, sizeBytes: row.sizeBytes, completedAt: row.completedAt }))
   }
   const [faceUserId, mediaUserId] = params as string[]
@@ -514,11 +514,43 @@ test('GET /face-thumbnails lists recent face thumbnails for the owner only', asy
   const response = await call('GET', '/face-thumbnails')
   assert.equal(response.status, 200)
   assert.equal(response.body.total, 2)
+  assert.equal(response.body.page, 1)
   assert.deepEqual(response.body.thumbnails.map((row: Row) => row.faceId), ['f-new', 'f-old'])
   assert.equal(response.body.thumbnails[0].personName, 'Ada')
   assert.equal(response.body.thumbnails[0].sizeBytes, '200')
   assert.equal(response.body.thumbnails[1].personName, null)
   assert.equal((await call('GET', '/face-thumbnails', undefined, null)).status, 401)
+})
+
+test('GET /face-thumbnails pages newest first in pages of 20 and validates the page', async () => {
+  const start = Date.parse('2026-03-01T00:00:00.000Z')
+  for (let index = 0; index < 22; index++) {
+    faceThumbnails.push({
+      userId: owner, faceId: `f-${index}`, fileId: `file-${index}`, fileName: `${index}.jpg`,
+      personName: null, sizeBytes: 100 + index, completedAt: new Date(start + index * 1000),
+    })
+  }
+
+  const first = await call('GET', '/face-thumbnails')
+  assert.equal(first.status, 200)
+  assert.equal(first.body.total, 22)
+  assert.equal(first.body.page, 1)
+  assert.equal(first.body.thumbnails.length, 20)
+  assert.equal(first.body.thumbnails[0].faceId, 'f-21')
+
+  const second = await call('GET', '/face-thumbnails?page=2')
+  assert.equal(second.status, 200)
+  assert.equal(second.body.page, 2)
+  assert.deepEqual(second.body.thumbnails.map((row: Row) => row.faceId), ['f-1', 'f-0'])
+
+  const clamped = await call('GET', '/face-thumbnails?page=99')
+  assert.equal(clamped.status, 200)
+  assert.equal(clamped.body.page, 2)
+  assert.equal(clamped.body.thumbnails.length, 2)
+
+  assert.equal((await call('GET', '/face-thumbnails?page=0')).status, 400)
+  assert.equal((await call('GET', '/face-thumbnails?page=bogus')).status, 400)
+  assert.equal((await call('GET', '/face-thumbnails?extra=1')).status, 400)
 })
 
 test('POST retry requeues only failed jobs for the owner and validates an empty body', async () => {

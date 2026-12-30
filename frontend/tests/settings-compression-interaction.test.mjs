@@ -38,7 +38,8 @@ async function render(hash, { component = CompressionSettings, isAdmin = true, b
     if (url.pathname.endsWith('/compression') && !options.method) {
       if (beforeRead) await beforeRead()
       const status = url.searchParams.get('status')
-      const rows = status ? jobs.filter(job => job.status === status) : jobs
+      const task = url.searchParams.get('task')
+      const rows = jobs.filter(job => (!status || job.status === status) && (!task || job.task === task))
       const requestedPage = url.searchParams.get('page')
       if (requestedPage !== null) {
         const total = rows.length
@@ -57,6 +58,9 @@ async function render(hash, { component = CompressionSettings, isAdmin = true, b
   await act(async () => {})
 }
 const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
+const filterByFirstOption = label => [...container.querySelectorAll('.settings-compression-filter select')].find(node => node.options[0]?.textContent === label)
+const statusFilter = () => filterByFirstOption('All statuses')
+const typeFilter = () => filterByFirstOption('All types')
 
 test('compression details explain current and legacy skips without guessing a reason', async () => {
   const { CompressionJobDetails } = await vite.ssrLoadModule('/src/modules/settings/compression-job-presentation.tsx')
@@ -163,7 +167,7 @@ test('the header Refresh reads the active compression subtab and preserves unsav
   assert.equal(button('Save compression settings').disabled, false)
   assert.equal(container.querySelector('input[role="switch"]').checked, false)
   await switchCompressionTab('History')
-  const filter = container.querySelector('.settings-compression-filter select')
+  const filter = statusFilter()
   await act(async () => {
     filter.value = 'failed'
     filter.dispatchEvent(new Event('change', { bubbles: true }))
@@ -311,7 +315,7 @@ test('history exposes filter and expandable retry without mixing bulk review con
   await render('#compression-history')
   assert.ok(calls.some(call => call.path === '/compression?page=1'))
   assert.ok(container.querySelector('input[aria-label="Select one.jpg"]') === null)
-  const filter = container.querySelector('select')
+  const filter = statusFilter()
   await act(async () => { filter.value = 'failed'; filter.dispatchEvent(new window.Event('change', { bubbles: true })) })
   assert.ok(calls.some(call => call.path === '/compression?status=failed&page=1'))
   const details = container.querySelector('.settings-job-row details')
@@ -323,7 +327,7 @@ test('history exposes filter and expandable retry without mixing bulk review con
 
 test('History retains the status filter and full disclosure metadata without duplicating savings summary', async () => {
   await render('#compression-history')
-  const select = container.querySelector('.settings-compression-filter select')
+  const select = statusFilter()
   assert.equal(select.options[0].textContent, 'All statuses')
   assert.doesNotMatch(container.textContent, /Space saved/)
   const details = container.querySelector('.settings-job-row details')
@@ -349,12 +353,29 @@ test('history renders one numbered page with the gallery pager and resets on sta
   assert.ok(calls.some(call => call.path === '/compression?page=2'))
   assert.match(pager().textContent, /41–80 of 85 · Page 2 of 3/)
   assert.doesNotMatch(container.textContent, /done-0\.jpg/)
-  const filter = container.querySelector('.settings-compression-filter select')
+  const filter = statusFilter()
   await act(async () => { filter.value = 'failed'; filter.dispatchEvent(new window.Event('change', { bubbles: true })) })
   assert.ok(calls.some(call => call.path === '/compression?status=failed&page=1'))
   assert.match(pager().textContent, /1–3 of 3 · Page 1 of 1/)
   const next = [...pager().querySelectorAll('button')].find(node => node.textContent.trim() === 'Next')
   assert.equal(next.disabled, true)
+})
+
+test('history filters by compression type to the left of the status filter', async () => {
+  await render('#compression-history')
+  jobs = [
+    { ...item('photo', 'completed'), task: 'image.compress' },
+    { ...item('clip', 'completed'), task: 'video.compress', mimeType: 'video/mp4', outputMime: 'video/mp4' },
+  ]
+  await act(async () => button('Refresh').click())
+  const selects = [...container.querySelectorAll('.settings-compression-filter select')]
+  assert.deepEqual(selects.map(node => node.options[0].textContent), ['All types', 'All statuses'])
+  assert.deepEqual([...typeFilter().options].slice(1).map(option => option.textContent), ['Image compression', 'Video compression'])
+  await act(async () => { typeFilter().value = 'video.compress'; typeFilter().dispatchEvent(new window.Event('change', { bubbles: true })) })
+  assert.ok(calls.some(call => call.path === '/compression?task=video.compress&page=1'))
+  assert.match(container.textContent, /clip\.jpg/)
+  assert.match(container.textContent, /Video compression/)
+  assert.doesNotMatch(container.textContent, /photo\.jpg/)
 })
 
 test('admin jobs retry only failed jobs and keep review in personal Compression', async () => {

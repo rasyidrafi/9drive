@@ -207,6 +207,37 @@ export function processingHash(tab: ProcessingTab) {
   return tab === 'thumbnails' ? '#processing' : `#processing-${tab}`
 }
 
+const lastProcessingHash = new Map<ProcessingTab, string>()
+
+// WHY: Main-tab links preserve each tab's subtab so switching tabs and back does not reset to Settings.
+function rememberedProcessingTab(parsed: SettingsLocation): ProcessingTab | null {
+  if (parsed.section === 'compression') return 'compression'
+  if (parsed.section !== 'processing') return null
+  return parsed.tab
+}
+
+function rememberedProcessingHash(tab: ProcessingTab, hash: string): string {
+  switch (tab) {
+    case 'thumbnails': return thumbnailsHash(thumbnailsTabForHash(hash))
+    case 'compression': return compressionHash(compressionTabForHash(hash))
+    case 'ai': return processingAiHash(processingAiTabForHash(hash))
+    case 'index': return '#processing-index'
+  }
+}
+
+export function rememberProcessingHash(rawHash: string) {
+  const hash = rawHash.replace(/^#/, '').trim()
+  const parsed = parseSettingsHash(hash)
+  if (parsed === null) return
+  const tab = rememberedProcessingTab(parsed)
+  if (tab === null) return
+  lastProcessingHash.set(tab, rememberedProcessingHash(tab, hash))
+}
+
+export function processingTabHref(tab: ProcessingTab) {
+  return lastProcessingHash.get(tab) ?? processingHash(tab)
+}
+
 export function filteredHash(section: 'workers' | 'jobs', filter: AdminFilter) {
   return filter === 'all' ? `#${section}` : `#${section}-${filter}`
 }

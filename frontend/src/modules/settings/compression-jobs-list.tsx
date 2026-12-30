@@ -33,7 +33,7 @@ export function CompressionJobsList({
         illustration="jobs"
         title={filtered ? 'No matching jobs' : 'No compression jobs yet'}
         description={
-          filtered ? 'Try another status or refresh.' : 'Compression jobs will appear here.'
+          filtered ? 'Try another filter or refresh.' : 'Compression jobs will appear here.'
         }
       />
     )

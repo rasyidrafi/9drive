@@ -202,7 +202,17 @@ export type FaceThumbnail = {
 
 export type FaceThumbnailsPage = {
   total: number
+  page: number
   thumbnails: FaceThumbnail[]
+}
+
+// WHY: Face crops page smaller than job history; the list shows newest first.
+export const faceThumbnailsPageSize = 20
+
+export function faceThumbnailsPath(options: { page?: number } = {}): string {
+  const params = new URLSearchParams()
+  params.set('page', String(options.page ?? 1))
+  return `/system/media/face-thumbnails?${params}`
 }
 
 export function mediaJobsPath(options: { page?: number; status?: string; task?: string } = {}): string {

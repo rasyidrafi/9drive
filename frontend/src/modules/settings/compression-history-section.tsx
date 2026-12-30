@@ -5,11 +5,12 @@ import { StorageNotice } from '@/modules/storage/storage-ui'
 import { compressionPageSize, type CompressionJob, type CompressionOverview } from './compression'
 import type { useCompressionBulk } from './compression-history-bulk'
 import { CompressionReviewQueue } from './compression-history-queue'
-import { CompressionJobStatusFilter } from './compression-job-presentation'
+import { CompressionJobStatusFilter, CompressionJobTypeFilter } from './compression-job-presentation'
 import { CompressionJobsList } from './compression-jobs-list'
 import type { useCompressionRetry } from './compression-jobs-retry'
 import type {
   CompressionStatusFilter,
+  CompressionTaskFilter,
   useCompressionOverview,
 } from './compression-settings-overview'
 
@@ -20,6 +21,8 @@ type HistoryProps = {
   onPageChange: (page: number) => void
   status: CompressionStatusFilter
   changeStatus: (status: CompressionStatusFilter) => void
+  task: CompressionTaskFilter
+  changeTask: (task: CompressionTaskFilter) => void
   bulk: ReturnType<typeof useCompressionBulk>
   overview: ReturnType<typeof useCompressionOverview>
   retry: ReturnType<typeof useCompressionRetry>
@@ -33,6 +36,8 @@ export function CompressionHistorySection({
   onPageChange,
   status,
   changeStatus,
+  task,
+  changeTask,
   bulk,
   overview,
   retry,
@@ -52,6 +57,7 @@ export function CompressionHistorySection({
   return (
     <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
       <SettingsSectionHeader id="compression-jobs-title" tabIndex={-1} title={review ? 'Ready for review' : 'Compression activity'}>
+        {!review && <CompressionJobTypeFilter value={task} disabled={bulkBusy} onChange={changeTask} />}
         {!review && <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />}
       </SettingsSectionHeader>
       <StorageNotice feedback={retry.jobFeedback} />
@@ -70,7 +76,7 @@ export function CompressionHistorySection({
           jobs={data.jobs}
           loading={loading}
           error={error}
-          filtered={Boolean(status)}
+          filtered={Boolean(status || task)}
           actions={{ ...retry, openReview, disabled: readBlocked || bulkBusy }}
         />
       )}

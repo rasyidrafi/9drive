@@ -1,31 +1,34 @@
-import { useCallback, useEffect, useState } from 'react'
-import { ArrowRight } from 'lucide-react'
-import { Link } from 'react-router'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChevronDown, ScanFace } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CompactEmptyState } from '@/components/ui/empty-state'
+import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch, formatBytes } from '@/lib/api'
+import { acquirePeopleThumbnail } from '@/lib/thumbnail-cache'
 import { NumberedPager } from '@/modules/files/numbered-pagination'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { errorMessage, type Feedback } from '@/modules/storage/storage-feedback'
 import {
   MEDIA_CHANGED_EVENT,
+  faceThumbnailsPageSize,
+  faceThumbnailsPath,
   jobStatusLabel,
   mediaHistoryPageSize,
   mediaJobStatuses,
   mediaJobsPath,
   mediaTasks,
   notifyMediaChanged,
+  type FaceThumbnail,
   type FaceThumbnailsPage,
   type MediaHistoryPage,
   type MediaJobStatus,
   type MediaTask,
 } from './media'
-import { MediaJobRow, MediaJobsRetry } from './media-settings-jobs-parts'
+import { MediaJobRow } from './media-settings-jobs-parts'
 import { mediaTaskLabel } from './media-settings-labels'
 import { TimeText } from './media-settings-parts'
-import { filteredHash } from './navigation'
 
 const REFRESH_INTERVAL_MS = 15_000
 const HISTORY_SKELETON_ROWS = [0, 1, 2]
@@ -41,6 +44,8 @@ function useMediaHistory(active: boolean) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const refresh = useCallback(() => setRevision(value => value + 1), [])
+  // WHY: Switching tabs remounts nothing, so reactivation must not refetch a loaded query; explicit refreshes bump the revision and miss.
+  const loadedQueries = useRef(new Map<string, number>())
 
   function changeTask(next: MediaTask | '') {
     setTaskFilter(next)
@@ -53,6 +58,11 @@ function useMediaHistory(active: boolean) {
 
   useEffect(() => {
     if (!active) return
+    const signature = `${view}|${page}|${statusFilter}|${taskFilter}`
+    if (loadedQueries.current.get(signature) === revision) {
+      setLoading(false)
+      return
+    }
     const controller = new AbortController()
     setLoading(true)
     void (async () => {
@@ -66,10 +76,12 @@ function useMediaHistory(active: boolean) {
           setData(jobsPage)
           if (jobsPage.page !== page) setPage(jobsPage.page)
         } else {
-          const facePage = await apiFetch<FaceThumbnailsPage>('/system/media/face-thumbnails', { signal: controller.signal, cache: 'no-store' })
+          const facePage = await apiFetch<FaceThumbnailsPage>(faceThumbnailsPath({ page }), { signal: controller.signal, cache: 'no-store' })
           if (controller.signal.aborted) return
           setFaces(facePage)
+          if (facePage.page !== page) setPage(facePage.page)
         }
+        loadedQueries.current.set(signature, revision)
         setError('')
       } catch (reason) {
         if (!controller.signal.aborted) setError(errorMessage(reason, 'Could not load thumbnail history.'))
@@ -143,20 +155,20 @@ function HistoryFilters({ history, busy }: { history: ReturnType<typeof useMedia
         <option value="faces">Face thumbnails</option>
       </select>
     </label>
-    <label className="storage-field settings-media-filter">
+    {history.view !== 'faces' && <label className="storage-field settings-media-filter">
       <span className="sr-only">Type</span>
-      <select value={history.taskFilter} disabled={busy || history.view === 'faces'} onChange={event => history.changeTask(event.target.value as MediaTask | '')}>
+      <select value={history.taskFilter} disabled={busy} onChange={event => history.changeTask(event.target.value as MediaTask | '')}>
         <option value="">All types</option>
         {mediaTasks.map(task => <option key={task} value={task}>{mediaTaskLabel(task)}</option>)}
       </select>
-    </label>
-    <label className="storage-field settings-media-filter">
+    </label>}
+    {history.view !== 'faces' && <label className="storage-field settings-media-filter">
       <span className="sr-only">Status</span>
-      <select value={history.statusFilter} disabled={busy || history.view === 'faces'} onChange={event => history.changeStatus(event.target.value as MediaJobStatus | '')}>
+      <select value={history.statusFilter} disabled={busy} onChange={event => history.changeStatus(event.target.value as MediaJobStatus | '')}>
         <option value="">All statuses</option>
         {mediaJobStatuses.map(status => <option key={status} value={status}>{jobStatusLabel(status)}</option>)}
       </select>
-    </label>
+    </label>}
   </div>
 }
 
@@ -184,21 +196,46 @@ function HistoryList({ data, loading, filtered, retry }: {
   />
 }
 
+// WHY: The crop URL mirrors the AI People endpoint without importing the optional AI feature into settings.
+function faceCropPath(faceId: string) {
+  return `/system/ai/people/faces/${encodeURIComponent(faceId)}/thumbnail`
+}
+
+function FaceThumbnailRow({ row }: { row: FaceThumbnail }) {
+  return <li className="settings-job-row" data-face-id={row.faceId}>
+    <details>
+      <summary>
+        <span className="settings-job-file">
+          <span className="settings-file-thumbnail" aria-hidden="true">
+            <PrivateThumbnail path={faceCropPath(row.faceId)} alt="" acquire={acquirePeopleThumbnail} fallback={<ScanFace size={18} />} />
+          </span>
+          <span>
+            {row.personName ?? 'Unnamed face'}
+            <small className="settings-job-notice">{row.fileName}</small>
+          </span>
+        </span>
+        <span className="settings-job-task">Face thumbnail</span>
+        <span className="settings-job-status" data-status="completed">{jobStatusLabel('completed')}</span>
+        <ChevronDown size={16} aria-hidden="true" />
+      </summary>
+      <div className="settings-job-details">
+        <dl className="settings-media-job-meta">
+          <div><dt>Size</dt><dd>{formatBytes(row.sizeBytes)}</dd></div>
+          <div><dt>Completed</dt><dd><TimeText value={row.completedAt} fallback="—" /></dd></div>
+        </dl>
+      </div>
+    </details>
+  </li>
+}
+
 function FaceThumbnails({ faces }: { faces: FaceThumbnailsPage | null }) {
   return <div className="storage-stack">
-    <p className="storage-meta">Generated crops for detected faces, newest first.</p>
     {faces === null
       ? <LoadingRegion label="Loading face thumbnails…"><Bone w="100%" h={52} /></LoadingRegion>
       : faces.thumbnails.length === 0
-        ? <CompactEmptyState illustration="jobs" title="No face thumbnails yet" description="Face thumbnails will appear here as People grouping generates them." />
-        : <ul className="storage-stack" aria-label="Recent face thumbnails">
-            {faces.thumbnails.map(row => <li key={row.faceId} className="storage-row">
-              <div className="settings-media-heading">
-                <span>{row.personName ?? 'Unnamed face'}</span>
-                <span className="storage-meta block">{row.fileName}</span>
-              </div>
-              <span className="storage-meta">{formatBytes(row.sizeBytes)} · <TimeText value={row.completedAt} fallback="—" /></span>
-            </li>)}
+        ? <CompactEmptyState illustration="indexing" title="No face thumbnails yet" description="Face thumbnails will appear here as People grouping generates them." />
+        : <ul aria-label="Recent face thumbnails">
+            {faces.thumbnails.map(row => <FaceThumbnailRow key={row.faceId} row={row} />)}
           </ul>}
     {faces !== null && faces.total > faces.thumbnails.length && <p className="storage-meta">Showing {faces.thumbnails.length} of {faces.total.toLocaleString()} face thumbnails.</p>}
   </div>
@@ -242,9 +279,18 @@ export function MediaHistory({ active }: { active: boolean }) {
       pageSize={mediaHistoryPageSize}
       onNavigatePage={goToPage}
     />
-    <MediaJobsRetry title="Retry failed jobs" failedCount={retry.failedCount} busy={retry.pending === 'all'} disabled={retry.readBlocked || retry.busy} onRetry={() => void retry.retryFailed()} />
     <StorageNotice feedback={retry.feedback} />
-    </> : (faces !== null || loading) && <FaceThumbnails faces={faces} />}
-    <p><Link className="settings-link" to={filteredHash('workers', 'thumbnails')}>Manage workers <ArrowRight size={15} /></Link></p>
+    </> : (faces !== null || loading) && <>
+      <FaceThumbnails faces={faces} />
+      <NumberedPager
+        page={faces?.page ?? page}
+        total={faces?.total ?? 0}
+        pending={loading}
+        disabled={loading}
+        label="Face thumbnail pages"
+        pageSize={faceThumbnailsPageSize}
+        onNavigatePage={goToPage}
+      />
+    </>}
   </section>
 }

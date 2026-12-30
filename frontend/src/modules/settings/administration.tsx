@@ -1,11 +1,12 @@
 import { SettingsPanel, useVisited } from './settings-panel'
 import type { ReactNode } from 'react'
+import { useEffect } from 'react'
 import { useLocation } from 'react-router'
 import { ProcessingLoading } from './media-settings-parts'
 import { MediaJobs, MediaWorkers, MediaProcessing } from './media-settings'
 import { CompressionSettings, CompressionJobsAdmin, CompressionWorkersAdmin } from './compression-settings'
 import { ProcessingWorkersDashboard } from './processing-workers-dashboard'
-import { adminFiltersFor, parseSettingsHash, processingHash, processingTabsFor, filteredHash, type AdminFilter, type ProcessingTab } from './navigation'
+import { adminFiltersFor, parseSettingsHash, processingTabHref, processingTabsFor, filteredHash, rememberProcessingHash, type AdminFilter, type ProcessingTab } from './navigation'
 import { AdminExtension, adminSection } from '@admin-extension'
 import type { AdminExtensionProps } from '@/admin-extension'
 import { SettingsDetailHeader, SettingsRefreshScope, SettingsTabs } from './detail'
@@ -71,9 +72,11 @@ function ProcessingTabContent({ hidden, children }: { hidden: boolean; children:
 export function ProcessingPanel({ tab, tabs, active = true, checkingAccess = false }: {
   tab: ProcessingTab; tabs: readonly ProcessingTab[]; active?: boolean; checkingAccess?: boolean
 }) {
+  const hash = useLocation().hash
+  useEffect(() => { rememberProcessingHash(hash) }, [hash])
   return <section hidden={!active} className="storage-stack processing-view processing-policies">
     {active && <SettingsDetailHeader title="Processing" description="Choose what runs automatically on new files." />}
-    <SettingsTabs label="Processing" value={tab} items={tabs.map(id => ({ id, label: processingTabLabel(id) }))} href={id => processingHash(id)} />
+    <SettingsTabs label="Processing" value={tab} items={tabs.map(id => ({ id, label: processingTabLabel(id) }))} href={id => processingTabHref(id)} />
     <ProcessingTabContent hidden={tab !== 'thumbnails' && tab !== 'compression'}>
       <SettingsPanel active={active && tab === 'thumbnails'}>{checkingAccess ? <ProcessingLoading /> : <MediaProcessing />}</SettingsPanel>
       <SettingsPanel active={active && tab === 'compression'}><CompressionSettings /></SettingsPanel>

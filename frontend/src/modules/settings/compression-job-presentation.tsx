@@ -21,9 +21,11 @@ import {
   compressionStatuses,
   compressionStatusLabel,
   compressionTaskLabel,
+  compressionTasks,
   formatCompressionDate,
   type CompressionJob,
   type CompressionJobStatus,
+  type CompressionTask,
 } from './compression'
 
 export const COMPRESSION_ELAPSED_TICK_MS = 1_000
@@ -168,6 +170,19 @@ export function CompressionJobStatusFilter({ value, disabled, onChange }: {
     <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as CompressionJobStatus | '')}>
       <option value="">All statuses</option>
       {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabel(status)}</option>)}
+    </select>
+  </label>
+}
+
+export function CompressionJobTypeFilter({ value, disabled, onChange }: {
+  value: CompressionTask | ''
+  disabled?: boolean
+  onChange: (next: CompressionTask | '') => void
+}) {
+  return <label className="storage-field settings-compression-filter"><span className="sr-only">Type</span>
+    <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as CompressionTask | '')}>
+      <option value="">All types</option>
+      {compressionTasks.map((task) => <option key={task} value={task}>{compressionTaskLabel(task)}</option>)}
     </select>
   </label>
 }

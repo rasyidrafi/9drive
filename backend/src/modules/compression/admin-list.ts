@@ -46,7 +46,7 @@ const jobSelect = {
 type JobRow = Prisma.CompressionJobGetPayload<{ select: typeof jobSelect }>
 type JobCursor = Pick<JobRow, 'updatedAt' | 'id'>
 type Policy = { workerPlan?: string | null; automatic: boolean; imageMiB: number; videoMiB: number; mode: string }
-type ListQuery = { cursor?: string; page?: number; status?: string }
+type ListQuery = { cursor?: string; page?: number; status?: string; task?: string }
 export type WorkerView = {
   profiles?: CompressionProfile[]
   id: string
@@ -214,7 +214,13 @@ export async function listCompression({
     worker.online && !worker.paused && worker.tasks.includes(task) &&
     externalMayClaim(rule, worker.id),
   )).map(([task]) => task))
-  const where = { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination }
+  const where = {
+    userId,
+    file: { userId },
+    ...statusFilter(query.status, available),
+    ...(query.task === undefined || query.task === '' ? {} : { task: query.task }),
+    ...pagination,
+  }
   const overview = {
     policy: publicPolicy(policyRow),
     workers: workers.map((worker) => ({

@@ -4,26 +4,28 @@ import { errorMessage } from '@/modules/storage/storage-feedback'
 import {
   type CompressionJobStatus,
   type CompressionOverview,
+  type CompressionTask,
   compressionListPath,
   mergeCompressionJobs,
 } from './compression'
 
 export type CompressionStatusFilter = CompressionJobStatus | ''
-type Query = { status: CompressionStatusFilter; revision: number; page?: number }
+export type CompressionTaskFilter = CompressionTask | ''
+type Query = { status: CompressionStatusFilter; task: CompressionTaskFilter; revision: number; page?: number }
 
 type JobPage = Pick<CompressionOverview, 'jobs' | 'nextCursor' | 'total' | 'page'>
 type PageResult = { page?: JobPage; revision: number; error: string }
 type Results = Map<string, PageResult>
 
-// WHY: Cursor and numbered reads for one status must not overwrite each other.
-function resultKey(status: CompressionStatusFilter, page: number | undefined) {
-  return page === undefined ? status : `${status}:${page}`
+// WHY: Cursor and numbered reads for one status and task must not overwrite each other.
+function resultKey({ status, task, page }: { status: CompressionStatusFilter; task: CompressionTaskFilter; page: number | undefined }) {
+  return page === undefined ? `${status}:${task}` : `${status}:${task}:${page}`
 }
 
 // DESIGN: Each status has its own cursor. Policy, totals and workers belong to the whole overview.
 function useCompressionResults(query: Query, failureMessage: string) {
-  const { status, revision, page } = query
-  const key = resultKey(status, page)
+  const { status, task, revision, page } = query
+  const key = resultKey({ status, task, page })
   const [data, commitData] = useState<CompressionOverview | null>(null)
   const sequence = useRef(0)
   const setData = useCallback((next: React.SetStateAction<CompressionOverview | null>) => {
@@ -46,7 +48,7 @@ function useCompressionResults(query: Query, failureMessage: string) {
     const controller = new AbortController()
     const attempt = ++sequence.current
     requests.set(key, controller)
-    void apiFetch<CompressionOverview>(compressionListPath({ status, page }), {
+    void apiFetch<CompressionOverview>(compressionListPath({ status, task, page }), {
       signal: controller.signal,
       cache: 'no-store',
     }).then(result => {
@@ -63,7 +65,7 @@ function useCompressionResults(query: Query, failureMessage: string) {
     }).finally(() => {
       if (requests.get(key) === controller) requests.delete(key)
     })
-  }, [loading, requests, key, status, page, revision, failureMessage])
+  }, [loading, requests, key, status, task, page, revision, failureMessage])
 
   function append(result: CompressionOverview) {
     setData(result)
@@ -79,15 +81,17 @@ function useCompressionResults(query: Query, failureMessage: string) {
 
 export function useCompressionOverview({
   status = '',
+  task = '',
   page,
   failureMessage,
 }: {
   status?: CompressionStatusFilter
+  task?: CompressionTaskFilter
   page?: number
   failureMessage: string
 }) {
   const [revision, setRevision] = useState(0)
-  const query = useMemo<Query>(() => ({ status, revision, page }), [status, revision, page])
+  const query = useMemo<Query>(() => ({ status, task, revision, page }), [status, task, revision, page])
   const { data, setData, loading, error, append } = useCompressionResults(query, failureMessage)
   const pagination = useCompressionPagination({ query, append })
   const reload = useCallback(() => setRevision((value) => value + 1), [])
@@ -126,7 +130,7 @@ function useCompressionPagination({
     setPage({ query, loading: true, error: '' })
     try {
       const result = await apiFetch<CompressionOverview>(
-        compressionListPath({ cursor, status: query.status }),
+        compressionListPath({ cursor, status: query.status, task: query.task }),
         {
           signal: controller.signal,
           cache: 'no-store',

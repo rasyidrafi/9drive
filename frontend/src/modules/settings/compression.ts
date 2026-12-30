@@ -220,13 +220,15 @@ export type CompressionOverview = {
 }
 
 export function compressionListPath(
-  options: { cursor?: string | null; page?: number; status?: string | null } = {},
+  options: { cursor?: string | null; page?: number; status?: string | null; task?: string | null } = {},
 ): string {
   const params = new URLSearchParams()
   if (typeof options.cursor === 'string' && options.cursor !== '')
     params.set('cursor', options.cursor)
   if (typeof options.status === 'string' && options.status !== '')
     params.set('status', options.status)
+  if (typeof options.task === 'string' && options.task !== '')
+    params.set('task', options.task)
   if (options.page !== undefined)
     params.set('page', String(options.page))
   const query = params.toString()

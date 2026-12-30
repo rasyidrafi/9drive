@@ -13,9 +13,11 @@ import {
   isAdminHash,
   parseSettingsHash,
   processingHash,
+  processingTabHref,
   processingTabLabels,
   processingTabs,
   processingTabsFor,
+  rememberProcessingHash,
   resolveSettingsSection,
   settingsSectionHash,
   thumbnailsHash,
@@ -53,6 +55,31 @@ test('canonical sections, processing tabs and admin filters', () => {
   assert.equal(filteredHash('workers', 'all'), '#workers')
   assert.equal(filteredHash('jobs', 'compression'), '#jobs-compression')
   assert.equal(settingsSectionHash('jobs'), '#jobs')
+})
+
+test('processing tabs remember their subtab so switching back does not reset to Settings', () => {
+  assert.equal(processingTabHref('thumbnails'), '#processing')
+  assert.equal(processingTabHref('compression'), '#compression')
+  assert.equal(processingTabHref('ai'), '#processing-ai')
+  assert.equal(processingTabHref('index'), '#processing-index')
+  rememberProcessingHash('#processing-history')
+  rememberProcessingHash('#compression-review')
+  rememberProcessingHash('#processing-ai-profiles')
+  rememberProcessingHash('#processing-index')
+  assert.equal(processingTabHref('thumbnails'), '#processing-history')
+  assert.equal(processingTabHref('compression'), '#compression-review')
+  assert.equal(processingTabHref('ai'), '#processing-ai-profiles')
+  assert.equal(processingTabHref('index'), '#processing-index')
+  rememberProcessingHash('#processing')
+  rememberProcessingHash('#compression-history')
+  assert.equal(processingTabHref('thumbnails'), '#processing')
+  assert.equal(processingTabHref('compression'), '#compression-history')
+  assert.equal(processingTabHref('ai'), '#processing-ai-profiles')
+  rememberProcessingHash('#workers-thumbnails')
+  rememberProcessingHash('nope')
+  rememberProcessingHash('')
+  assert.equal(processingTabHref('thumbnails'), '#processing')
+  assert.equal(processingTabHref('compression'), '#compression-history')
 })
 
 test('legacy hashes keep resolving without rewriting the URL', () => {
@@ -114,7 +141,7 @@ test('administration wires Processing tabs and Workers/Jobs filters through navi
     "processingTabsFor(aiAvailable)",
     "adminFiltersFor(aiAvailable)",
     "filteredHash(section, filter)",
-    "processingHash(id)",
+    "processingTabHref(id)",
     "extensionPanel",
     "AdminExtension panel={extensionPanel}",
     "MediaProcessing",

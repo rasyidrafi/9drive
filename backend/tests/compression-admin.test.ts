@@ -379,6 +379,17 @@ test('GET lists only owned jobs with documented fields, status filtering and com
   assert.equal(filtered.body.reviewCount, 1)
   assert.equal(jobFindCalls.at(-1)!.where.status, 'review')
 
+  const videos = await call('GET', '?task=video.compress', undefined, ownerToken)
+  assert.equal(videos.status, 200)
+  assert.deepEqual(videos.body.jobs.map((job: Row) => job.id), [failed.id])
+  assert.equal(jobFindCalls.at(-1)!.where.task, 'video.compress')
+
+  const images = await call('GET', '?task=image.compress&status=review', undefined, ownerToken)
+  assert.equal(images.status, 200)
+  assert.deepEqual(images.body.jobs.map((job: Row) => job.id), [review.id])
+
+  assert.equal((await call('GET', '?task=bogus', undefined, ownerToken)).status, 400)
+
   const other = await call('GET', '', undefined, otherToken)
   assert.equal(other.status, 200)
   assert.equal(other.body.jobs.length, 2)

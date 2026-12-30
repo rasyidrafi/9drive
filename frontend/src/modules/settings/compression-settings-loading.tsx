@@ -34,6 +34,7 @@ export function CompressionSettingsLoading({ tab }: { tab: CompressionTab }) {
   return <div className="storage-stack compression-owner-history">
     <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'}>
       {!review && <div className="storage-field settings-compression-filter" aria-hidden="true"><Bone h={34} /></div>}
+      {!review && <div className="storage-field settings-compression-filter" aria-hidden="true"><Bone h={34} /></div>}
     </SettingsSectionHeader>
     {review ? <CompressionReviewLoading /> : <CompressionJobsLoading />}
   </div>

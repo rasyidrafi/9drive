@@ -17,6 +17,8 @@ const MAX_ATTEMPTS = 3
 const JOB_LIMIT = 50
 // WHY: History pages use the shared frontend pager size.
 const HISTORY_PAGE_SIZE = 40
+// WHY: Face crops page smaller than job history; the list shows newest first.
+const FACE_THUMBNAILS_PAGE_SIZE = 20
 const mediaJobStatuses = ['queued', 'leased', 'completed', 'failed', 'superseded'] as const
 const MAX_WORKER_NAME_LENGTH = 80
 const MAX_WORKER_CONCURRENCY = 8
@@ -56,6 +58,9 @@ const jobsQuerySchema = z.strictObject({
   page: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional(),
   status: z.enum(mediaJobStatuses).optional(),
   task: z.enum(mediaTasks).optional(),
+})
+const faceThumbnailsQuerySchema = z.strictObject({
+  page: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional(),
 })
 const workerIdSchema = z.string().min(1).max(MAX_WORKER_ID_LENGTH)
 
@@ -206,27 +211,29 @@ type FaceThumbnailRow = {
 
 ownerMediaRouter.get('/face-thumbnails', async (req: AuthRequest, res) => {
   const userId = authenticatedUser(req).id
-  const [totals, rows] = await Promise.all([
-    prisma.$queryRaw<Array<{ total: number | bigint }>>`
-      SELECT COUNT(*) AS total FROM ai_people_thumbnails WHERE user_id = ${userId}`,
-    prisma.$queryRaw<FaceThumbnailRow[]>`
-      SELECT t.face_id AS "faceId", f.file_id AS "fileId", fi.name AS "fileName",
-        pi.name AS "personName", t.size_bytes AS "sizeBytes", r.completed_at AS "completedAt"
-      FROM ai_people_thumbnails t
-      JOIN ai_people_faces f ON f.user_id = t.user_id AND f.profile_id = t.profile_id AND f.id = t.face_id
-      JOIN ai_people_sources s ON s.result_id = f.result_id AND s.user_id = f.user_id
-        AND s.profile_id = f.profile_id AND s.file_id = f.file_id
-      JOIN ai_results r ON r.user_id = s.user_id AND r.profile_id = s.profile_id
-        AND r.id = s.result_id AND r.file_id = s.file_id AND r.completed_at = s.version
-      LEFT JOIN ai_clusters c ON c.user_id = f.user_id AND c.profile_id = f.profile_id AND c.id = f.cluster_id
-      LEFT JOIN people_identities pi ON pi.user_id = c.user_id AND pi.id = c.identity_id
-      JOIN files fi ON fi.id = f.file_id
-      WHERE t.user_id = ${userId}
-      ORDER BY r.completed_at DESC
-      LIMIT 20`,
-  ])
+  const query = parse(faceThumbnailsQuerySchema, req.query)
+  const totals = await prisma.$queryRaw<Array<{ total: number | bigint }>>`
+    SELECT COUNT(*) AS total FROM ai_people_thumbnails WHERE user_id = ${userId}`
+  const total = Number(totals[0]?.total ?? 0)
+  const page = Math.min(query.page ?? 1, Math.max(1, Math.ceil(total / FACE_THUMBNAILS_PAGE_SIZE)))
+  const rows = await prisma.$queryRaw<FaceThumbnailRow[]>`
+    SELECT t.face_id AS "faceId", f.file_id AS "fileId", fi.name AS "fileName",
+      pi.name AS "personName", t.size_bytes AS "sizeBytes", r.completed_at AS "completedAt"
+    FROM ai_people_thumbnails t
+    JOIN ai_people_faces f ON f.user_id = t.user_id AND f.profile_id = t.profile_id AND f.id = t.face_id
+    JOIN ai_people_sources s ON s.result_id = f.result_id AND s.user_id = f.user_id
+      AND s.profile_id = f.profile_id AND s.file_id = f.file_id
+    JOIN ai_results r ON r.user_id = s.user_id AND r.profile_id = s.profile_id
+      AND r.id = s.result_id AND r.file_id = s.file_id AND r.completed_at = s.version
+    LEFT JOIN ai_clusters c ON c.user_id = f.user_id AND c.profile_id = f.profile_id AND c.id = f.cluster_id
+    LEFT JOIN people_identities pi ON pi.user_id = c.user_id AND pi.id = c.identity_id
+    JOIN files fi ON fi.id = f.file_id
+    WHERE t.user_id = ${userId}
+    ORDER BY r.completed_at DESC
+    LIMIT ${FACE_THUMBNAILS_PAGE_SIZE} OFFSET ${(page - 1) * FACE_THUMBNAILS_PAGE_SIZE}`
   res.json({
-    total: Number(totals[0]?.total ?? 0),
+    total,
+    page,
     thumbnails: rows.map(row => ({
       faceId: row.faceId,
       fileId: row.fileId,
