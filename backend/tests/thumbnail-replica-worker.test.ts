@@ -29,7 +29,8 @@ describe('replica worker', () => {
     expect(await copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).toBe(true)
     expect(calls.map(call => call.url)).toEqual([`${endpoint}/claim`, url, `${endpoint}/copy`])
     expect(calls[0].init.headers).toEqual({ Authorization: 'Bearer secret', 'Content-Length': '0' })
-    expect(calls[1].init.headers).toEqual({ 'If-Match': '"etag"' })
+    expect(calls[1].init.headers).toEqual({ 'Accept-Encoding': 'identity', 'If-Match': '"etag"' })
+    expect(calls[1].init).toMatchObject({ decompress: false, credentials: 'omit' })
     expect(calls[1].init.redirect).toBe('error')
     expect(calls[2].init.headers).toEqual({ Authorization: 'Bearer secret', 'X-Worker-Lease': lease, 'Content-Type': 'image/webp', 'Content-Length': String(data.length) })
     expect(Buffer.from(calls[2].init.body as Uint8Array).equals(data)).toBe(true)
@@ -95,6 +96,46 @@ describe('replica worker', () => {
       expect(cancelled).toBe(true)
     }
   })
+  test('accepts only an empty etag with the verified exact modification date and verified bytes', async () => {
+    const modified = Date.UTC(2025, 0, 1)
+    const date = new Date(modified).toUTCString()
+    const cases = [
+      { etag: '""', date, bytes: data, modified, success: true },
+      { etag: '"etag"', date, bytes: data, modified, success: true },
+      { etag: '""', date, bytes: data, modified: undefined },
+      { etag: '""', date: undefined, bytes: data, modified },
+      { etag: '""', date: new Date(modified + 1000).toUTCString(), bytes: data, modified },
+      { etag: '""', date: '2025-01-01T00:00:00Z', bytes: data, modified },
+      { etag: '"wrong"', date, bytes: data, modified },
+      { etag: 'W/"etag"', date, bytes: data, modified },
+      { etag: 'malformed', date, bytes: data, modified },
+      { etag: '""', date, bytes: Buffer.alloc(data.length), modified },
+      { etag: '""', date, bytes: data.subarray(1), modified },
+    ]
+    for (const item of cases) {
+      let count = 0
+      const mock = (async () => {
+        count++
+        if (count === 1) return Response.json({ job: { ...job, verifiedModifiedMs: item.modified } })
+        if (count === 2) return new Response(item.bytes, { headers: { 'content-type': 'image/webp', etag: item.etag,
+          ...(item.date === undefined ? {} : { 'last-modified': item.date }) } })
+        return new Response(null, { status: 204 })
+      }) as unknown as typeof fetch
+      const result = copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })
+      if (item.success) await expect(result).resolves.toBe(true)
+      else await expect(result).rejects.toThrow()
+      expect(count).toBe(item.success ? 3 : 2)
+    }
+  })
+  test('rejects invalid verified modification timestamps before fetching storage', async () => {
+    for (const modified of [0, -1000, 1001, 1.5, '1735689600000', 8_640_000_000_001_000]) {
+      let count = 0
+      const mock = (async () => { count++; return Response.json({ job: { ...job, verifiedModifiedMs: modified } }) }) as unknown as typeof fetch
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock }))
+        .rejects.toMatchObject({ stage: 'claim-shape' })
+      expect(count).toBe(1)
+    }
+  })
   test('aborts a stalled response stream and cancels it without copying', async () => {
     const controller = new AbortController()
     let cancelled = false
@@ -128,6 +169,7 @@ describe('replica worker', () => {
         [{ 'content-type': 'image/webp', 'content-encoding': 'gzip' }, 'source-encoding'],
         [{ 'content-type': 'image/webp', 'content-length': '1' }, 'source-length'],
         [{ 'content-type': 'image/webp', etag: 'secret' }, 'source-etag'],
+        [{ 'content-type': 'image/webp', etag: '""' }, 'source-modified'],
       ].map(([headers, stage]) => ({ responses: [() => Response.json({ job }), () => new Response(data, { headers: headers as Record<string, string> })], stage: stage as string })),
       { responses: [() => Response.json({ job }), () => new Response(Buffer.alloc(data.length), { headers: { 'content-type': 'image/webp' } })], stage: 'source-digest' },
       { responses: [() => Response.json({ job }), () => new Response(data, { headers: { 'content-type': 'image/webp' } }), () => new Response(null, { status: 500 })], stage: 'copy-status', status: 500 },

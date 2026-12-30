@@ -10,17 +10,24 @@ export type BrowserArtifact = {
   receipt: { key: string; bytes: number; digest: string; mime: string }
   cached: boolean
 }
-type Pin = { version?: string; ifMatch?: string }
+type Pin = { version?: string; ifMatch?: string; verifiedModifiedMs?: number }
 export type BrowserGrant = { url: string; ifMatch?: string } | { cached: true }
+type WorkerGrant = { url: string; ifMatch?: string; verifiedModifiedMs?: number } | { cached: true }
 type Reader = Pick<Prisma.TransactionClient, 'privateArtifact' | 's3StorageConfig'>
 type Proof = Prisma.PrivateArtifactGetPayload<{ select: typeof proofFields }>
+const secondMs = 1000
 const proofFields = { userId: true, accountId: true, fileId: true, objectKey: true, bytes: true, digest: true,
-  verifiedVersion: true, verifiedEtag: true, verifyAfter: true, deleteAfter: true } as const
+  verifiedVersion: true, verifiedEtag: true, verifiedModifiedAt: true, verifyAfter: true, deleteAfter: true } as const
 
 function matchesReceipt({ file, receipt }: BrowserArtifact, proof: Proof) {
   return proof.fileId === file.id && proof.userId === file.userId &&
     proof.accountId === file.connectedAccountId && proof.objectKey === receipt.key &&
     proof.digest === receipt.digest && proof.bytes === BigInt(receipt.bytes)
+}
+
+function verifiedTime(date: Date | null) {
+  const ms = date?.getTime()
+  return ms !== undefined && ms > 0 && ms % secondMs === 0 ? ms : undefined
 }
 
 function verifiedPin(item: BrowserArtifact, proof?: Proof): Pin | undefined {
@@ -30,16 +37,17 @@ function verifiedPin(item: BrowserArtifact, proof?: Proof): Pin | undefined {
   // WHY: S3's literal "null" version can be replaced. Bind such GETs to the strong ETag instead.
   const version = proof.verifiedVersion
   if (version !== null && version !== '' && version !== 'null') return { version }
-  return { ifMatch: proof.verifiedEtag }
+  return { ifMatch: proof.verifiedEtag, verifiedModifiedMs: verifiedTime(proof.verifiedModifiedAt) }
 }
 
-async function grant(config: S3StorageConfig, { item, pin }: { item: BrowserArtifact; pin: Pin }): Promise<BrowserGrant> {
+async function grant(config: S3StorageConfig, { item, pin, worker }: { item: BrowserArtifact; pin: Pin; worker: boolean }): Promise<WorkerGrant> {
   const { file, receipt } = item
   validateArtifact(file, receipt)
   const store = acquireS3Client(config)
   try {
     const command = new GetObjectCommand({ Bucket: config.bucket, Key: receipt.key, VersionId: pin.version,
-      IfMatch: pin.ifMatch, ResponseContentType: receipt.mime, ResponseCacheControl: 'private, no-store' })
+      IfMatch: pin.ifMatch, ResponseContentType: worker ? undefined : receipt.mime,
+      ResponseCacheControl: worker ? undefined : 'private, no-store' })
     const url = signedStorageUrl(await getSignedUrl(store.client, command, {
       ...signingWindow(undefined), signableHeaders: new Set(['if-match']),
     }))
@@ -47,14 +55,23 @@ async function grant(config: S3StorageConfig, { item, pin }: { item: BrowserArti
       throw new Error('Missing storage condition')
     }
     if (pin.version !== undefined && url.searchParams.get('versionId') !== pin.version) throw new Error('Missing storage version')
-    return { url: url.href, ifMatch: pin.ifMatch }
+    return { url: url.href, ifMatch: pin.ifMatch, ...(worker && pin.verifiedModifiedMs !== undefined ?
+      { verifiedModifiedMs: pin.verifiedModifiedMs } : {}) }
   } finally { store.release() }
 }
 
 // WHY: Only browser clients that verify the returned length and SHA-256 may use these grants.
 // WHY: Missing proofs and storage errors use the individual delivery path with HEAD and repair.
-export async function browserGrants(db: Reader, items: BrowserArtifact[]) {
-  const grants = new Map<BrowserArtifact, BrowserGrant>()
+export async function browserGrants(db: Reader, items: BrowserArtifact[]): Promise<Map<BrowserArtifact, BrowserGrant>> {
+  return await grantsFor(db, { items, worker: false })
+}
+
+export async function workerGrants(db: Reader, items: BrowserArtifact[]) {
+  return await grantsFor(db, { items, worker: true })
+}
+
+async function grantsFor(db: Reader, { items, worker }: { items: BrowserArtifact[]; worker: boolean }) {
+  const grants = new Map<BrowserArtifact, WorkerGrant>()
   if (items.length === 0) return grants
   const proofs = await db.privateArtifact.findMany({
     where: { OR: items.map(({ file, receipt }) => ({ accountId: file.connectedAccountId, objectKey: receipt.key,
@@ -80,7 +97,7 @@ export async function browserGrants(db: Reader, items: BrowserArtifact[]) {
   await Promise.all(cold.map(async ({ item, pin }) => {
     const account = accounts.find(row => row.connectedAccountId === item.file.connectedAccountId && row.userId === item.file.userId)
     if (!account) return
-    const signed = await grant(account, { item, pin }).catch(() => undefined)
+    const signed = await grant(account, { item, pin, worker }).catch(() => undefined)
     if (signed) grants.set(item, signed)
   }))
   return grants

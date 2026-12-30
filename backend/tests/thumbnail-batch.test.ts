@@ -17,6 +17,7 @@ const { thumbnailVersion, sourceVersion } = await import('../src/modules/media/v
 const { processingObjectKey } = await import('../src/modules/workers/processing-object.js')
 const { thumbnailKey } = await import('../src/modules/media/artifact.js')
 const { resolveGalleryCovers } = await import('../src/modules/media/thumbnail-batch.js')
+const { browserGrants, workerGrants } = await import('../src/modules/s3/browser-artifacts.js')
 const digest = 'b'.repeat(64)
 const key = thumbnailKey({ id: 'job', lease: 'worker', digest })
 async function setup() {
@@ -30,7 +31,8 @@ async function setup() {
   const job = { id: 'job', sourceEtag: null as string | null, outputBytes: 123, outputKey: key, profileVersion: 1,
     sourceVersion: sourceVersion(file), fileId: file.id, task: 'image.thumbnail' }
   const proof = { userId: 'owner', fileId: file.id, accountId: 'account', objectKey: key, bytes: 123n, digest,
-    verifiedEtag: '"current"', verifiedVersion: null as string | null, verifyAfter: null as Date | null, deleteAfter: null as Date | null }
+    verifiedEtag: '"current"', verifiedVersion: null as string | null, verifiedModifiedAt: new Date('2024-01-01T00:00:00Z') as Date | null,
+    verifyAfter: null as Date | null, deleteAfter: null as Date | null }
   const recovery = { fileId: file.id, sourceVersion: sourceVersion(file), sourceSha256: file.contentSha256,
     status: 'READY', outcome: 'NORMAL', previewRestricted: false, artifactKey: 'c'.repeat(64), outputDigest: 'd'.repeat(64),
     outputMime: 'image/png', outputBytes: 200n }
@@ -94,6 +96,7 @@ test('one authorized batch signs pinned reads and validates warm revisions witho
   assert.deepEqual(absent, { id: 'absent', state: 'denied' })
   assert.equal(first.state, 'ready')
   assert.equal(first.ifMatch, '"current"')
+  assert.equal('verifiedModifiedMs' in first, false)
   assert.match(new URL(first.url).searchParams.get('X-Amz-SignedHeaders')!, /if-match/)
   assert.equal(first.bytes, 123)
   assert.equal(first.digest, digest)
@@ -111,6 +114,36 @@ test('one authorized batch signs pinned reads and validates warm revisions witho
   assert.equal((await lookup(first.revision)).state, 'denied')
   state.revoked = true
   await request([{ id: 'photo' }], 401)
+})
+
+test('worker grants bind optional modification time to the same verified receipt', async () => {
+  const { state } = await setup()
+  const item = { file: state.file, receipt: { key, bytes: 123, digest, mime: 'image/webp' }, cached: false } as Parameters<typeof workerGrants>[1][number]
+  const get = () => prisma.$transaction(async db => (await workerGrants(db, [item])).get(item))
+  const signed = await get()
+  assert.ok(signed && 'url' in signed)
+  assert.equal(signed.ifMatch, '"current"')
+  assert.equal(signed.verifiedModifiedMs, Date.parse('2024-01-01T00:00:00Z'))
+  const url = new URL(signed.url)
+  assert.equal(url.searchParams.has('response-content-type'), false)
+  assert.equal(url.searchParams.has('response-cache-control'), false)
+  const browser = await prisma.$transaction(async db => (await browserGrants(db, [item])).get(item))
+  assert.ok(browser && 'url' in browser)
+  assert.equal('verifiedModifiedMs' in browser, false)
+  assert.equal(new URL(browser.url).searchParams.get('response-content-type'), 'image/webp')
+  state.proof.verifiedVersion = 'version'
+  const versioned = await get()
+  assert.ok(versioned && 'url' in versioned)
+  assert.equal(versioned.verifiedModifiedMs, undefined)
+  state.proof.verifiedVersion = null
+  for (const date of [null, new Date(0), new Date(NaN), new Date('2024-01-01T00:00:00.789Z')]) {
+    state.proof.verifiedModifiedAt = date
+    const grant = await get()
+    assert.ok(grant && 'url' in grant)
+    assert.equal(grant.verifiedModifiedMs, undefined)
+  }
+  state.proof.digest = 'c'.repeat(64)
+  assert.equal(await get(), undefined)
 })
 
 test('background cover resolution requires current proof and preserves target order', async () => {

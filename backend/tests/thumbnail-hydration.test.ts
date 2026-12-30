@@ -14,9 +14,9 @@ let active = true
 let grantCalls = 0
 mock.module('../src/config/prisma.js', () => ({ prisma: { registeredWorker: { findFirst: async (query: { where: { credentialHash: string } }) =>
   active && query.where.credentialHash.toLowerCase() === worker.credentialHash.toLowerCase() ? worker : null } } }))
-mock.module('../src/modules/s3/browser-artifacts.js', () => ({ browserGrants: async (_db: unknown, items: object[]) => {
+mock.module('../src/modules/s3/browser-artifacts.js', () => ({ workerGrants: async (_db: unknown, items: object[]) => {
   grantCalls++
-  return new Map(items.map(item => [item, { url: 'https://example.invalid/pinned' }]))
+  return new Map(items.map(item => [item, { url: 'https://example.invalid/pinned', ifMatch: '"etag"', verifiedModifiedMs: 1704067200000 }]))
 } }))
 
 const { startReplicaIngress } = await import('../src/modules/thumbnail-replicas/ingress.routes.js')
@@ -56,9 +56,11 @@ describe('private thumbnail hydration', () => {
     hint({ ...target, userId: 'other' })
     hint(target)
     const response = await claim()
-    const result = await response.json() as { job: { lease: string; bytes: number; digest: string; url: string } }
+    const result = await response.json() as { job: { lease: string; bytes: number; digest: string; url: string; ifMatch: string; verifiedModifiedMs: number } }
     expect(result.job.lease).toMatch(/^[a-f0-9]{64}$/)
     expect(result.job.bytes).toBe(image.length)
+    expect(result.job.ifMatch).toBe('"etag"')
+    expect(result.job.verifiedModifiedMs).toBe(1704067200000)
     const copy = () => fetch(`${url}/copy`, { method: 'POST', headers: { Authorization: 'Bearer secret',
       'X-Worker-Lease': result.job.lease, 'Content-Type': 'image/webp' }, body: image })
     valid = false

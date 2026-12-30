@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { prisma } from '../../config/prisma.js'
-import { browserGrants } from '../s3/browser-artifacts.js'
+import { workerGrants } from '../s3/browser-artifacts.js'
 import { tokenHash } from '../workers/runtime.js'
 import { byteLimit, type Cover } from './contract.js'
 import { allows, type IngressAuth } from './ingress-auth.js'
@@ -12,7 +12,7 @@ const maxScan = 32
 const maxResolutions = 4
 const leaseMs = 60_000
 const tokenBytes = 32
-type Job = { lease: string; bytes: number; digest: string; url: string; ifMatch?: string }
+type Job = { lease: string; bytes: number; digest: string; url: string; ifMatch?: string; verifiedModifiedMs?: number }
 type Result = { state: 'done' | 'rotate' | 'retry' } | { state: 'leased'; job: Job }
 function validReceipt(cover: Cover) {
   const receipt = cover.artifact.receipt
@@ -41,7 +41,7 @@ export class IngressJobs {
   private async makeLease({ worker, entry, cover }: { worker: Worker; entry: Entry; cover: Cover }): Promise<Result> {
     if (!await this.auth.current(worker, cover)) return { state: 'retry' }
     const artifact = { ...cover.artifact, cached: false }
-    const grant = (await browserGrants(prisma, [artifact])).get(artifact)
+    const grant = (await workerGrants(prisma, [artifact])).get(artifact)
     if (grant === undefined || !('url' in grant)) return { state: 'retry' }
     if (!await this.auth.current(worker, cover) || this.stopped()) return { state: 'retry' }
     const token = randomBytes(tokenBytes).toString('hex')

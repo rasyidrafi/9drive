@@ -76,8 +76,9 @@ describe.skipIf(!testDatabase)('thumbnail replicas with disposable MySQL', () =>
       const objectKey = thumbnailKey({ id: jobId, lease: randomUUID(), digest })
       await prisma.mediaJob.create({ data: { id: jobId, userId: user.id, fileId: file.id, task: 'image.thumbnail',
         sourceVersion: sourceVersion(file), status: 'completed', completedAt: new Date(), outputKey: objectKey, outputBytes: data.length } })
+      const verifiedModifiedAt = new Date('2025-01-01T00:00:00Z')
       const proof = await prisma.privateArtifact.create({ data: { userId: user.id, accountId: account.id, fileId: file.id,
-        objectKey, bytes: BigInt(data.length), digest, verifiedEtag: '"synthetic-etag"' } })
+        objectKey, bytes: BigInt(data.length), digest, verifiedEtag: '"synthetic-etag"', verifiedModifiedAt } })
       const port = await freePort()
       process.env.THUMBNAIL_REPLICA_PORT = String(port)
       process.env.THUMBNAIL_REPLICA_WORKERS = `${worker.id},${frameWorker.id}`
@@ -95,7 +96,9 @@ describe.skipIf(!testDatabase)('thumbnail replicas with disposable MySQL', () =>
         if (!matching) throw new Error('Unexpected synthetic object')
         const payload = matching[1]
         sourceReads++
-        return new Response(payload, { headers: { 'Content-Type': 'image/webp', 'Content-Length': String(payload.length), ETag: '"synthetic-etag"' } })
+        const generation = matching[0] === objectKey ? { ETag: '""', 'Last-Modified': verifiedModifiedAt.toUTCString() } :
+          { ETag: '"synthetic-etag"' }
+        return new Response(payload, { headers: { 'Content-Type': 'image/webp', 'Content-Length': String(payload.length), ...generation } })
       }, { preconnect: fetch.preconnect })
       hintReplica({ userId: user.id, kind: 'gallery', id: file.id })
       assert.equal(await copyReplicaOnce({ endpoint, token: workerToken, signal: new AbortController().signal, fetcher }), true)

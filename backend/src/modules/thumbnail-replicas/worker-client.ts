@@ -5,6 +5,8 @@ import { HTTP } from '../../utils/http-status.js'
 
 const MAX_BYTES = 8_388_608
 const MAX_ETAG = 1024
+const MAX_DATE_MS = 8_640_000_000_000_000
+const SECOND_MS = 1000
 const CLAIM_LIMIT = 32_768
 const TIMEOUT_MS = 30_000
 const IDLE_MS = 5_000
@@ -14,11 +16,13 @@ const PATH_WITH_BUCKET = 7
 const PATH_SEGMENTS = 6
 const hex = z.string().regex(/^[a-f0-9]{64}$/)
 const claimSchema = z.object({ job: z.object({ lease: hex, bytes: z.int().positive().max(MAX_BYTES), digest: hex,
-  url: z.string(), ifMatch: z.string().max(MAX_ETAG).regex(/^"[^"\x00-\x1f\x7f]+"$/).optional() }).nullable() })
+  url: z.string(), ifMatch: z.string().max(MAX_ETAG).regex(/^"[^"\x00-\x1f\x7f]+"$/).optional(),
+  verifiedModifiedMs: z.int().positive().max(MAX_DATE_MS).multipleOf(SECOND_MS).optional() }).nullable() })
 type Job = NonNullable<z.infer<typeof claimSchema>['job']>
 type CopyOptions = { endpoint: string; token: string; signal: AbortSignal; fetcher?: typeof fetch }
 type Stage = 'claim-transport' | 'claim-status' | 'claim-shape' | 'storage-transport' | 'storage-status' |
-  'source-mime' | 'source-encoding' | 'source-length' | 'source-etag' | 'source-digest' | 'copy-transport' | 'copy-status'
+  'source-mime' | 'source-encoding' | 'source-length' | 'source-etag' | 'source-modified' | 'source-digest' |
+  'copy-transport' | 'copy-status'
 
 class WorkerFailure extends Error {
   constructor(readonly stage: Stage, readonly status?: number) { super('Replica worker failure') }
@@ -141,15 +145,24 @@ function checkResponse(response: Response, { status, signal, stage }: { status: 
   }
 }
 
+function generationFailure(headers: Headers, job: Job): Stage | null {
+  const etag = headers.get('etag')
+  if (job.ifMatch === undefined || etag === null || etag === job.ifMatch) return null
+  if (etag !== '""') return 'source-etag'
+  // WHY: Some gateways lose the ETag after publication. The exact verified date and full digest must still match.
+  if (job.verifiedModifiedMs === undefined ||
+      headers.get('last-modified') !== new Date(job.verifiedModifiedMs).toUTCString()) return 'source-modified'
+  return null
+}
+
 function validateSource(response: Response, job: Job): void {
   const headers = response.headers
   const encoding = headers.get('content-encoding')
   const length = headers.get('content-length')
-  const etag = headers.get('etag')
   const stage = headers.get('content-type')?.toLowerCase() !== 'image/webp' ? 'source-mime' :
     encoding !== null && encoding.toLowerCase() !== 'identity' ? 'source-encoding' :
     length !== null && length !== String(job.bytes) ? 'source-length' :
-    job.ifMatch !== undefined && etag !== null && etag !== job.ifMatch ? 'source-etag' : null
+    generationFailure(headers, job)
   if (stage !== null) {
     discard(response)
     throw new WorkerFailure(stage)
@@ -168,8 +181,9 @@ async function claimJob({ endpoint, token, signal, fetcher }: Required<CopyOptio
 
 async function readSource(job: Job, { signal, fetcher }: Required<CopyOptions>): Promise<Uint8Array> {
   signal.throwIfAborted()
-  const response = await fetcher(job.url, { method: 'GET', headers: job.ifMatch === undefined ? {} : { 'If-Match': job.ifMatch },
-    credentials: 'omit', redirect: 'error', signal })
+  const response = await fetcher(job.url, { method: 'GET', headers: { 'Accept-Encoding': 'identity',
+    ...(job.ifMatch === undefined ? {} : { 'If-Match': job.ifMatch }) },
+    credentials: 'omit', decompress: false, redirect: 'error', signal })
   checkResponse(response, { status: HTTP.OK, signal, stage: 'storage-status' })
   validateSource(response, job)
   const bytes = await bounded(response, { limit: job.bytes, signal, overflow: 'source-length' })
