@@ -127,3 +127,29 @@ test('healthy video is compressed and attests the original and uploaded output',
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('worker repairs only a proven WebP envelope, without relying on MIME subtype', async () => {
+  const source = await sharp(await image('png')).webp({ lossless: true }).toBuffer()
+  const metadata = await sharp(await image('png')).withMetadata().webp().toBuffer()
+  const damaged = Buffer.from(metadata)
+  damaged.writeUInt32LE(123, 4)
+  assertPublished(await run(damaged, 'image/x-unknown'), damaged, true)
+  source.writeUInt32LE(123, 4)
+  const truncated = await run(source.subarray(0, -3), 'image/webp')
+  assert.equal(truncated.upload, undefined)
+})
+
+test('worker verifies a complete indexed AVI with a broken outer length', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'compression-avi-'))
+  try {
+    const path = join(root, 'fixture.avi')
+    await promisify(execFile)('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=2',
+      '-c:v', 'mjpeg', '-threads', '1', path])
+    const source = await readFile(path)
+    source.writeUInt32LE(1, 4)
+    assertPublished(await run(source, 'video/x-unknown'), source, true)
+    assert.equal((await run(source.subarray(0, -8), 'video/avi')).upload, undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

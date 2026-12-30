@@ -55,15 +55,21 @@ async function pageUsage(page: { Key?: string; Size?: number }[], accountId?: st
   return bytes
 }
 
-export async function measureS3Quota(config: S3BucketConfig & Pick<S3Config, 'quotaBytes'>, accountId?: string) {
+function nextPage(response: { NextContinuationToken?: string; IsTruncated?: boolean }, previous?: string) {
+  const next = response.NextContinuationToken
+  if ((response.IsTruncated && (next === undefined || next === '')) || (next !== undefined && next === previous)) throw new Error('Invalid storage pagination')
+  return next
+}
+
+export async function measureS3Quota(config: S3BucketConfig & Pick<S3Config, 'quotaBytes'>, { accountId, abortSignal }: { accountId?: string; abortSignal?: AbortSignal } = {}) {
   const { client, release } = acquireS3Client(config)
   let usedBytes = ZERO_BYTES
   try {
     let continuationToken: string | undefined
     do {
-      const response = await client.send(new ListObjectsV2Command({ Bucket: config.bucket, ContinuationToken: continuationToken }))
+      const response = await client.send(new ListObjectsV2Command({ Bucket: config.bucket, ContinuationToken: continuationToken }), { abortSignal })
       usedBytes += await pageUsage(response.Contents ?? [], accountId)
-      continuationToken = response.NextContinuationToken
+      continuationToken = nextPage(response, continuationToken)
     } while (continuationToken !== undefined && continuationToken !== '')
   } finally {
     release()
@@ -77,11 +83,11 @@ export async function measureS3Quota(config: S3BucketConfig & Pick<S3Config, 'qu
   }
 }
 
-export async function syncS3Quota(accountId: string) {
+export async function syncS3Quota(accountId: string, abortSignal?: AbortSignal) {
   const config = await getS3ConfigForAccount(accountId)
   const where = { connectedAccountId: accountId }
   const before = await prisma.storageAccount.findUnique({ where })
-  const quota = await measureS3Quota(config, accountId)
+  const quota = await measureS3Quota(config, { accountId, abortSignal })
   if (before) {
     /* WHY: Do not replace newer accounting with a LIST that started before another
        upload committed. Check counters as well as updatedAt (millisecond precision). */

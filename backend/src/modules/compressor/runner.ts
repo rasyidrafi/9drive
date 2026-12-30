@@ -1,3 +1,4 @@
+import { sourceHeader } from './source-header.js'
 import { AudioQualityError } from '../compression/validate-audio.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { validate, VideoQualityError } from '../compression/validate.js'
@@ -287,7 +288,7 @@ async function verifyCandidate({ job, signal, input, output, declaration, normal
     ? (job.task === IMAGE_TASK ? 'image/unknown' : 'video/unknown') : job.mimeType)
   const candidate = await localAsset(output, declaration.mimeType)
   try {
-    await validate({ source, output: candidate, expectedHash: declaration.sha256, signal, normalized })
+    await validate({ source: normalized ? await sourceHeader(source, signal) : source, output: candidate, expectedHash: declaration.sha256, signal, normalized })
     return { sourceDigest }
   } catch (error) {
     assertLease(signal)

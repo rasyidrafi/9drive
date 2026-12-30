@@ -1,3 +1,4 @@
+import { compressionTaskFor } from './source-type.js'
 import { requestVerification } from '../uploads/verification-admission.js'
 import type { File, Prisma } from '@prisma/client'
 import { attemptTiming, resetAttempt } from './attempt.js'
@@ -10,7 +11,6 @@ import type { CompressionTask } from './policy.js'
 
 export type CompressionMode = 'review' | 'replace'
 
-const mediaType = /^(image|video)\/[a-z0-9][a-z0-9.+_-]*$/
 const BYTES_PER_KIB = 1024n
 const BYTES_PER_MIB = BYTES_PER_KIB * BYTES_PER_KIB
 const EMPTY_FILE_BYTES = 0n
@@ -26,20 +26,6 @@ const sourceSelect = {
   id: true, userId: true, provider: true, connectedAccountId: true, providerFileId: true,
   name: true, checksum: true, mimeType: true, sizeBytes: true, status: true, deletedAt: true, compressedVersion: true,
 } satisfies Prisma.FileSelect
-
-// WHY: Queue the user's request while trusted content verification is still pending.
-const imageHint = /\.(?:jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp)$/i
-const videoHint = /\.(?:mp4|mov|m4v|webm|mkv|avi|mpe?g|mts|m2ts|3gp|3g2)$/i
-
-export function compressionTaskFor(mime: string, name = ''): CompressionTask | null {
-  const type = mime.split(';')[0].trim().toLowerCase()
-  if (type === 'application/octet-stream') {
-    if (imageHint.test(name)) return 'image.compress'
-    if (videoHint.test(name)) return 'video.compress'
-  }
-  if (!mediaType.test(type) || type.startsWith('image/svg')) return null
-  return type.startsWith('image/') ? 'image.compress' : 'video.compress'
-}
 
 function modeOf(value: unknown): CompressionMode {
   return value === 'replace-v2' ? 'replace' : defaults.mode
@@ -269,3 +255,5 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
     return true
   })
 }
+
+export { compressionTaskFor }

@@ -54,7 +54,7 @@ async function refreshS3Quotas() {
     try {
       // WHY: An existing foreground scan may predate this marker. Keep it for a later pass.
       if (quotaScanInProgress(marker.accountId)) continue
-      await coalesceQuotaScan(marker.accountId, async () => { await syncS3Quota(marker.accountId) })
+      await coalesceQuotaScan(marker.accountId, async () => { await syncS3Quota(marker.accountId, AbortSignal.timeout(JOURNAL_RETRY_MS)) })
       // WHY: A concurrent reconciliation can dirty the account again while LIST is in flight.
       await prisma.compressionQuotaRefresh.deleteMany({ where: { ...marker, nextCheck } })
     } catch {
@@ -63,7 +63,7 @@ async function refreshS3Quotas() {
   }
 }
 
-export async function maintainCompression() {
+async function expireLeases() {
   const now = new Date()
   const expired = await prisma.compressionJob.findMany({
     where: { status: 'leased', leaseExpiresAt: { lte: now } },
@@ -73,6 +73,10 @@ export async function maintainCompression() {
     await endAttempt(job, { code: 'LEASE_EXPIRED', outcome: 'retry', expired: true }).catch(
       () => undefined,
     )
+}
+
+async function maintainReviews() {
+  const now = new Date()
   const automatic = await prisma.compressionJob.findMany({
     where: { status: 'review', mode: 'replace-v2', availableAt: { lte: now },
       OR: [{ errorCode: null }, { errorCode: 'PUBLICATION_BLOCKED' }] },
@@ -110,6 +114,9 @@ export async function maintainCompression() {
       })
     })
   }
+}
+
+async function maintainObjects() {
   const rows = await prisma.compressionObject.findMany({
     where: { nextCheck: { lte: new Date() }, state: { notIn: ['retained'] } },
     take: 50,
@@ -125,26 +132,44 @@ export async function maintainCompression() {
         console.warn('[compression] Object reconciliation deferred.'),
       )
   }
-  await queueExpiringQuotas(now).catch(() => console.warn('[storage] Proactive quota refresh deferred.'))
+}
+
+async function maintainQuotas() {
+  await queueExpiringQuotas(new Date()).catch(() => console.warn('[storage] Proactive quota refresh deferred.'))
   await refreshS3Quotas()
 }
-export function startCompression() {
+
+// WHY: A slow provider must not stop lease expiry or spawn overlapping copies of the same task.
+function independentTask(name: string, run: () => Promise<unknown>) {
   let busy = false
-  const tick = async () => {
+  return async () => {
     if (busy) return
     busy = true
     try {
-      await maintainCompression()
-      await cleanPrivateArtifacts()
+      await run()
     } catch {
-      console.warn('[compression] Maintenance deferred.')
+      console.warn(`[compression] ${name} maintenance deferred.`)
     } finally {
       busy = false
     }
   }
-  setInterval(() => {
-    void tick()
-  }, MAINTENANCE_INTERVAL_MS).unref()
-  void tick()
+}
 
+const leases = independentTask('Lease', expireLeases)
+const reviews = independentTask('Review', maintainReviews)
+const objects = independentTask('Object', maintainObjects)
+const quotas = independentTask('Quota', maintainQuotas)
+const artifacts = independentTask('Artifact', cleanPrivateArtifacts)
+
+export async function maintainCompression() {
+  await Promise.all([leases(), reviews(), objects().then(quotas)])
+}
+
+export function startCompression() {
+  const tick = () => {
+    void maintainCompression()
+    void artifacts()
+  }
+  setInterval(tick, MAINTENANCE_INTERVAL_MS).unref()
+  tick()
 }

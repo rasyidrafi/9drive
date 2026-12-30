@@ -41,7 +41,11 @@ function fixture(accounts: string[]) {
     region: 'us-east-1', accessKeyIdEncrypted: key, secretAccessKeyEncrypted: key, quotaBytes: null }))
   stub(prisma.file, 'findFirst', async ({ where }) => files.find(file =>
     file.providerFileId === where.providerFileId && file.connectedAccountId === where.connectedAccountId))
-  stub(prisma.compressionJob, 'findMany', async () => [])
+  let leaseChecks = 0
+  stub(prisma.compressionJob, 'findMany', async ({ where }) => {
+    if (where.status === 'leased') leaseChecks++
+    return []
+  })
   stub(prisma.compressionJob, 'findUnique', async ({ where }) => ({ fileId: where.id,
     file: files.find(file => file.id === where.id), status: 'completed' }))
   stub(prisma.compressionObject, 'findMany', async ({ where }) => rows.filter(row => row.nextCheck <= where.nextCheck.lte))
@@ -101,7 +105,7 @@ function fixture(accounts: string[]) {
     if (ContinuationToken) await duringList?.()
     return ContinuationToken ? { Contents: [{ Size: 2 }] } : { Contents: [{ Size: 1 }], NextContinuationToken: 'second' }
   })
-  return { rows, markers, events, charges, candidates, onList: (fn?: typeof duringList) => { duringList = fn } }
+  return { rows, markers, events, charges, candidates, leaseChecks: () => leaseChecks, onList: (fn?: typeof duringList) => { duringList = fn } }
 }
 
 const scan = (account: string) => [`list:${account}:first`, `list:${account}:second`, `quota:${account}`]
@@ -181,3 +185,27 @@ test('concurrent upload admission joins the proactive scan without another LIST'
 })
 
 afterEach(() => { mock.restore() })
+
+
+test('lease checks continue on every tick while a quota request is stalled', async () => {
+  const { candidates, events, leaseChecks, onList } = fixture([])
+  candidates.set('slow', new Date(0))
+  const started = Promise.withResolvers<void>()
+  const unblock = Promise.withResolvers<void>()
+  onList(() => {
+    started.resolve()
+    return unblock.promise
+  })
+  const first = maintainCompression()
+  try {
+    await started.promise
+    await maintainCompression()
+    await maintainCompression()
+    assert.equal(leaseChecks(), 3)
+    assert.deepEqual(events, scan('slow').slice(0, 2))
+  } finally {
+    unblock.resolve()
+    await first
+  }
+  assert.deepEqual(events, scan('slow'))
+})

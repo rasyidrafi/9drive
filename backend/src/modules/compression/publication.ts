@@ -1,3 +1,4 @@
+import { compressionTaskFor } from './source-type.js'
 import { prepareFrameTransfer } from './frame-transfer.js'
 import { requestVerification } from '../uploads/verification-admission.js'
 import { validationFingerprint } from './worker-proof.js'
@@ -82,13 +83,20 @@ async function updateAnalysis(tx: Prisma.TransactionClient, { job, next, origina
 }) {
   const { file } = job
   const kind = job.task === 'video.compress' ? 'video/' : 'image/'
-  if (!file.mimeType.startsWith(kind) || !next.mimeType.startsWith(kind)) conflict()
+  if (compressionTaskFor(file.mimeType, file.name) !== job.task || !next.mimeType.startsWith(kind)) conflict()
   await retireAi({ tx, userId: job.userId, fileId: file.id, replacement: { before: file, after: next, original, output } })
 }
 
 function requireVerifiedCurrent(job: Job) {
   current(job)
   if (job.file.pendingSha256 !== null) conflict()
+}
+
+function requireProof(live: Job | null, { job, output, original, contentSha256 }: {
+  job: Job; output: ObjectInfo; original: ObjectInfo; contentSha256: string
+}): asserts live is Job {
+  if (!live || live.workerProof !== validationFingerprint(live, output.etag) || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
+    live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
 }
 
 async function replace(job: Job) {
@@ -99,8 +107,7 @@ async function replace(job: Job) {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
     const live = await tx.compressionJob.findFirst({ where: { id: job.id, userId: job.userId, file: { user: { status: 'active' } } }, include: includeFile })
-    if (!live || live.workerProof !== validationFingerprint(live, output.etag) || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
-      live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
+    requireProof(live, { job, output, original, contentSha256 })
     requireVerifiedCurrent(live)
     const file = live.file
     const name = await nameFor(tx, live)

@@ -9,7 +9,8 @@ const decoders = [decoderList, 'mpeg1video,mpeg2video,mpeg4,h263,h263p,flv,msmpe
   'mjpeg,mjpegb,jpeg2000,dvvideo,prores,dnxhd,rawvideo,ffv1,huffyuv,rv30,rv40,png,qtrle,cfhd,tscc,indeo5,camstudio,zlib',
   'ac3,eac3,dca,mp2,mp2float,vorbis,libvorbis,wmav1,wmav2,wmapro,aac_latm,amrnb,amrwb,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_u8,pcm_mulaw,pcm_alaw,adpcm_ima_wav'].join(',')
 export const maxReport = 1_048_576
-export const input = ['-v', 'error', '-max_alloc', '67108864', '-protocol_whitelist', 'pipe', '-format_whitelist', demuxers,
+// WHY: Synthesize absent presentation timestamps from decode order without discarding corrupt packets.
+export const input = ['-fflags', '+genpts', '-v', 'error', '-max_alloc', '67108864', '-protocol_whitelist', 'pipe', '-format_whitelist', demuxers,
   '-codec_whitelist', decoders, '-max_streams', '32', '-threads', '2', '-max_pixels', '35389440', '-i', 'pipe:0']
 export const streams = 'stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,nb_read_packets,nb_read_frames:stream_disposition=attached_pic:format=duration'
 const scale = "scale=w='min(iw,if(gte(iw,ih),3840,2160))':h='min(ih,if(gte(iw,ih),2160,3840))':force_original_aspect_ratio=decrease:force_divisible_by=2"

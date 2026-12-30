@@ -1,3 +1,4 @@
+import { sourceHeader } from './source-header.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { createReadStream } from 'node:fs'
 import { lstat, writeFile } from 'node:fs/promises'
@@ -68,7 +69,9 @@ export function bestEffort(kind: 'image' | 'video', settings: VideoSettings = de
     if (source.size > limit) return 'unsupported'
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(videoTimeoutMs)])
     try {
-      return await convert(source, { ...options, signal, settings })
+      const view = await sourceHeader(source, signal)
+      if (view !== source) options.onRemux?.(0)
+      return await convert(view, { ...options, signal, settings })
     } catch (error) {
       signal.throwIfAborted()
       options.onSkip?.(normalizationFailureDetail(error))
