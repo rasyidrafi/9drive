@@ -10,9 +10,16 @@ import { withS3 } from './s3-object.js'
 import { conflict, current, inspectVersion, provider, type Job } from './provider.js'
 import { hasValue, leaseWhere, reserveSpace } from './transfer.js'
 import { uploadedPart } from '../s3/uploaded-part.js'
-import { clipLimit, isClipBytes } from '../compressor/client-protocol.js'
+// WHY: The byte bound is shared with the worker client pre-flight check (compressor/client-protocol re-exports these from failure-codes).
+export const clipLimit = 4_194_304
+const CLIP_MIN_BYTES = 32
+const FTYP_OFFSET = 4
+const FTYP = 'ftyp'
 
-export { clipLimit, isClipBytes }
+export function isClipBytes(bytes: unknown): bytes is Buffer {
+  return Buffer.isBuffer(bytes) && bytes.length >= CLIP_MIN_BYTES && bytes.length <= clipLimit &&
+    bytes.toString('latin1', FTYP_OFFSET, FTYP_OFFSET + FTYP.length) === FTYP
+}
 export const clipMime = 'video/mp4'
 const KEY_LENGTH = 36
 const RETRY_MS = 120_000
@@ -55,8 +62,6 @@ function clipSession(row: CompressionObject): ClipSession {
       typeof offset !== 'string' || !Array.isArray(parts)) conflict()
   return { id, upload, offset, parts }
 }
-
-const CLIP_MIN_BYTES = 32
 
 export async function planClip(job: Job, { side, sizeBytes }: { side: ClipSide; sizeBytes: bigint }) {
   if (sizeBytes < BigInt(CLIP_MIN_BYTES) || sizeBytes > BigInt(clipLimit)) conflict()

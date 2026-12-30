@@ -2,6 +2,9 @@ import { workerCapacityCode } from '../workers/capacity.js'
 import { isProfileId } from '../compression/profile-id.js'
 import type { SkipDetail } from '../compression/skip.js'
 import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
+import { FAILURE_CODES, isFailureCode, clipLimit, isClipBytes, type CompressionFailureCode } from '../compression/failure-codes.js'
+
+export { FAILURE_CODES, isFailureCode, clipLimit, isClipBytes, type CompressionFailureCode }
 
 const MAX_JSON_BYTES = 65_536
 const MAX_CHUNK_BYTES = 67_108_864
@@ -35,26 +38,7 @@ export type UploadOutputOptions = OpenOutputOptions & { filePath: string; onByte
 export type UploadClipOptions = { job: CompressionJob; side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }
 export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED' | 'INSUFFICIENT_DISK_SPACE' | 'WORKER_CAPACITY'
 
-// WHY: The fail wire contract carries only stable codes. LEASE_LOST is never reported (the scheduler owns lease recovery), and WORKER_FAILED is the documented fallback for old workers that send no code.
-export type CompressionFailureCode = Exclude<CompressionWorkerErrorCode, 'LEASE_LOST'> | 'WORKER_FAILED'
-export const FAILURE_CODES = ['INVALID_JOB', 'INVALID_OUTPUT', 'INPUT_UNAVAILABLE', 'OUTPUT_FAILED', 'INSUFFICIENT_DISK_SPACE', 'WORKER_CAPACITY', 'WORKER_FAILED'] as const satisfies readonly CompressionFailureCode[]
-
-export function isFailureCode(value: unknown): value is CompressionFailureCode {
-  return typeof value === 'string' && (FAILURE_CODES as readonly string[]).includes(value)
-}
-
 export type FailOptions = { job: CompressionJob; signal: AbortSignal; code?: CompressionFailureCode }
-
-// WHY: The review-clip byte bound is shared by the worker client (pre-flight) and the API clip planner; both enforce it before any S3 traffic.
-export const clipLimit = 4_194_304
-const CLIP_MIN_BYTES = 32
-const FTYP_OFFSET = 4
-const FTYP = 'ftyp'
-
-export function isClipBytes(bytes: unknown): bytes is Buffer {
-  return Buffer.isBuffer(bytes) && bytes.length >= CLIP_MIN_BYTES && bytes.length <= clipLimit &&
-    bytes.toString('latin1', FTYP_OFFSET, FTYP_OFFSET + FTYP.length) === FTYP
-}
 
 export class CompressionWorkerError extends Error {
   constructor(public readonly code: CompressionWorkerErrorCode, public readonly status?: number) {
