@@ -9,7 +9,7 @@ import {
 } from 'react'
 import MediaControls from './MediaControls'
 import { AnimationSurface } from './animation-surface'
-import { FrameStepButtons, LoopButton } from './video-player-frame-controls'
+import { LoopButton } from './video-player-frame-controls'
 import { useAnimationPlayer } from './animation-playback'
 import type { AnimationFrame } from './animation-decode'
 import { DetectionMarkers, TimedOverlay, useTimedDetections } from './timed-detections'
@@ -145,7 +145,6 @@ export function AnimationPlayer(props: AnimationPlayerProps) {
               <TimedOverlay timestampMs={frameStartMs} />
             </div>}>
             <LoopButton loop={loop} onToggle={() => player.setLoop(!loop)} />
-            <FrameStepButtons disabled={!frameReady} step={player.step} />
           </MediaControls>
         </div>
       </section>

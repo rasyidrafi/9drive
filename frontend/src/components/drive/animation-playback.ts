@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   animationDurationMs,
   animationFrameAt,
-  animationFrameStart,
   loadAnimationClip,
   releaseAnimationFrames,
   type AnimationClip,
@@ -23,8 +22,6 @@ export type AnimationPlayerState = {
   loop: boolean
   play: () => void
   pause: () => void
-  step: (direction: -1 | 1) => void
-  seekToFrame: (frame: number) => void
   seekToTime: (timeMs: number) => void
   setRate: (rate: number) => void
   setLoop: (loop: boolean) => void
@@ -191,22 +188,6 @@ export function useAnimationPlayer(options: AnimationClipOptions): AnimationPlay
   const decoded = useDecodedFrame(clip, clip === undefined ? undefined : animationFrameAt(clip, timeMs))
   const frame = decoded.frame
   useReportDecodeStatus(decodeStatus, decoded)
-  const seekToFrame = useCallback(
-    (position: number) => {
-      if (clip === undefined) return
-      const target = animationFrameStart(clip, position)
-      if (target !== undefined) seekToTime(target)
-    },
-    [clip, seekToTime],
-  )
-  const step = useCallback(
-    (direction: -1 | 1) => {
-      if (clip === undefined || frame === undefined) return
-      setPlaying(false)
-      seekToFrame(Math.max(0, Math.min(clip.frames.length - 1, frame.index + direction)))
-    },
-    [clip, frame, seekToFrame],
-  )
   const play = useCallback(() => {
     if (durationMs > 0 && !playing && timeMs >= durationMs) seekToTime(0)
     setPlaying(true)
@@ -230,8 +211,6 @@ export function useAnimationPlayer(options: AnimationClipOptions): AnimationPlay
     loop,
     play,
     pause,
-    step,
-    seekToFrame,
     seekToTime,
     setRate: changeRate,
     setLoop: changeLoop,

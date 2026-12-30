@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { createPortal } from 'react-dom'
 import { Check } from 'lucide-react'
 import { DetectionMarkers, TimedOverlay, useTimedDetections } from './timed-detections'
-import { containedVideoRect, defaultFrameSeconds, frameInterval, frameStepTarget } from './video-player-frames'
+import { containedVideoRect } from './video-player-frames'
 
 type Rect = NonNullable<ReturnType<typeof containedVideoRect>>
 type Frame = { host: HTMLElement; source: string; timestampMs: number }
@@ -10,28 +10,22 @@ const msPerSecond = 1000
 
 function watchFrames({ video, present, clear }: {
   video: HTMLVideoElement
-  present: (frame: VideoFrameCallbackMetadata, interval?: number) => void
+  present: (frame: VideoFrameCallbackMetadata) => void
   clear: () => void
 }) {
   if (typeof video.requestVideoFrameCallback !== 'function' || typeof video.cancelVideoFrameCallback !== 'function') return
   const cancel = video.cancelVideoFrameCallback.bind(video)
-  let previous: VideoFrameCallbackMetadata | undefined
   let handle: number
   function next(_now: DOMHighResTimeStamp, frame: VideoFrameCallbackMetadata) {
     handle = video.requestVideoFrameCallback(next)
     if (video.seeking) return
-    present(frame, frameInterval(previous, frame))
-    previous = frame
-  }
-  function reset() {
-    previous = undefined
-    clear()
+    present(frame)
   }
   handle = video.requestVideoFrameCallback(next)
   const events = ['seeking', 'emptied', 'loadstart']
-  events.forEach(event => video.addEventListener(event, reset))
+  events.forEach(event => video.addEventListener(event, clear))
   return () => {
-    events.forEach(event => video.removeEventListener(event, reset))
+    events.forEach(event => video.removeEventListener(event, clear))
     cancel(handle)
   }
 }
@@ -108,14 +102,10 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
   const presentPaused = useRef<(() => void) | null>(null)
   const clearFrame = useCallback(() => setFrame(undefined), [])
   const [surface, setSurface] = useState<{ rect?: Rect; duration: number; source: string }>()
-  const interval = useRef(defaultFrameSeconds)
-  const mediaTime = useRef<number | undefined>(undefined)
   useEffect(() => {
     const video = nativeRef.current
     const host = video?.parentElement
     if (!video || !host) return
-    interval.current = defaultFrameSeconds
-    mediaTime.current = undefined
     const unobserve = observeVideo(video, size => {
       const rect = containedVideoRect({ ...size, videoWidth: video.videoWidth, videoHeight: video.videoHeight })
       setSurface({ source, rect, duration: video.duration })
@@ -123,7 +113,6 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
     let pausedSeek = false
     let hasOverlay = true
     const clear = () => {
-      mediaTime.current = undefined
       pausedSeek = false
       if (hasOverlay) setFrame(undefined)
       hasOverlay = false
@@ -134,7 +123,6 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
         hasOverlay = true
         setFrame({ host, source, timestampMs })
       } else if (hasOverlay) clear()
-      mediaTime.current = seconds
     }
     // WHY: A paused seek may complete without another video frame callback.
     const onSeeked = () => {
@@ -143,8 +131,7 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
         present(video.currentTime)
       }
     }
-    const track = () => watchFrames({ video, clear, present: (metadata, seconds) => {
-      if (seconds !== undefined) interval.current = seconds
+    const track = () => watchFrames({ video, clear, present: (metadata) => {
       // WHY: A decoded frame can start just before the requested millisecond. Keep the paused playhead authoritative.
       present(pausedSeek && video.paused ? video.currentTime : metadata.mediaTime)
     } })
@@ -162,20 +149,10 @@ function usePresentedVideo({ nativeRef, source, timestamps }: {
       video.removeEventListener('playing', clear)
     }
   }, [nativeRef, source, timestamps])
-  function step(direction: -1 | 1) {
-    const element = nativeRef.current
-    if (!element) return
-    element.pause()
-    const target = frameStepTarget({ time: mediaTime.current ?? element.currentTime, duration: element.duration, interval: interval.current, direction })
-    if (target === undefined || target === element.currentTime) return
-    try { element.currentTime = target } catch { return }
-    mediaTime.current = undefined
-    setFrame(undefined)
-  }
   return {
     frame: frame?.source === source ? frame : undefined,
     surface: surface?.source === source ? surface : undefined,
-    step, clearFrame, presentPaused,
+    clearFrame, presentPaused,
   }
 }
 
@@ -186,13 +163,13 @@ export function useVideoFrameControls({ nativeRef, source, handled }: {
 }) {
   const { markers, seek } = useTimedDetections()
   const timestamps = useMemo(() => new Set(markers.filter(box => box.isFace).map(box => box.timestampMs)), [markers])
-  const { frame, surface, step, clearFrame, presentPaused } = usePresentedVideo({ nativeRef, source, timestamps })
+  const { frame, surface, clearFrame, presentPaused } = usePresentedVideo({ nativeRef, source, timestamps })
   useDetectionSeek({ nativeRef, source, seek, handled, clear: clearFrame, presentPaused })
   const duration = surface?.duration ?? 0
   const durationMs = Number.isFinite(duration) && duration > 0 ? duration * msPerSecond : 0
   const overlay = surface?.rect && frame && <VideoFrameOverlay frame={frame} rect={surface.rect} />
   const timeline = timestamps.size > 0 && durationMs > 0 && <VideoDetectionTimeline durationMs={durationMs} frame={frame} />
-  return { overlay, timeline, steps: <FrameStepButtons disabled={durationMs <= 0} step={step} /> }
+  return { overlay, timeline }
 }
 
 function VideoFrameOverlay({ frame, rect }: { frame: Frame; rect: Rect }) {
@@ -206,13 +183,6 @@ function VideoDetectionTimeline({ durationMs, frame }: { durationMs: number; fra
     onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     <DetectionMarkers durationMs={durationMs} currentMs={frame?.timestampMs} />
   </div>
-}
-
-export function FrameStepButtons({ disabled, step }: { disabled: boolean; step: (direction: -1 | 1) => void }) {
-  return <>
-    <button type="button" disabled={disabled} title="Step back approximately one frame" onClick={() => step(-1)}>Previous frame</button>
-    <button type="button" disabled={disabled} title="Step forward approximately one frame" onClick={() => step(1)}>Next frame</button>
-  </>
 }
 
 export function LoopButton({ loop, onToggle }: { loop: boolean; onToggle: () => void }) {

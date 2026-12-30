@@ -73,7 +73,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
       {hasText(storyboard) && <track key={storyboard} src={storyboard} kind="metadata" label="thumbnails" default />}
     </video>{frames.overlay}</div>
     {frames.timeline}
-    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}{frames.steps}
+    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}
       {thumbnailAction && thumbnailActionLabels.map(([action, label]) =>
         <button type="button" key={action} onClick={() => thumbnailAction(action)}>{label}</button>)}
     </div>
@@ -82,7 +82,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
     subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}
     overlay={frames.overlay} timeline={frames.timeline}>
     {levels.length > 0 && <QualitySelect levels={levels} quality={quality} hlsRef={hlsRef} onQuality={setQuality} />}
-    {props.tools}{frames.steps}
+    {props.tools}
   </MediaControls>
 }
 

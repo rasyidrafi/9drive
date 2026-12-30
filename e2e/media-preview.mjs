@@ -642,7 +642,6 @@ for (const extension of ['gif', 'webp']) {
     const pause = skin.locator('.media-play-button:not(.video-controls-center-play)').last()
     await skin.locator('.folio-video-actions [aria-label=Settings]').click()
     await skin.getByRole('button', { name: 'Use this frame as thumbnail' }).waitFor()
-    await skin.getByRole('button', { name: 'Next frame' }).click()
     await page.keyboard.press('Escape')
     await pause.click()
     await pause.waitFor()

@@ -248,20 +248,11 @@ test('Show at zero and repeated marker clicks reveal the first frame after a bro
   } finally { globalThis.ResizeObserver = original }
 })
 
-test('frame step buttons pause and seek in both directions', async () => {
+test('frame step buttons are not offered', async () => {
   await render({ src: '/preview/movie', title: 'Movie.mp4' })
-  const element = video()
-  mockPause(element)
-  position(10, false)
-  await act(async () => element.dispatchEvent(new window.Event('durationchange')))
-  const button = label => [...container.querySelectorAll('button')].find(node => node.textContent === label)
-  const next = button('Next frame')
-  assert.equal(next.disabled, false)
-  await act(async () => next.click())
-  assert.equal(element.paused, true)
-  assert.equal(element.currentTime, 10 + 1 / 30)
-  await act(async () => button('Previous frame').click())
-  assert.equal(element.currentTime, 10)
+  const labels = [...container.querySelectorAll('button')].map(node => node.textContent)
+  assert.ok(!labels.includes('Previous frame'))
+  assert.ok(!labels.includes('Next frame'))
 })
 
 test('prefers HLS, lazily supplies the local HLS engine, and downloads the original', async () => {

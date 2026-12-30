@@ -37,7 +37,6 @@ function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction, capt
     {frames.timeline}
     <div className="folio-video-tools">
       <LoopButton loop={loop} onToggle={() => setLoop(value => !value)} />
-      {frames.steps}
       {thumbnailAction && thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => thumbnailAction(action)}>{label}</button>)}
     </div>
     {failed && <div className="shared-video-error" role="alert">Unable to play this video. <button type="button" onClick={() => void retry()}>Retry</button></div>}

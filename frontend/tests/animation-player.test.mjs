@@ -426,7 +426,7 @@ test('seeking pauses, steps frames, and timed detections seek the head', async (
   } finally { fakes.restore() }
 })
 
-test('frame step and loop controls toggle player state', async () => {
+test('loop control toggles player state without frame step buttons', async () => {
   const fakes = installFakes()
   try {
     await render({
@@ -434,8 +434,9 @@ test('frame step and loop controls toggle player state', async () => {
       onAnimated: () => {}, onThumbnailAction: () => {}, captureRef: { current: null },
     })
     await act(async () => button('Settings').click())
-    await act(async () => button('Next frame').click())
-    assert.ok(button('Play'))
+    const labels = [...container.querySelectorAll('button')].map(node => node.textContent.trim())
+    assert.ok(!labels.includes('Previous frame'))
+    assert.ok(!labels.includes('Next frame'))
     await act(async () => button('Loop video').click())
     assert.equal(button('Loop video').getAttribute('aria-checked'), 'false')
   } finally { fakes.restore() }

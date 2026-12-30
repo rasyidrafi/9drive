@@ -254,8 +254,3 @@ export function animationFrameAt(clip: AnimationClip, timeMs: number): Animation
   }
   return current
 }
-
-export function animationFrameStart(clip: AnimationClip, position: number): number | undefined {
-  const clamped = Math.max(0, Math.min(position, clip.frames.length - 1))
-  return clip.frames.at(clamped)?.startMs
-}
