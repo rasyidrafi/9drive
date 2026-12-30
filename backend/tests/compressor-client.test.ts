@@ -238,7 +238,7 @@ test('complete reports lease loss separately from transient output failures', as
       assert.deepEqual(JSON.parse((await body(req)).toString()), { action: 'verify' })
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         url: 'https://storage.invalid/key?X-Amz-Signature=fixture&X-Amz-SignedHeaders=host%3Bif-match',
-        etag: 'version', sizeBytes: '4', sha256: proof.outputDigest,
+        etag: '"version"', sizeBytes: '4', sha256: proof.outputDigest,
       }))
       return
     }
@@ -252,7 +252,7 @@ test('complete reports lease loss separately from transient output failures', as
   const client = new CompressionWorkerClient(fixture.url, credential)
   const originalFetch = globalThis.fetch
   spyOnFetch(async (input, init) => String(input).startsWith('https://storage.invalid/')
-    ? new Response('data', { headers: { etag: 'version' } }) : await originalFetch(input, init))
+    ? new Response('data', { headers: { etag: '"version"' } }) : await originalFetch(input, init))
   const signal = new AbortController().signal
   await client.complete(proof, signal)
   status = 409
@@ -277,7 +277,7 @@ test('direct compression isolates credentials and refuses relay fallback when S3
       storageHeaders.push(headers)
       actions.push(`storage:${init?.method ?? 'GET'}:${init?.redirect}`)
       if (unsupported) return new Response(null, { status: 403 })
-      return new Response('data', { headers: { etag: 'version', 'content-length': '4' } })
+      return new Response('data', { headers: { etag: '"version"', 'content-length': '4' } })
     }
     assert.equal(headers.get('authorization'), `Bearer ${credential}`)
     if (url.pathname.endsWith('/claim')) return Response.json({ job: job({ directS3: true, sizeBytes: '4' }) })
@@ -285,7 +285,7 @@ test('direct compression isolates credentials and refuses relay fallback when S3
     if (url.pathname.endsWith('/direct')) {
       const { action } = JSON.parse(String(init?.body))
       actions.push(action)
-      return Response.json(action === 'ack' ? { offset: '2' } : { url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: 'version' })
+      return Response.json(action === 'ack' ? { offset: '2' } : { url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: '"version"' })
     }
     actions.push(`relay:${init?.method}`)
     if (init?.method === 'GET') return new Response('copy', { headers: { 'content-length': '4' } })
@@ -310,7 +310,7 @@ test('direct compression isolates credentials and refuses relay fallback when S3
   }
   assert.deepEqual(actions, ['input', 'storage:GET:error', 'part', 'storage:PUT:error', 'ack',
     'input', 'storage:GET:error', 'part', 'storage:PUT:error'])
-  assert.equal(storageHeaders[0].get('if-match'), 'version')
+  assert.equal(storageHeaders[0].get('if-match'), '"version"')
   for (const headers of storageHeaders) {
     assert.equal(headers.has('authorization'), false)
     assert.equal(headers.has('x-worker-lease'), false)
@@ -321,12 +321,12 @@ test('direct input rejects unsafe tickets and mismatched object versions without
   const dir = await temporary()
   const client = new CompressionWorkerClient('https://api.invalid/worker/v2/compression', credential)
   const signal = new AbortController().signal
-  let ticket = { url: 'http://storage.invalid/key?X-Amz-Signature=fixture', etag: 'expected' }
+  let ticket = { url: 'http://storage.invalid/key?X-Amz-Signature=fixture', etag: '"expected"' }
   let storageCalls = 0
   const fetchMock = spyOnFetch(async input => {
     if (new URL(String(input)).host === 'api.invalid') return Response.json(ticket)
     storageCalls++
-    return new Response('data', { headers: { etag: 'different', 'content-length': '4' } })
+    return new Response('data', { headers: { etag: '"different"', 'content-length': '4' } })
   })
   onTestFinished(() => fetchMock.mockRestore())
   const destination = join(dir, 'input')
@@ -349,10 +349,10 @@ test('direct input checks declared length and encoding and removes partial files
   let mode: 'short' | 'long' | 'encoded' = 'short'
   const fetchMock = spyOnFetch(async input => {
     if (new URL(String(input)).host === 'api.invalid') {
-      return Response.json({ url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: 'version' })
+      return Response.json({ url: 'https://storage.invalid/key?X-Amz-Signature=fixture', etag: '"version"' })
     }
     const data = mode === 'short' ? 'abc' : 'abcde'
-    return new Response(data, { headers: { etag: 'version', ...(mode === 'encoded' ? { 'content-encoding': 'gzip' } : {}) } })
+    return new Response(data, { headers: { etag: '"version"', ...(mode === 'encoded' ? { 'content-encoding': 'gzip' } : {}) } })
   })
   onTestFinished(() => fetchMock.mockRestore())
   for (const next of ['short', 'long', 'encoded'] as const) {

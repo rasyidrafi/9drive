@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import sharp from 'sharp'
 import type { CompressionJob } from '../src/modules/compressor/client.js'
 import {
   processCompressionJob,
@@ -76,16 +77,6 @@ function within<T>(promise: Promise<T>, timeout = 2_000): Promise<T> {
       },
     )
   })
-}
-
-function compressionJob(id: string): CompressionJob {
-  return {
-    id,
-    task: 'image.compress',
-    mimeType: 'image/png',
-    sizeBytes: '1000',
-    leaseToken: `lease-${id}`,
-  }
 }
 
 test('missing budget settings is a no-op and does not create files', async () => {
@@ -319,6 +310,26 @@ test('explicit task costs override built-in estimates', async () => {
   assert.deepEqual(await readdir(dir), [])
 })
 
+// WHY: Strip pHYs (density) like compressor-client-runner.test.ts: a raw sharp PNG carries density,
+// WHY: and validate() then demands an equivalent EXIF density on the WebP output, failing the job.
+const compressionFixturePng = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#b06432' } }).png({ compressionLevel: 0 }).toBuffer()
+const compressionFixtureSource = (() => {
+  const chunks = [compressionFixturePng.subarray(0, 8)]
+  for (let pos = 8; pos < compressionFixturePng.length;) {
+    const end = pos + 12 + compressionFixturePng.readUInt32BE(pos)
+    if (compressionFixturePng.toString('ascii', pos + 4, pos + 8) !== 'pHYs') chunks.push(compressionFixturePng.subarray(pos, end))
+    pos = end
+  }
+  return Buffer.concat(chunks)
+})()
+const compressionFixtureJob = (id: string): CompressionJob => ({
+  id,
+  task: 'image.compress',
+  mimeType: 'image/png',
+  sizeBytes: String(compressionFixtureSource.length),
+  leaseToken: `lease-${id}`,
+})
+
 test('compressor runner holds the host slot and renews the lease while waiting', async () => {
   const budgetDir = await budgetDirectory({
     WORKER_BUDGET_CPU: '1',
@@ -330,15 +341,17 @@ test('compressor runner holds the host slot and renews the lease while waiting',
   const startedA = Promise.withResolvers<void>()
   const finishA = Promise.withResolvers<void>()
   let startedB = false
+  let engineCalls = 0
   const engine: CompressionEngine = async (input, { output }) => {
-    const id = await readFile(input, 'utf8')
-    if (id === 'job-a') {
+    engineCalls++
+    if (engineCalls === 1) {
       startedA.resolve()
       await finishA.promise
     } else {
       startedB = true
     }
-    await writeFile(output, Buffer.alloc(100))
+    const webp = await sharp(input).webp({ lossless: true }).toBuffer()
+    await writeFile(output, webp)
     return 'encoded'
   }
   const calls = { renewed: [] as string[], failed: [] as string[], completed: [] as string[] }
@@ -348,8 +361,8 @@ test('compressor runner holds the host slot and renews the lease while waiting',
     renew: async job => {
       calls.renewed.push(job.id)
     },
-    downloadInput: async ({ job, destination }) => {
-      await writeFile(destination, job.id)
+    downloadInput: async ({ destination }) => {
+      await writeFile(destination, compressionFixtureSource)
     },
     skip: async () => undefined,
     fail: async ({ job }) => {
@@ -363,13 +376,13 @@ test('compressor runner holds the host slot and renews the lease while waiting',
     },
   }
   const processingA = processCompressionJob(client, {
-    job: compressionJob('job-a'),
+    job: compressionFixtureJob('job-a'),
     signal: new AbortController().signal,
     options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
   })
   await within(startedA.promise)
   const processingB = processCompressionJob(client, {
-    job: compressionJob('job-b'),
+    job: compressionFixtureJob('job-b'),
     signal: new AbortController().signal,
     options: { workRoot, engines: { image: engine }, renewIntervalMs: 5 },
   })
