@@ -1,3 +1,4 @@
+import { decodeClock, verifyVariableClock } from '../src/modules/compression/movie-clock.js'
 import { describe, expect, test } from 'bun:test'
 import { assertCompleteMovie } from '../src/modules/compression/movie-completeness.js'
 
@@ -67,4 +68,35 @@ describe('movie completeness', () => {
     nonVideo.write('soun', nonVideo.indexOf('hdlr') + 12, 'latin1')
     expect(() => assertCompleteMovie(nonVideo, { start: 100n, end: 107n })).toThrow()
   })
+})
+
+test('a wrapped nanosecond clock must agree with every sample and the narrow headers', () => {
+  const base = movie()
+  const track = base.indexOf('trak') - 4
+  const media = base.indexOf('mdia') - 4
+  const ticks = 6_000_000_000
+  const wrapped = ticks % 2 ** 32
+  const ms = Math.floor(wrapped / 1_000_000)
+  const edit = box('edts', fullTable('elst', 1, ms, 0, 0x10000))
+  const data = Buffer.concat([base.subarray(0, media), edit, base.subarray(media)])
+  data.writeUInt32BE(base.readUInt32BE(track) + edit.length, track)
+  data.writeUInt32BE(ms + 1, data.indexOf('mvhd') + 20)
+  data.writeUInt32BE(ms, data.indexOf('tkhd') + 24)
+  data.writeUInt32BE(1_000_000_000, data.indexOf('mdhd') + 16)
+  data.writeUInt32BE(wrapped, data.indexOf('mdhd') + 20)
+  data.writeUInt32BE(ticks / 2, data.indexOf('stts') + 16)
+  const view = decodeClock(Buffer.from(data))
+  expect(view.length).toBe(data.length + 12)
+  expect(view.readBigUInt64BE(view.indexOf('mdhd') + 28)).toBe(BigInt(ticks))
+  expect(() => assertCompleteMovie(view, { start: 100n, end: 107n })).not.toThrow()
+  data.writeUInt32BE(wrapped + 1, data.indexOf('mdhd') + 20)
+  expect(() => decodeClock(data)).toThrow()
+})
+
+test('variable-rate presentation permits a tick of jitter but rejects missing or duplicate timestamps', () => {
+  const timing = { samples: 3, scale: 16_576n, start: 0n, stts: u32(0, 3, 1, 768, 1, 767, 1, 768) }
+  const check = (shift: number) => verifyVariableClock({ ...timing, offsets: u32(0, 3, 1, 0, 1, shift, 1, 0) })
+  expect(() => check(1)).not.toThrow()
+  expect(() => check(767)).toThrow()
+  expect(() => check(100)).toThrow()
 })

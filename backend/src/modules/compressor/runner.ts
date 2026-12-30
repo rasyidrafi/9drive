@@ -1,9 +1,10 @@
+import { AudioQualityError } from '../compression/validate-audio.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { validate, VideoQualityError } from '../compression/validate.js'
 import { bestEffort, localAsset } from './normalize.js'
 import { supportsCompression } from '../compression/capabilities.js'
 import type { SkipDetail } from '../compression/skip.js'
-import { acceptsOutput, type OutputMime, maxImageInputBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { acceptsOutput, type OutputMime, maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
 import { acquireHostSlot, type HostSlotRelease } from '../workers/host-budget.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -223,7 +224,8 @@ async function runEngine(context: EngineContext) {
   const engineOptions = { output, signal, onSkip: (code: SkipDetail) => { detail = code },
     onRemux: (bytes: number) => { repair.inline = true; report.remuxed(bytes) },
     onProgress: (value: EncodeProgress | undefined) => { report.begin({ name: 'encoding' }); report.latest = value } }
-  if (task === IMAGE_TASK && (await missingPngEnd(input) || await hasIncompleteGif(input, signal))) {
+  if (task === IMAGE_TASK) repair.inline = await missingPngEnd(input)
+  if ((repair.inline && BigInt(job.sizeBytes) > maxBufferedImageBytes) || (task === IMAGE_TASK && await hasIncompleteGif(input, signal))) {
     return { result: 'unsupported' as const, detail: 'DECODE_FAILED' as const, repaired: false }
   }
   let result = await engine(input, engineOptions)
@@ -235,13 +237,22 @@ type EngineAttempt = Awaited<ReturnType<typeof runEngine>>
 
 type AttemptContext = EncodeJob & { input: string; output: string; attempt: EngineAttempt; higherQuality?: boolean }
 
-async function retryQuality(client: CompressionWorkerClientLike, context: AttemptContext) {
+async function retryQuality(client: CompressionWorkerClientLike, context: AttemptContext & { audioRetry?: boolean }) {
   const { attempt, output, signal, report } = context
   await rm(output, { force: true })
   report.begin({ name: 'encoding' })
-  const retry = await context.engine(context.input, { output, signal, higherQuality: true,
+  const engine = context.audioRetry ? bestEffort('video', { encoder: 'libx264', preset: 'veryfast', crf: 26, threads: 2, preserveAac: true }) : context.engine
+  const retry = await engine(context.input, { output, signal, higherQuality: !context.audioRetry,
     onProgress: value => { report.latest = value }, onSkip: code => { attempt.detail = code } })
   return await finishAttempt(client, { ...context, higherQuality: true, attempt: { ...attempt, result: retry } })
+}
+
+async function retryRejected(client: CompressionWorkerClientLike, { context, verification }: {
+  context: AttemptContext; verification: { validationError: unknown }
+}) {
+  if (verification.validationError instanceof AudioQualityError) return await retryQuality(client, { ...context, audioRetry: true })
+  if (verification.validationError instanceof VideoQualityError) return await retryQuality(client, context)
+  return verification
 }
 
 async function finishAttempt(client: CompressionWorkerClientLike, context: AttemptContext): Promise<{ validationError: unknown } | null> {
@@ -261,9 +272,7 @@ async function finishAttempt(client: CompressionWorkerClientLike, context: Attem
   const normalized = result !== 'encoded'
   const verification = await verifyCandidate({ job, signal, input, output, declaration, normalized })
   if ('validationError' in verification) {
-    if (verification.validationError instanceof VideoQualityError && normalized && !context.higherQuality) {
-      return await retryQuality(client, context)
-    }
+    if (normalized && !context.higherQuality) return await retryRejected(client, { context, verification })
     return verification
   }
   await publishOutput(client, { ...context, declaration, normalized, sourceDigest: verification.sourceDigest })

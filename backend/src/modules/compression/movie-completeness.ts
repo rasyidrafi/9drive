@@ -1,3 +1,4 @@
+import { verifyVariableClock } from './movie-clock.js'
 import { unsafe } from './validate-io.js'
 import { checkDataReference, movieReader } from './validate-mp4.js'
 
@@ -92,7 +93,7 @@ function timeline(reader: Reader, { track, header, movie, audio }: { track: Box[
   // WHY: A coarse movie tick can span many frames. Never permit an edit to
   // WHY: shorten video, and bound audio trimming independently of that clock.
   if (presented + padding * movie.scale < target || presented > target + media.scale) unsafe()
-  return { ticks: media.duration, duration, audio, start }
+  return { ticks: media.duration, scale: media.scale, duration, audio, start }
 }
 
 function checkTiming(bytes: Buffer, { samples, duration }: { samples: number; duration?: bigint }) {
@@ -146,9 +147,9 @@ function checkPresentation(reader: Reader, { boxes, timing, samples }: { boxes: 
     if (timing.start !== zero) unsafe()
     return
   }
-  if (stts.readUInt32BE(word) !== 1) unsafe()
   const offsets = payload(reader.data, composition)
   checkTiming(offsets, { samples })
+  if (stts.readUInt32BE(word) !== 1) return verifyVariableClock({ samples, scale: timing.scale, start: timing.start, stts, offsets })
   presentationOffsets(offsets, { samples, step: BigInt(stts.readUInt32BE(runBytes)), start: timing.start })
 }
 

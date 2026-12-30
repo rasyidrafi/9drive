@@ -242,7 +242,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       { name: 'lossless.mp4', mime: 'video/mp4', body: movie, result: 'healthy' },
     ] as const : [
       { name: 'healthy.png', mime: 'image/png', body: png, result: 'healthy' },
-      { name: 'truncated.png', mime: 'image/png', body: png.subarray(0, -12), result: 'irreparable' },
+      { name: 'truncated.png', mime: 'image/png', body: png.subarray(0, -12), result: 'missing-end' },
       { name: 'irreparable.png', mime: 'image/png', body: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), result: 'irreparable' },
       { name: 'healthy.mp4', mime: 'video/mp4', body: movie, result: 'healthy' },
       { name: 'irreparable.mp4', mime: 'application/octet-stream', body: Buffer.from('000000186674797069736f6d0000020069736f6d69736f32', 'hex'), result: 'irreparable' },
@@ -359,7 +359,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       const proof = api.find(entry => entry.path === `/worker/v2/compression/jobs/${job.id}/complete`)
       assert.ok(proof, `${fixture.name} has no worker completion proof`)
       const attestation = JSON.parse(proof.request.toString())
-      assert.equal(attestation.repaired, false, `${fixture.name} original input attestation`)
+      assert.equal(attestation.repaired, fixture.result === 'missing-end', `${fixture.name} original input attestation`)
       assert.equal(attestation.sourceDigest, sha(fixture.body))
       assert.equal(attestation.outputDigest, sha(output))
       assert.equal(attestation.normalized, true)

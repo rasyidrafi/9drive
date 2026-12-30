@@ -83,8 +83,13 @@ test('image bytes are decoded despite an incorrect image MIME subtype', async ()
   assertPublished(calls, source, false)
 })
 
-test('truncated PNG never generates a replacement', async () => {
-  const calls = await run((await image('png')).subarray(0, -12), 'image/png')
+test('missing PNG terminator preserves complete pixels and authenticates the original bytes', async () => {
+  const source = (await image('png')).subarray(0, -12)
+  assertPublished(await run(source, 'image/png'), source, true)
+})
+
+test('truncation inside a PNG chunk never generates a replacement', async () => {
+  const calls = await run((await image('png')).subarray(0, -13), 'image/png')
   assert.equal(calls.skip, 'unsupported')
   assert.equal(calls.upload, undefined)
   assert.equal(calls.proof, undefined)

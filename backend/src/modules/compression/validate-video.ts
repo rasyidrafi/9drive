@@ -28,7 +28,7 @@ async function runSsim(options: SimilarityOptions): Promise<ProcessResult> {
       '-filter_threads', '1', '-filter_complex_threads', '1',
       ...options.sourceArgs,
       ...(options.output.mimeType === 'video/webm' ? webmInput : RESTRICTED_MOV_INPUT_ARGS), '-i', 'pipe:3',
-      '-filter_complex', `${options.filters}${comparison}`, '-map', '[v]', '-threads', '1', '-f', 'null', '-',
+      '-filter_complex', `${options.filters}${comparison}`, '-map', '[v]', '-enc_time_base', '1:1000', '-fps_mode', 'passthrough', '-threads', '1', '-f', 'null', '-',
     ],
     assets: [options.source, options.output],
     signal: options.signal,

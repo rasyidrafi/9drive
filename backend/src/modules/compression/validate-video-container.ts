@@ -1,3 +1,4 @@
+import { decodeClock } from './movie-clock.js'
 import { assertCompleteMovie } from './movie-completeness.js'
 import { maxMovieHeaderBytes, movieBrands as ISOM_BRANDS } from './video-policy.js'
 import { Readable } from 'node:stream'
@@ -117,11 +118,12 @@ function createRelocatedView(options: {
   const before = state.position
   const after = state.position + box.size
   const dataStart = state.dataStart
+  const size = asset.size + BigInt(boxBytes.length) - box.size
   return {
-    ...asset,
+    ...asset, size,
     open: (first, last) =>
       new Promise<Readable>((resolve) => {
-        if (first !== BIG_ZERO || last !== asset.size - BIG_ONE) unsafe()
+        if (first !== BIG_ZERO || last !== size - BIG_ONE) unsafe()
         resolve(
           Readable.from(
             (async function* () {
@@ -245,14 +247,14 @@ function containerPrefix(state: ContainerState, box: BoxHeader) {
   return box.type === 'free' || box.type === 'skip' || box.type === 'wide'
 }
 
-// WHY: Only the final moov length can be inferred from EOF. Prove sample coverage
-// WHY: Before remuxing the private decode stream; never repair the original or a candidate.
+// WHY: Infer the last box length from EOF only after a simple mdat. Prove every
+// WHY: sample before remuxing the decode stream; never change the source or candidate.
 async function recoverMovie(state: ContainerState, { box, onRemux }: { box: BoxHeader; onRemux?: (bytes: number) => void }): Promise<Asset> {
   try {
     if (box.size <= box.headerSize || box.size > MAX_MOOV_BYTES) unsafe()
     const view = await relocateSource(state, box)
     onRemux?.(0)
-    return onRemux ? reportFirstPass(view, onRemux) : view
+    return onRemux ? reportFirstPass(view, bytes => onRemux(Math.min(bytes, Number(state.asset.size)))) : view
   } catch (cause) {
     state.signal.throwIfAborted()
     throw Object.assign(new Error('Incomplete movie', { cause }), { code: 'INVALID_CONTAINER' })
@@ -261,13 +263,18 @@ async function recoverMovie(state: ContainerState, { box, onRemux }: { box: BoxH
 
 async function relocateSource(state: ContainerState, box: BoxHeader): Promise<Asset> {
   const { asset, position, signal } = state
-  const boxBytes = await range(asset, { start: position, end: position + box.size - BIG_ONE, signal })
-  const payload = boxBytes.subarray(Number(box.headerSize))
+  let boxBytes = await range(asset, { start: position, end: position + box.size - BIG_ONE, signal })
+  let payload = boxBytes.subarray(Number(box.headerSize))
   if (box.repair) {
+    const adjusted = decodeClock(payload)
+    if (adjusted !== payload) {
+      boxBytes = Buffer.concat([boxBytes.subarray(0, Number(box.headerSize)), adjusted])
+      payload = boxBytes.subarray(Number(box.headerSize))
+    }
     assertCompleteMovie(payload, { start: state.payloadStart, end: state.dataEnd })
-    boxBytes.writeUInt32BE(Number(box.size))
+    boxBytes.writeUInt32BE(boxBytes.length)
   }
-  relocateForDecode(payload, { start: state.payloadStart, end: position, delta: box.size })
+  relocateForDecode(payload, { start: state.payloadStart, end: position, delta: BigInt(boxBytes.length) })
   return createRelocatedView({ state, box, boxBytes })
 }
 

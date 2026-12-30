@@ -9,7 +9,7 @@ import { videoProgress } from './video-progress.js'
 const AOM = 'libaom-av1'
 
 export type VideoEncoder = 'libx264' | 'libsvtav1' | typeof AOM | 'av1_nvenc' | 'h264_nvenc' | 'hevc_nvenc'
-export type VideoSettings = { encoder: VideoEncoder; preset: string; crf: number; threads: number }
+export type VideoSettings = { encoder: VideoEncoder; preset: string; crf: number; threads: number; preserveAac?: boolean }
 export const defaultVideoSettings: VideoSettings = { encoder: 'libsvtav1', preset: '7', crf: 37, threads: 2 }
 
 const AOM_DEFAULT_PRESET = 5
@@ -101,10 +101,13 @@ function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) 
   const mp4 = mime === 'video/mp4'
   const mux = mp4 ? ['-tag:v', settings.encoder === 'hevc_nvenc' ? 'hvc1' : 'avc1', '-movflags', '+faststart', '-f', 'mp4'] : ['-f', 'webm']
   const audioOptions = mp4 ? ['-b:a', '160k'] : ['-b:a', '96k', '-vbr', 'on']
+  const audioArgs = settings.preserveAac && audio?.codec_name === 'aac' ? ['-c:a', 'copy'] :
+    ['-c:a', audioEncoder, ...audioOptions, '-ac', '2', '-ar', '48000']
   return ['-nostdin', '-xerror', '-filter_threads', '1', ...input, '-map', `0:${video.index}`,
-    ...(audio ? ['-map', `0:${audio.index}`, '-c:a', audioEncoder, ...audioOptions, '-ac', '2', '-ar', '48000'] : []),
+    ...(audio ? ['-map', `0:${audio.index}`, ...audioArgs] : []),
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', videoFilters(rate), '-fps_mode', 'passthrough',
-    ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', ...mux]
+    // WHY: Use the WebM clock rather than rounding variable timestamps to whole average frames.
+    ...(mp4 ? [] : ['-enc_time_base:v', '1:1000']), ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', ...mux]
 }
 
 export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress, onRemux }: CompressionEngineOptions & { settings: VideoSettings }) {

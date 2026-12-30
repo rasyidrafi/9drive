@@ -15,6 +15,8 @@ const stereo = 2
 type AudioInput = { asset: Asset; hash: string; args: string[]; track: number }
 type AudioOutput = { asset: Asset; hash: string; signal: AbortSignal }
 
+export class AudioQualityError extends Error {}
+
 function checkWindow(window: string) {
   const levels = [...window.matchAll(/lavfi\.astats\.\d\.RMS_level=(-inf|-?[0-9.]+)/g)]
     .map(match => match[1] === '-inf' ? -Infinity : Number(match[1]))
@@ -22,7 +24,7 @@ function checkWindow(window: string) {
   for (let channel = 0; channel < stereo; channel++) {
     const original = levels.at(channel) ?? unsafe()
     const difference = levels.at(channel + stereo) ?? unsafe()
-    if (difference > Math.max(silenceDb, original - requiredSignalRatioDb)) unsafe()
+    if (difference > Math.max(silenceDb, original - requiredSignalRatioDb)) throw new AudioQualityError('Audio similarity below threshold')
   }
 }
 
