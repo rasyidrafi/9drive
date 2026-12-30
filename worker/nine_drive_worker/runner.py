@@ -73,8 +73,8 @@ def load_plugin(spec):
     module, function = spec.split(":")
     try:
         plugin = getattr(importlib.import_module(module), function)
-    except (Exception, SystemExit):
-        raise WorkerError("Could not load the image worker plugin.") from None
+    except (Exception, SystemExit) as error:
+        raise WorkerError("Could not load the image worker plugin.") from error
     if not callable(plugin):
         raise WorkerError("The image worker plugin must be callable.")
     return plugin
@@ -352,9 +352,87 @@ class LeaseKeeper:
                 heartbeat_due = time.monotonic() + HEARTBEAT_INTERVAL
 
 
-def _report_failure(client, lease, keeper, code):
+_LOG_VALUE_LIMIT = 500
+_LOG_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_LOG_CREDENTIAL = re.compile(
+    r"(?i)\b(password|passwd|pwd|secret|token|credential|api[_-]?key|access[_-]?key|"
+    r"authorization|auth|bearer|cookie|session)\b(\s*[:=]\s*|\s+)\S+"
+)
+_LOG_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
+_LOG_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{80,}")
+_LOG_SENSITIVE = re.compile(r"\S*(?:credential|secret|passwd|password)\S*", re.IGNORECASE)
+_LOG_CONTROLS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _sanitize_log_value(text):
+    try:
+        cleaned = _LOG_CONTROLS.sub(" ", str(text))
+        cleaned = "".join(
+            char if unicodedata.category(char) not in ("Cc", "Cf", "Cs", "Zl", "Zp") else " "
+            for char in cleaned
+        )
+        cleaned = _LOG_URL.sub("[url]", cleaned)
+        cleaned = _LOG_BEARER.sub(r"\1 [redacted]", cleaned)
+        cleaned = _LOG_CREDENTIAL.sub(r"\1=[redacted]", cleaned)
+        cleaned = _LOG_LONG_TOKEN.sub("[redacted]", cleaned)
+        cleaned = _LOG_SENSITIVE.sub("[redacted]", cleaned)
+        return " ".join(cleaned.split())[:_LOG_VALUE_LIMIT]
+    except Exception:
+        return "[unavailable]"
+
+
+def _describe_error(error):
+    if error is None:
+        return ""
+    parts = []
+    seen = set()
+    current = error
+    while current is not None and id(current) not in seen and len(parts) < 8:
+        seen.add(id(current))
+        try:
+            name = type(current).__name__
+            message = str(current)
+        except Exception:
+            name, message = "unknown", ""
+        text = name + (": " + message if message.strip() else "")
+        parts.append(_sanitize_log_value(text))
+        try:
+            following = current.__cause__
+            if following is None and not current.__suppress_context__:
+                following = current.__context__
+        except Exception:
+            following = None
+        current = following
+    if not parts:
+        return ""
+    try:
+        if isinstance(error, PluginError) and str(error) == getattr(error, "code", None):
+            parts = parts[1:]
+            if not parts:
+                return ""
+    except Exception:
+        pass
+    return " <- ".join(parts)
+
+
+def _log_job_failure(lease, code, error=None):
+    try:
+        job = getattr(lease, "job", None)
+        task = getattr(job, "task", None) if job is not None else None
+        task = _sanitize_log_value(task) if type(task) is str else ""
+        detail = _describe_error(error)
+        fields = [f"task={task}" if task else "task=?", f"code={code}"]
+        if detail:
+            fields.append(f"error={detail}")
+        print(("job failed " + " ".join(fields))[:800], file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _report_failure(client, lease, keeper, code, error=None):
     if keeper.lost:
         return "lease lost"
+    _log_job_failure(lease, code, error)
     client.fail(lease, code, code == "TEMPORARY")
     return "job failed"
 
@@ -461,13 +539,13 @@ def process_job(client, lease, plugin):
             return "lease lost"
         try:
             frames = client.frames(lease)
-        except InvalidPreview:
-            return _report_failure(client, lease, keeper, "INVALID_INPUT")
+        except InvalidPreview as error:
+            return _report_failure(client, lease, keeper, "INVALID_INPUT", error)
         except WorkerError as error:
             if _transient(error):
-                return _report_failure(client, lease, keeper, "TEMPORARY")
+                return _report_failure(client, lease, keeper, "TEMPORARY", error)
             if isinstance(error, ApiError) and error.status in (413, 415, 422):
-                return _report_failure(client, lease, keeper, "INVALID_INPUT")
+                return _report_failure(client, lease, keeper, "INVALID_INPUT", error)
             raise
         if keeper.lost:
             return "lease lost"
@@ -484,9 +562,9 @@ def process_job(client, lease, plugin):
                 "UNSUPPORTED", "INVALID_INPUT", "TEMPORARY", "INFERENCE_FAILED"
             ):
                 code = "INFERENCE_FAILED"
-            return _report_failure(client, lease, keeper, code)
-        except (Exception, SystemExit):
-            return _report_failure(client, lease, keeper, "INFERENCE_FAILED")
+            return _report_failure(client, lease, keeper, code, error)
+        except (Exception, SystemExit) as error:
+            return _report_failure(client, lease, keeper, "INFERENCE_FAILED", error)
         for attempt in range(3):
             if keeper.lost:
                 return "lease lost"

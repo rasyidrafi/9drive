@@ -75,7 +75,12 @@ test.skipIf(!database)('verified compression waits for review and stale or unaut
   assert.equal(saved.outputModifiedAt?.getTime(), stamped.getTime())
   outputTag = '""'
   assert.equal((await inspectOutputForRead(saved)).size, 1000n)
-  await assert.rejects(inspectOutput(saved))
+  // Intentional (slice A+B): inspectOutput now accepts the "" flip when
+  // size+modified+digest bind via the stamped outputModifiedAt + sha256,
+  // returning the canonical dated pin. Changed modified/tag still reject.
+  const flipped = await inspectOutput(saved)
+  assert.equal(flipped.size, 1000n)
+  assert.equal(flipped.etag, `modified:${stamped.getTime()}:${proof.outputDigest}`)
   lastModified = new Date(stamped.getTime() + 1000)
   await assert.rejects(inspectOutputForRead(saved))
   lastModified = stamped

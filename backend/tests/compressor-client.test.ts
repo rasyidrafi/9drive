@@ -121,7 +121,7 @@ test('heartbeat, claim, renew, skip and fail use bearer auth, lease header and e
   assert.equal(await client.claim(signal), null)
   await client.renew(job(), signal)
   await client.skip({ job: job(), reason: 'unsupported', signal })
-  await client.fail(job(), signal)
+  await client.fail({ job: job(), signal })
   assert.deepEqual(fixture.errors, [])
   assert.deepEqual(seen.map(item => [item.method, item.path, item.auth, item.lease]), [
     ['POST', '/heartbeat', `Bearer ${credential}`, undefined],

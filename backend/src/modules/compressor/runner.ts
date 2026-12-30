@@ -2,6 +2,7 @@ import { sourceHeader } from './source-header.js'
 import { AudioQualityError } from '../compression/validate-audio.js'
 import { workerCapacityCode } from '../workers/capacity.js'
 import { validate, VideoQualityError } from '../compression/validate.js'
+import { isFailureCode, type CompressionFailureCode, type DownloadInputOptions, type FailOptions, type OpenOutputOptions, type PutOutputOptions, type SkipOptions, type UploadOutputOptions } from './client-protocol.js'
 import { bestEffort, localAsset } from './normalize.js'
 import { supportsCompression } from '../compression/capabilities.js'
 import type { SkipDetail } from '../compression/skip.js'
@@ -24,7 +25,6 @@ import {
   type CompressionSkipReason,
   type CompressionTask,
 } from './client.js'
-import type { DownloadInputOptions, OpenOutputOptions, PutOutputOptions, SkipOptions, UploadOutputOptions } from './client-protocol.js'
 import type { CompressionEngine } from './engine.js'
 import { StageReporter, type StageReport } from './stage-report.js'
 import type { EncodeProgress } from './video-progress.js'
@@ -32,6 +32,7 @@ import { createHostResourceReporter } from '../workers/host-resources.js'
 import { createScratchAdmission } from '../workers/scratch-capacity.js'
 import { missingPngEnd } from './png-integrity.js'
 import { parseGifStream } from '../compression/validate-image-gif.js'
+import { createClip } from './review-clip.js'
 
 export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 
@@ -41,10 +42,11 @@ export type CompressionWorkerClientLike = {
   renew(job: CompressionJob & { progress?: EncodeProgress; stage?: StageReport }, signal: AbortSignal): Promise<void>
   downloadInput(options: DownloadInputOptions): Promise<void>
   skip(options: SkipOptions): Promise<void>
-  fail(job: CompressionJob, signal: AbortSignal): Promise<void>
+  fail(options: FailOptions): Promise<void>
   openOutput(options: OpenOutputOptions): Promise<CompressionOutputSession>
   putOutput(options: PutOutputOptions): Promise<number>
   uploadOutput(options: UploadOutputOptions): Promise<void>
+  uploadClip?(job: CompressionJob, options: { side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }): Promise<void>
   complete(job: CompressionJob & { normalized: boolean; sourceDigest: string; outputDigest: string; repaired: boolean; partialFrames?: number }, signal: AbortSignal): Promise<void>
 }
 
@@ -297,7 +299,7 @@ async function verifyCandidate({ job, signal, input, output, declaration, normal
   }
 }
 
-async function publishOutput(client: CompressionWorkerClientLike, { job, signal, report, output, attempt, declaration, normalized, sourceDigest }: EncodeJob & {
+async function publishOutput(client: CompressionWorkerClientLike, { job, signal, report, input, output, attempt, declaration, normalized, sourceDigest }: EncodeJob & {
   input: string; output: string; attempt: EngineAttempt; declaration: CompressionOutputDeclaration; normalized: boolean; sourceDigest: string
 }) {
   assertLease(signal)
@@ -305,6 +307,17 @@ async function publishOutput(client: CompressionWorkerClientLike, { job, signal,
   await client.uploadOutput({ job, filePath: output, declaration, signal, onBytes: report.transferred })
   assertLease(signal)
   report.begin({ name: 'finishing' })
+  // WHY: Review clips are best-effort previews; a clip failure must never fail an otherwise-valid compression.
+  if (job.task === VIDEO_TASK && job.clips && client.uploadClip) {
+    for (const side of ['original', 'output'] as const) {
+      try {
+        await client.uploadClip(job, { side, bytes: await createClip(side === 'original' ? input : output, signal), signal })
+      } catch (error) {
+        console.warn('[compression] Review clip unavailable', side, error instanceof Error ? error.name : 'unknown')
+      }
+    }
+  }
+  assertLease(signal)
   await client.complete({ ...job, normalized, sourceDigest, outputDigest: declaration.sha256,
     repaired: attempt.repaired, partialFrames: undefined }, signal)
 }
@@ -322,10 +335,14 @@ async function encodeJob(client: CompressionWorkerClientLike, context: EncodeJob
   if (failure) throw failure.validationError
 }
 
-function failureCode(error: unknown) {
-  if (error instanceof CompressionWorkerError) return error.code
-  if (error instanceof VideoQualityError) return 'VIDEO_QUALITY'
-  if (error instanceof Error && error.message === 'Unsafe or unsupported compression output') return 'VALIDATION_FAILED'
+function failureCode(error: unknown): CompressionFailureCode {
+  if (error instanceof CompressionWorkerError) {
+    // WHY: Capacity and lease failures are handled before this point (skip or no report); every other worker code crosses the wire unchanged.
+    return isFailureCode(error.code) ? error.code : 'WORKER_FAILED'
+  }
+  // WHY: No wire code exists for a quality-rejected output (VIDEO_QUALITY / VALIDATION_FAILED are absent from skipDetails and the UI map); INVALID_OUTPUT is the closest renderable output-validation code.
+  if (error instanceof VideoQualityError || error instanceof AudioQualityError) return 'INVALID_OUTPUT'
+  if (error instanceof Error && error.message === 'Unsafe or unsupported compression output') return 'INVALID_OUTPUT'
   return 'WORKER_FAILED'
 }
 
@@ -337,7 +354,7 @@ async function reportFailure(client: CompressionWorkerClientLike, { job, signal,
   const detail = workerCapacityCode(error)
   if (detail) return await skipJob(client, { job, signal: failSignal, reason: 'unsupported', detail })
   console.warn('[compression] Attempt failed', stage, failureCode(error))
-  await client.fail(job, failSignal).catch(() => undefined)
+  await client.fail({ job, signal: failSignal, code: failureCode(error) }).catch(() => undefined)
 }
 
 function exceedsInputBudget({ task, sizeBytes }: CompressionJob): boolean {

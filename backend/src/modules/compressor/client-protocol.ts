@@ -22,7 +22,7 @@ const RETRYABLE_UPLOAD_STATUSES = new Set([STATUS_REQUEST_TIMEOUT, STATUS_CONFLI
 export type CompressionTask = 'image.compress' | 'video.compress'
 export type CompressionSkipReason = 'unsupported' | 'insufficient'
 export type CompressionOutputMime = OutputMime
-export type CompressionJob = { profileId?: string; id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true }
+export type CompressionJob = { profileId?: string; id: string; task: CompressionTask; mimeType: string; sizeBytes: string; leaseToken: string; directS3?: true; stages?: true; clips?: true }
 export type CompressionOutputDeclaration = { sizeBytes: string; mimeType: CompressionOutputMime; sha256: string }
 export type CompressionOutputSession = { offset: number; chunkSize: number }
 
@@ -32,7 +32,29 @@ export type SkipOptions = JobRequest & { reason: CompressionSkipReason; detail?:
 export type OpenOutputOptions = JobRequest & { declaration: CompressionOutputDeclaration }
 export type PutOutputOptions = JobRequest & { chunk: Buffer; start: number; total: number; mimeType: CompressionOutputMime }
 export type UploadOutputOptions = OpenOutputOptions & { filePath: string; onBytes?: (bytes: number) => void }
+export type UploadClipOptions = { job: CompressionJob; side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }
 export type CompressionWorkerErrorCode = 'INVALID_JOB' | 'INVALID_OUTPUT' | 'LEASE_LOST' | 'INPUT_UNAVAILABLE' | 'OUTPUT_FAILED' | 'INSUFFICIENT_DISK_SPACE' | 'WORKER_CAPACITY'
+
+// WHY: The fail wire contract carries only stable codes. LEASE_LOST is never reported (the scheduler owns lease recovery), and WORKER_FAILED is the documented fallback for old workers that send no code.
+export type CompressionFailureCode = Exclude<CompressionWorkerErrorCode, 'LEASE_LOST'> | 'WORKER_FAILED'
+export const FAILURE_CODES = ['INVALID_JOB', 'INVALID_OUTPUT', 'INPUT_UNAVAILABLE', 'OUTPUT_FAILED', 'INSUFFICIENT_DISK_SPACE', 'WORKER_CAPACITY', 'WORKER_FAILED'] as const satisfies readonly CompressionFailureCode[]
+
+export function isFailureCode(value: unknown): value is CompressionFailureCode {
+  return typeof value === 'string' && (FAILURE_CODES as readonly string[]).includes(value)
+}
+
+export type FailOptions = { job: CompressionJob; signal: AbortSignal; code?: CompressionFailureCode }
+
+// WHY: The review-clip byte bound is shared by the worker client (pre-flight) and the API clip planner; both enforce it before any S3 traffic.
+export const clipLimit = 4_194_304
+const CLIP_MIN_BYTES = 32
+const FTYP_OFFSET = 4
+const FTYP = 'ftyp'
+
+export function isClipBytes(bytes: unknown): bytes is Buffer {
+  return Buffer.isBuffer(bytes) && bytes.length >= CLIP_MIN_BYTES && bytes.length <= clipLimit &&
+    bytes.toString('latin1', FTYP_OFFSET, FTYP_OFFSET + FTYP.length) === FTYP
+}
 
 export class CompressionWorkerError extends Error {
   constructor(public readonly code: CompressionWorkerErrorCode, public readonly status?: number) {

@@ -44,6 +44,9 @@ function checkDeclaration(job: Job, { size, mime }: OutputDeclaration): void {
 
 async function resumeUpload(job: Job, { size, mime, sha256 }: OutputDeclaration) {
   if (job.outputBytes !== size || job.sha256 !== sha256 || job.outputMime !== mime) conflict()
+  // WHY: A preserved finishing retry reaches here with offset == total;
+  // WHY: the multipart is already complete, so verification is the only
+  // WHY: remaining step. completedDigest enforces the same invariant.
   return session(await staged(job)).offset
 }
 
@@ -99,4 +102,21 @@ export function completedDigest(job: Job, row: CompressionObject): string {
   if (!hasValue(job.sha256) || !hasValue(job.sourceEtag) || job.outputBytes === null || !savesEnough(job.originalBytes, job.outputBytes) ||
     BigInt(session(row).offset) !== job.outputBytes) conflict()
   return job.sha256
+}
+
+// WHY: Fail-closed probe for endAttempt: true only when the journal row
+// WHY: proves the multipart finished (offset == outputBytes, same invariant
+// WHY: completedDigest enforces without relaxing it). Any read/parse error,
+// WHY: missing declaration, or mismatch returns false so callers fall back to
+// WHY: the ordinary reset+detach path.
+export async function finishedUpload(job: CompressionJob): Promise<boolean> {
+  try {
+    if (!hasValue(job.objectId) || job.outputBytes === null || !hasValue(job.sha256)) return false
+    if (job.status !== 'leased' && job.status !== 'validating') return false
+    const row = await prisma.compressionObject.findFirst({ where: { objectId: job.objectId, jobId: job.id, state: 'uploading' } })
+    if (!row) return false
+    return BigInt(session(row).offset) === job.outputBytes
+  } catch {
+    return false
+  }
 }

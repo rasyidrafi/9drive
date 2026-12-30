@@ -11,7 +11,7 @@ test('compression server does not read object bytes or accept unvalidated comple
   }
   const route = await source('worker.routes')
   assert.match(route, /TRUSTED_COMPRESSION_WORKER_ID/)
-  assert.match(route, /z\.strictObject\(\{ sourceDigest: digest, outputDigest: digest, repaired: z\.boolean\(\), normalized: z\.boolean\(\), partialFrames: partialFrames\.optional\(\) \}\)/)
+  assert.match(route, /z\.strictObject\(\{ sourceDigest: digest, outputDigest: digest, repaired: z\.boolean\(\), normalized: z\.boolean\(\) \}\)/)
   assert.match(route, /handoffValidated\(job, \{ \.\.\.proof, credentialHash \}\)/)
   assert.match(await source('publication'), /COMPRESSION_SOURCE_HASH_REQUIRED/)
   assert.match(await source('upgrade-retry'), /reopenConfirmedJob\(job\)/)

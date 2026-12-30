@@ -111,16 +111,16 @@ def _load_runtime(path: Path) -> _Runtime:
         try:
             if not required.is_file() or required.stat().st_size <= 0:
                 raise PluginError("TEMPORARY")
-        except OSError:
-            raise PluginError("TEMPORARY") from None
+        except OSError as error:
+            raise PluginError("TEMPORARY") from error
 
     try:
         import cv2  # noqa: F401
         import numpy as np  # noqa: F401
         import onnxruntime as ort
         import pyclipper  # noqa: F401
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
     try:
         lines = (base / "ppocrv6_dict.txt").read_text(encoding="utf-8").splitlines()
@@ -131,8 +131,8 @@ def _load_runtime(path: Path) -> _Runtime:
             raise ValueError("unexpected PP-OCRv6 vocabulary size")
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
@@ -156,8 +156,8 @@ def _load_runtime(path: Path) -> _Runtime:
         return runtime
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
 
 def _get_runtime() -> _Runtime:
@@ -181,11 +181,11 @@ def _decode_preview(image_bytes: bytes):
     try:
         import numpy as np
         from PIL import Image
-    except Exception:
+    except Exception as error:
         if not (len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF"
                 and image_bytes[8:12] == b"WEBP"):
-            raise PluginError("INVALID_INPUT") from None
-        raise PluginError("TEMPORARY") from None
+            raise PluginError("INVALID_INPUT") from error
+        raise PluginError("TEMPORARY") from error
 
     try:
         import warnings
@@ -205,8 +205,8 @@ def _decode_preview(image_bytes: bytes):
         return array
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("INVALID_INPUT") from None
+    except Exception as error:
+        raise PluginError("INVALID_INPUT") from error
 
 
 def _limit_utf16(text: str, maximum: int) -> str:
@@ -602,8 +602,8 @@ def run(job: Job, image_bytes: bytes) -> dict:
             result = _run_detection(runtime, rgb)
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
     return result
 
 

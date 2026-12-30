@@ -3,7 +3,8 @@ import { sourcePin } from '../s3/source-condition.js'
 import { requestQuotaRefresh } from '../s3/quota-holds.js'
 import type { CompressionJob, CompressionObject, File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { conflict, inspectVersion, type ObjectInfo, provider, type StorageContext } from './provider.js'
+import { conflict, inspectVersion, sameOutputPin, type ObjectInfo, provider, type StorageContext } from './provider.js'
+import { keepClip } from './review-clips.js'
 import { hasValue, session } from './transfer.js'
 
 type JournalJob = (CompressionJob & { file: File }) | null
@@ -58,6 +59,14 @@ async function reconcileReference(
   return await reconcileUnreferenced(storage, { row, job })
 }
 
+// WHY: A discarded output whose HEAD flipped strong->"" can only be bound
+// WHY: by the job's stored timestamp + digest. Originals retired after
+// WHY: publication have no such record here and fail closed instead.
+function outputBinding(job: JournalJob, row: CompressionObject) {
+  return job?.objectId === row.objectId && hasValue(job.sha256) && job.sha256 !== '' ?
+    { digest: job.sha256, knownModifiedMs: job.outputModifiedAt?.getTime() } : undefined
+}
+
 type PublishedJob = NonNullable<JournalJob>
 
 function verifiedSourceDigest(job: PublishedJob, { row, pin, outputEtag }: { row: CompressionObject; pin: string; outputEtag: string }) {
@@ -88,11 +97,11 @@ async function retireOriginal(storage: JournalStorage, { row, job }: { row: Comp
   const output = await inspectVersion(storage.context, {
     id: job.file.providerFileId, etag: job.outputEtag, size: job.file.sizeBytes, sha256: job.file.contentSha256,
   })
-  verifyObject(output, { size: job.file.sizeBytes, checksum: job.file.checksum, etag: job.outputEtag })
+  verifyObject(output, { size: job.file.sizeBytes, checksum: job.file.checksum, etag: job.outputEtag, digest: job.file.contentSha256, knownModifiedMs: job.outputModifiedAt?.getTime() })
   if (row.etag?.startsWith('modified:')) {
     const digest = verifiedSourceDigest(job, { row, pin: row.etag, outputEtag: job.outputEtag })
     await removeDatedSource(storage, { row, digest })
-  } else await removeUnreferenced(storage, row)
+  } else await removeUnreferenced({ storage, row })
   // WHY: Do not close retirement on a gateway acknowledgement while the original is still visible.
   return await storage.store.inspect(storage.context, row.objectId) === null
 }
@@ -109,11 +118,13 @@ async function reconcileUnreferenced(
   { row, job }: { row: CompressionObject; job: JournalJob },
 ) {
   if (row.state !== 'discard') {
+    // WHY: Clips stay while a review is live; once the job leaves review the journal discards and removes them.
+    if (row.state === 'clip' && keepClip(row, job)) return false
     await markUnreferencedDiscard({ row, job })
     return false
   }
   if (job?.objectId === row.objectId && !['discarded', 'expired', 'failed', 'skipped'].includes(job.status)) conflict()
-  return await removeUnreferenced(storage, row)
+  return await removeUnreferenced({ storage, row, binding: outputBinding(job, row) })
 }
 
 async function promoteReferenced(
@@ -126,34 +137,72 @@ async function promoteReferenced(
     size: file.sizeBytes,
     checksum: file.checksum,
     etag: row.etag,
+    digest: file.contentSha256,
   })
   await store.promote(context, { id: row.objectId, name: file.name, etag: row.etag })
 }
 
 function verifyObject(
   info: ObjectInfo | null,
-  expected: { size: bigint | null; checksum: string | null; etag?: string | null },
+  expected: { size: bigint | null; checksum: string | null; etag?: string | null; digest?: string | null; knownModifiedMs?: number },
 ) {
+  // WHY: inspectVersion returns the canonical pin; a stored strong ETag must
+  // WHY: still match after a strong->"" flip (size+modified+digest), while a
+  // WHY: stored dated pin must match by its own digest component.
   if (
     !info ||
     info.size !== expected.size ||
     info.checksum !== expected.checksum ||
-    (expected.etag !== undefined && info.etag !== expected.etag)
+    (expected.etag !== undefined && expected.etag !== null && expected.etag !== '' &&
+      !sameOutputPin({ pin: expected.etag, info, expected: { digest: expected.digest, size: expected.size, knownModifiedMs: expected.knownModifiedMs } }))
   )
     conflict()
 }
 
-async function removeUnreferenced(
-  { context, store }: JournalStorage,
-  row: CompressionObject,
-): Promise<boolean> {
-  const hadSession = hasValue(row.session)
-  if (hadSession) await store.abort(context, session(row))
-  const info = await inspectVersion(context, { id: row.objectId, etag: row.etag, size: row.bytes, sha256: undefined })
-  if (info) {
-    if (!hasValue(row.etag) || info.etag !== row.etag || info.size !== row.bytes) conflict()
-    await store.remove(context, { id: row.objectId, etag: row.etag })
-  }
+type RemoveUnreferencedOptions = {
+  storage: JournalStorage
+  row: CompressionObject
+  binding?: { digest: string; knownModifiedMs?: number }
+}
+
+type RemoveOutputOptions = {
+  storage: JournalStorage
+  row: CompressionObject & { etag: string }
+  info: ObjectInfo
+  binding?: { digest: string; knownModifiedMs?: number }
+}
+
+async function removeDatedOutput(options: RemoveOutputOptions) {
+  const { storage: { context, store }, row, info } = options
+  // WHY: Dated output discard reuses the source dated delete (date+size
+  // WHY: conditional). The pin carries the verified digest; deletion is
+  // WHY: allowed only while live size+modified still bind to that pin.
+  if (hasValue(info.versionId) || info.modifiedMs === undefined ||
+    !sameOutputPin({ pin: row.etag, info, expected: { digest: row.etag.split(':')[2], size: row.bytes } })) conflict()
+  await store.removeDated(context, { id: row.objectId, modifiedMs: info.modifiedMs, size: info.size })
+}
+
+async function removeStrongOutput(options: RemoveOutputOptions) {
+  const { storage: { context, store }, row, info, binding } = options
+  if (!sameOutputPin({ pin: row.etag, info, expected: { digest: binding?.digest, size: row.bytes, knownModifiedMs: binding?.knownModifiedMs } })) conflict()
+  await store.remove(context, { id: row.objectId, etag: row.etag })
+}
+
+async function removeLiveObject(options: RemoveUnreferencedOptions & { info: ObjectInfo | null }) {
+  const { storage, row, binding, info } = options
+  if (!info) return
+  if (!hasValue(row.etag) || info.size !== row.bytes) conflict()
+  const pinned = { ...row, etag: row.etag }
+  if (pinned.etag.startsWith('modified:')) await removeDatedOutput({ storage, row: pinned, info })
+  else await removeStrongOutput({ storage, row: pinned, info, binding })
+}
+
+async function removeUnreferenced(options: RemoveUnreferencedOptions): Promise<boolean> {
+  const { storage, row, binding } = options
+  const { context, store } = storage
+  if (hasValue(row.session)) await store.abort(context, session(row))
+  const info = await inspectVersion(context, { id: row.objectId, etag: row.etag, size: row.bytes, sha256: binding?.digest })
+  await removeLiveObject({ ...options, info })
   return true
 }
 

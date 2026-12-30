@@ -13,11 +13,13 @@ import { enqueueInTransaction } from '../media/queue.js'
 import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
 import { outputName, savesEnough } from './policy.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
-import { hasValue, leaseWhere } from './transfer.js'
+import { hasValue, finishedUpload, leaseWhere } from './transfer.js'
+import { discardClips } from './review-clips.js'
 
 import { delayAi, retireAi } from './dependencies.js'
 
 const maxAttempts = 3
+const maxFinishingPreservations = 3
 const workerCooldownMs = 60_000
 const maxNameCandidates = 1000
 const replacementMediaPriority = 50
@@ -27,24 +29,73 @@ async function detach(tx: Prisma.TransactionClient, job: CompressionJob) {
     state: { in: ['uploading', 'staged'] } }, data: { state: 'discard', nextCheck: new Date() } })
 }
 
-type EndAttemptOptions = { code: string; outcome: 'skip' | 'retry' | 'fail'; expired?: boolean }
+type EndAttemptOptions = { code: string; outcome: 'skip' | 'retry' | 'fail'; expired?: boolean; preserveOutput?: boolean }
 
-export async function endAttempt(job: CompressionJob, { code, outcome, expired = false }: EndAttemptOptions) {
+// WHY: A failure after multipart completion (offset == outputBytes) is a
+// WHY: finishing failure, not an encode failure. The uploaded object is
+// WHY: complete and digest-bound; discarding it forces a full re-encode.
+// WHY: Preservation keeps objectId/output pin/bytes/sha256 and the journal
+// WHY: row so the next lease resumes verification only (openUpload returns
+// WHY: the completed offset). Uncompleted uploads still reset+detach.
+// WHY: Finishing retries do not burn the encode budget: attempt is
+// WHY: decremented (like deferred capacity failures) because the next
+// WHY: lease only re-verifies. The retry still flows through candidate
+// WHY: claim and fails closed on any mismatch, so it cannot loop silently.
+// WHY: Preservation is also bounded by validationAttempts: each preserved
+// WHY: retry increments it, and at the cap the upload resets+detaches normally.
+// WHY: This keeps a permanently failing finish from looping forever while the
+// WHY: encode budget stays untouched (attempt is decremented as before).
+// WHY: The provably-finished path (finishedUpload) extends the same
+// WHY: preservation to any code/outcome:'retry' - e.g. WORKER_FAILED from old
+// WHY: workers or LEASE_EXPIRED from maintenance - because the journal offset
+// WHY: proves the upload finished regardless of who reports the failure.
+// WHY: finishedUpload fails closed (any error -> false -> ordinary reset).
+function canPreserve(job: CompressionJob) {
+  return job.validationAttempts < maxFinishingPreservations
+}
+
+function finishingPreservation(job: CompressionJob, code: string) {
+  return hasValue(job.objectId) && job.outputBytes !== null && hasValue(job.sha256) && canPreserve(job) &&
+    ['DIRECT_STORAGE_UNSUPPORTED', 'OUTPUT_FAILED'].includes(code)
+}
+
+// WHY: A preserved job may be reclaimed while its previous lease record is
+// WHY: still readable; leaseWhere binds the preserved objectId exactly.
+export async function endAttempt(job: CompressionJob, { code, outcome, expired = false, preserveOutput = false }: EndAttemptOptions) {
   const deferred = code === 'WORKER_CAPACITY' || code === 'INSUFFICIENT_DISK_SPACE' || code === 'INSUFFICIENT_STORAGE'
-  const retry = deferred || (outcome === 'retry' && job.attempt < maxAttempts)
+  // WHY: Probe before the transaction (prisma read); finishedUpload
+  // WHY: fails closed to false, preserving the old reset behaviour on error.
+  const finished = outcome === 'retry' && !preserveOutput && canPreserve(job) ? await finishedUpload(job) : false
+  const { preserve, retry, keepAttempt } = preserveDecision({ job, code, outcome, preserveOutput, deferred, finished })
   await workerTransaction(async tx => {
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job),
-      ...(expired ? { leaseExpiresAt: { lte: new Date() } } : {}) }, data: {
-      ...resetAttempt, ...attemptTiming(retry), ...(deferred ? { attempt: Math.max(0, job.attempt - 1) } : {}),
-      status: retry ? 'queued' : outcome === 'skip' ? 'skipped' : 'failed', errorCode: code,
-      availableAt: new Date(Date.now() + retryDelay(job.attempt)) } })
+      ...(expired ? { leaseExpiresAt: { lte: new Date() } } : {}) }, data: attemptData({ job, code, outcome, preserve, retry, keepAttempt }) })
     if (!changed.count) conflict()
-    await detach(tx, job)
+    if (!preserve) await detach(tx, job)
     if (job.workerId !== null && job.workerId !== '' && outcome === 'retry') {
       const until = new Date(Date.now() + workerCooldownMs)
       await tx.registeredWorker.updateMany({ where: { id: job.workerId, userId: job.userId }, data: { compressionCooldownUntil: until } })
     }
   })
+}
+
+function preserveDecision({ job, code, outcome, preserveOutput, deferred, finished }: {
+  job: CompressionJob; code: string; outcome: EndAttemptOptions['outcome']; preserveOutput: boolean; deferred: boolean; finished: boolean
+}) {
+  const preserve = (preserveOutput || finishingPreservation(job, code) || finished) && canPreserve(job)
+  const retry = deferred || preserve || (outcome === 'retry' && job.attempt < maxAttempts)
+  return { preserve, retry, keepAttempt: deferred || preserve }
+}
+
+function attemptData({ job, code, outcome, preserve, retry, keepAttempt }: {
+  job: CompressionJob; code: string; outcome: EndAttemptOptions['outcome']; preserve: boolean; retry: boolean; keepAttempt: boolean
+}) {
+  if (preserve) return { ...attemptTiming(true), workerId: null, leaseHash: null, leaseExpiresAt: null,
+    attempt: Math.max(0, job.attempt - 1), validationAttempts: job.validationAttempts + 1, status: 'queued', errorCode: code,
+    availableAt: new Date(Date.now() + retryDelay(job.attempt)) }
+  return { ...resetAttempt, ...attemptTiming(retry), ...(keepAttempt ? { attempt: Math.max(0, job.attempt - 1) } : {}),
+    status: retry ? 'queued' : outcome === 'skip' ? 'skipped' : 'failed', errorCode: code,
+    availableAt: new Date(Date.now() + retryDelay(job.attempt)) }
 }
 
 export async function review(userId: string, id: string) {
@@ -95,8 +146,11 @@ function requireVerifiedCurrent(job: Job) {
 function requireProof(live: Job | null, { job, output, original, contentSha256 }: {
   job: Job; output: ObjectInfo; original: ObjectInfo; contentSha256: string
 }): asserts live is Job {
-  if (!live || live.workerProof !== validationFingerprint(live, output.etag) || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
-    live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
+  // WHY: Proof and journal bind the stored pin, not the live HEAD: a HEAD
+  // WHY: may flip strong->"" after handoff. inspectOutput already bound the
+  // WHY: live generation to the stored pin by size+modified+digest.
+  if (!live || live.workerProof !== validationFingerprint(live, live.outputEtag ?? '') || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
+    live.sourceEtag !== original.etag || live.outputEtag !== job.outputEtag) conflict()
 }
 
 async function replace(job: Job) {
@@ -114,7 +168,7 @@ async function replace(job: Job) {
     await completeReview(tx, { job, output })
     const accountId = file.connectedAccountId
     const stage = await tx.compressionObject.updateMany({ where: { accountId, jobId: job.id, objectId: output.id,
-      state: 'staged', etag: output.etag }, data: { state: 'promote', nextCheck: new Date() } })
+      state: 'staged', etag: job.outputEtag }, data: { state: 'promote', nextCheck: new Date(), etag: job.outputEtag } })
     if (!stage.count) conflict()
     const replacement = { providerFileId: output.id, storageMimeType: null, mimeType: output.mimeType, sizeBytes: output.size, checksum: output.checksum }
     const version = sourceVersion({ ...file, ...replacement })
@@ -152,6 +206,11 @@ export async function decide({ userId, id, action }: Decision) {
         data: { status: job.expiresAt && job.expiresAt <= new Date() ? 'expired' : 'discarded', completedAt: new Date(), previewHash: null } })
       if (!changed.count) conflict()
       await detach(tx, job)
+      // WHY: Clips belong to the discarded review; they must not be
+      // WHY: served after it leaves 'review'. Not discarded in endAttempt:
+      // WHY: a leased attempt's next retry re-plans clips with the same
+      // WHY: clipId, so discarding there would delete preserved clips.
+      await discardClips(tx, job)
     }
   })
 }
@@ -160,4 +219,9 @@ async function completeReview(tx: Prisma.TransactionClient, { job, output }: { j
   const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', OR: [{ mode: 'replace-v2' }, { expiresAt: { gt: new Date() } }] },
     data: { status: 'completed', outputModifiedAt: output.modifiedMs === undefined ? null : new Date(output.modifiedMs), completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
   if (!changed.count) conflict()
+  // WHY: Same tx as the review->completed transition: clips must not be
+  // WHY: served after completion (completed-derivative preview falls back to
+  // WHY: the full object). Not in endAttempt - a failure-retry re-plans clips
+  // WHY: with the same clipId, so discarding there would delete them mid-retry.
+  await discardClips(tx, job)
 }

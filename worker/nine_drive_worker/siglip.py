@@ -193,8 +193,8 @@ def _require_file(path: Path) -> Path:
     try:
         if not path.is_file() or path.stat().st_size <= 0:
             raise PluginError("TEMPORARY")
-    except OSError:
-        raise PluginError("TEMPORARY") from None
+    except OSError as error:
+        raise PluginError("TEMPORARY") from error
     return path
 
 
@@ -207,8 +207,8 @@ def _session(ort, model: Path | bytes):
         return ort.InferenceSession(
             model if isinstance(model, bytes) else str(model), sess_options=options, providers=["CPUExecutionProvider"]
         )
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
 
 
 def _load_tokenizer(Tokenizer, path: Path):
@@ -217,8 +217,8 @@ def _load_tokenizer(Tokenizer, path: Path):
         tokenizer.enable_truncation(max_length=MAX_TOKENS)
         tokenizer.enable_padding(length=MAX_TOKENS, pad_id=0, pad_token="<pad>")
         return tokenizer
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
 
 
 def _get_runtime(need_text: bool, *, profile=None) -> _Runtime:
@@ -237,8 +237,8 @@ def _get_runtime(need_text: bool, *, profile=None) -> _Runtime:
             return runtime
         try:
             import onnxruntime as ort
-        except ImportError:
-            raise PluginError("TEMPORARY") from None
+        except ImportError as error:
+            raise PluginError("TEMPORARY") from error
         if profile is None:
             model = _require_file(directory / VISION_FILE)
         else:
@@ -258,8 +258,8 @@ def _attach_text(runtime: _Runtime) -> None:
     try:
         import onnxruntime as ort
         from tokenizers import Tokenizer
-    except ImportError:
-        raise PluginError("TEMPORARY") from None
+    except ImportError as error:
+        raise PluginError("TEMPORARY") from error
     _require_file(runtime.directory / TEXT_FILE)
     _require_file(runtime.directory / TOKENIZER_FILE)
     runtime.text = _session(ort, runtime.directory / TEXT_FILE)
@@ -287,8 +287,8 @@ def _run_vision(runtime: _Runtime, pixel_values):
         outputs = runtime.vision.run([name], {"pixel_values": pixel_values})
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
     if not outputs:
         raise PluginError("INFERENCE_FAILED")
     return outputs[0]
@@ -300,8 +300,8 @@ def _run_text(runtime: _Runtime, input_ids):
         outputs = runtime.text.run([name], {"input_ids": input_ids})
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
     if not outputs:
         raise PluginError("INFERENCE_FAILED")
     return outputs[0]
@@ -313,8 +313,8 @@ def _decode_preprocess(image_bytes) -> "object":
     try:
         import numpy as np
         from PIL import Image, UnidentifiedImageError
-    except ImportError:
-        raise PluginError("TEMPORARY") from None
+    except ImportError as error:
+        raise PluginError("TEMPORARY") from error
     try:
         with Image.open(BytesIO(image_bytes), formats=["WEBP"]) as image:
             if getattr(image, "is_animated", False):
@@ -327,10 +327,10 @@ def _decode_preprocess(image_bytes) -> "object":
             pixels = np.asarray(rgb, dtype=np.float32)
     except PluginError:
         raise
-    except (OSError, UnidentifiedImageError, ValueError, Image.DecompressionBombError):
-        raise PluginError("INVALID_INPUT") from None
-    except Exception:
-        raise PluginError("INVALID_INPUT") from None
+    except (OSError, UnidentifiedImageError, ValueError, Image.DecompressionBombError) as error:
+        raise PluginError("INVALID_INPUT") from error
+    except Exception as error:
+        raise PluginError("INVALID_INPUT") from error
     # SigLIP image processor: rescale 1/255, normalize mean=std=0.5 =>
     # (pixel / 255 - 0.5) / 0.5 = pixel / 127.5 - 1.
     pixels = pixels / 127.5 - 1.0
@@ -359,8 +359,8 @@ def _image_vector(runtime: _Runtime, pixels):
 def _encode_image(runtime: _Runtime, pixels):
     try:
         import numpy as np
-    except ImportError:
-        raise PluginError("TEMPORARY") from None
+    except ImportError as error:
+        raise PluginError("TEMPORARY") from error
     raw = _run_vision(runtime, pixels)
     vector = np.asarray(raw, dtype=np.float64).reshape(-1)
     if vector.size != EMBEDDING_DIM or not np.isfinite(vector).all():
@@ -447,8 +447,8 @@ def _clamp_score(value) -> float:
         raise PluginError("INFERENCE_FAILED")
     try:
         score = float(value)
-    except (TypeError, ValueError):
-        raise PluginError("INFERENCE_FAILED") from None
+    except (TypeError, ValueError) as error:
+        raise PluginError("INFERENCE_FAILED") from error
     if not math.isfinite(score):
         raise PluginError("INFERENCE_FAILED")
     if score <= 0.0:
@@ -575,8 +575,8 @@ def _compose_classification(doc: dict, root_scores, child_scores) -> dict:
 def _prompt_embeddings(runtime: _Runtime, prompts):
     try:
         import numpy as np
-    except ImportError:
-        raise PluginError("TEMPORARY") from None
+    except ImportError as error:
+        raise PluginError("TEMPORARY") from error
     with runtime.prompt_lock:
         missing = []
         seen = set()
@@ -589,8 +589,8 @@ def _prompt_embeddings(runtime: _Runtime, prompts):
             try:
                 encodings = runtime.tokenizer.encode_batch(batch)
                 ids = np.asarray([encoding.ids for encoding in encodings], dtype=np.int64)
-            except Exception:
-                raise PluginError("INFERENCE_FAILED") from None
+            except Exception as error:
+                raise PluginError("INFERENCE_FAILED") from error
             if ids.ndim != 2 or ids.shape[1] != MAX_TOKENS:
                 padded = np.zeros((len(batch), MAX_TOKENS), dtype=np.int64)
                 for index, encoding in enumerate(encodings):
@@ -614,8 +614,8 @@ def _prompt_embeddings(runtime: _Runtime, prompts):
 def _scores(runtime: _Runtime, image_vector, doc: dict):
     try:
         import numpy as np
-    except ImportError:
-        raise PluginError("TEMPORARY") from None
+    except ImportError as error:
+        raise PluginError("TEMPORARY") from error
     prompts = []
     index = 0
     root_positions = []

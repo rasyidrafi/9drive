@@ -164,8 +164,8 @@ def _catalog(additional):
                 raise ValueError
             profiles[profile.key] = profile
         return MappingProxyType(profiles)
-    except (OSError, RecursionError, TypeError, ValueError):
-        raise ValueError('Invalid approved AI profile manifest or AI_PROFILES.') from None
+    except (OSError, RecursionError, TypeError, ValueError) as error:
+        raise ValueError('Invalid approved AI profile manifest or AI_PROFILES.') from error
 
 
 def approved_profiles():

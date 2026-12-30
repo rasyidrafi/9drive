@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -169,6 +169,16 @@ class CompositionTests(unittest.TestCase):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_vision_failure_chains_cause(self):
+        vision = Mock()
+        vision.get_outputs.side_effect = RuntimeError('boom')
+        runtime = siglip._Runtime(Path('.'), vision)
+        with self.assertRaises(PluginError) as caught:
+            siglip._run_vision(runtime, object())
+        self.assertEqual(caught.exception.code, 'INFERENCE_FAILED')
+        self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+        self.assertEqual(str(caught.exception.__cause__), 'boom')
+
     def test_rejects_unknown_grants_and_invalid_bytes(self):
         unknown = Job("job-id", "image.ocr", 1, MODEL_ID, MODEL_REVISION, 1,
                       "preview-384", "image/webp")

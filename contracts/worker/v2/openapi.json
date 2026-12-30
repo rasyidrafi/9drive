@@ -3457,6 +3457,172 @@
         }
       }
     },
+    "/api/worker/v2/compression/jobs/{id}/clip/{side}": {
+      "post": {
+        "summary": "Plan a review clip upload and return a signed single-part PUT ticket",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "side",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "original",
+                "output"
+              ]
+            }
+          },
+          {
+            "name": "X-Worker-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "sizeBytes": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,17}$",
+                    "description": "Exact clip byte length (<= 4 MiB, video/mp4)."
+                  }
+                },
+                "required": [
+                  "sizeBytes"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed clip PUT ticket (content-length signed, <= 4 MiB, video/mp4).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "ticket": {
+                      "type": "string",
+                      "format": "uri",
+                      "description": "Signed single-part PUT URL with signed content-length; expires within the lease window."
+                    }
+                  },
+                  "required": [
+                    "ticket"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid request, authentication failure, unavailable task, or stale lease."
+          }
+        }
+      },
+      "put": {
+        "summary": "Acknowledge a completed review clip upload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "side",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "original",
+                "output"
+              ]
+            }
+          },
+          {
+            "name": "X-Worker-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Clip accepted; the server completes the multipart and probes the ftyp signature.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Invalid request, authentication failure, unavailable task, or stale lease."
+          }
+        }
+      }
+    },
     "/api/worker/v2/media/heartbeat": {
       "post": {
         "summary": "Send a versioned capability heartbeat",
@@ -4251,6 +4417,15 @@
                     "1"
                   ]
                 }
+              },
+              "X-Review-Clip-Seconds": {
+                "description": "Capability advertisement: 5 when the claimed job is video.compress and review clips may be uploaded via the clip routes. The worker opts in via job.clips.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "5"
+                  ]
+                }
               }
             }
           },
@@ -4453,6 +4628,35 @@
                         "sizeBytes",
                         "sha256"
                       ]
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri",
+                          "description": "Signed GET URL. Send the signed If-Unmodified-Since header exactly; verify Last-Modified, sizeBytes and the body SHA-256."
+                        },
+                        "lastModified": {
+                          "type": "string",
+                          "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                        },
+                        "sizeBytes": {
+                          "type": "string",
+                          "pattern": "^[1-9][0-9]*$"
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
+                      },
+                      "required": [
+                        "url",
+                        "lastModified",
+                        "sizeBytes",
+                        "sha256"
+                      ]
                     }
                   ]
                 }
@@ -4632,7 +4836,22 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "properties": {}
+                "description": "Optional stable failure codes. Missing/absent code defaults to WORKER_FAILED; an unknown code is rejected with 400 validation.",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "enum": [
+                      "INVALID_JOB",
+                      "INVALID_OUTPUT",
+                      "INPUT_UNAVAILABLE",
+                      "OUTPUT_FAILED",
+                      "INSUFFICIENT_DISK_SPACE",
+                      "WORKER_CAPACITY",
+                      "WORKER_FAILED"
+                    ],
+                    "description": "Allowlisted compression failure code recorded with retry semantics on success (200 {})."
+                  }
+                }
               }
             }
           }

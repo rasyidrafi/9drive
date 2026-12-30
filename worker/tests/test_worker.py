@@ -1,5 +1,7 @@
 import base64
+import contextlib
 import hashlib
+import io
 import ssl
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +21,7 @@ from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MA
 from nine_drive_worker.runner import _infer_frames
 from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
-from nine_drive_worker.runner import LeaseKeeper, process_job, validate_result
+from nine_drive_worker.runner import LeaseKeeper, _describe_error, process_job, validate_result
 
 
 WORKER = "9245ccdf-af3c-4d53-900a-84d3244b03f0"
@@ -502,6 +504,71 @@ class WorkerTests(unittest.TestCase):
               patch("nine_drive_worker.runner.LeaseKeeper", return_value=keeper)):
             self.assertEqual(process_job(client, lease, plugin), "lease lost")
         client.complete.assert_not_called()
+
+    def _failure_client(self, boom_message="boom"):
+        secret_frame = b"RIFF-secret-frame-bytes-0123456789"
+        client = Mock()
+        client.frames.return_value = [secret_frame]
+        client.renew.return_value = time.monotonic() + 120
+        lease = Lease(Job(JOB, "image.classification", 1, "test-model", "V1", 1, "preview-384", "image/webp", 1),
+                      "test-lease", time.monotonic() + 120)
+        return client, lease, secret_frame
+
+    def test_plugin_error_cause_logged_once_without_leaking_frame(self):
+        client, lease, secret_frame = self._failure_client()
+
+        def plugin(preview, job):
+            raise ValueError("boom")
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(process_job(client, lease, plugin), "job failed")
+        self.assertEqual(client.fail.call_args[0][1:], ("INFERENCE_FAILED", False))
+        text = stderr.getvalue()
+        self.assertEqual(len(text.strip().splitlines()), 1, text)
+        self.assertIn("ValueError", text)
+        self.assertIn("boom", text)
+        self.assertIn("INFERENCE_FAILED", text)
+        self.assertIn("image.classification", text)
+        self.assertNotIn(repr(secret_frame), text)
+        self.assertNotIn(base64.b64encode(secret_frame).decode(), text)
+        self.assertNotIn("secret-frame", text)
+
+    def test_chained_plugin_error_cause_is_logged_and_sanitized(self):
+        client, lease, secret_frame = self._failure_client()
+
+        def plugin(preview, job):
+            try:
+                raise ValueError("boom https://example.invalid/x?sig=leak token=hunter2\nsecond")
+            except ValueError as error:
+                raise PluginError("INFERENCE_FAILED") from error
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(process_job(client, lease, plugin), "job failed")
+        self.assertEqual(client.fail.call_args[0][1:], ("INFERENCE_FAILED", False))
+        text = stderr.getvalue()
+        self.assertEqual(len(text.strip().splitlines()), 1, text)
+        self.assertIn("ValueError", text)
+        self.assertIn("boom", text)
+        self.assertNotIn("https://", text)
+        self.assertNotIn("hunter2", text)
+        self.assertNotIn("sig=leak", text)
+        self.assertNotIn(repr(secret_frame), text)
+        self.assertNotIn(base64.b64encode(secret_frame).decode(), text)
+
+    def test_describe_error_preserves_cause_chain(self):
+        self.assertEqual(_describe_error(ValueError("boom")), "ValueError: boom")
+        try:
+            try:
+                raise ValueError("boom")
+            except ValueError as error:
+                raise PluginError("INFERENCE_FAILED") from error
+        except PluginError as error:
+            self.assertIsInstance(error.__cause__, ValueError)
+            self.assertEqual(_describe_error(error), "ValueError: boom")
+        self.assertEqual(_describe_error(PluginError("TEMPORARY")), "")
+        self.assertEqual(_describe_error(None), "")
 
 
 if __name__ == "__main__":

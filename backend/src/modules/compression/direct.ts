@@ -1,4 +1,5 @@
 import { uploadedPart } from '../s3/uploaded-part.js'
+import type { CompressionObject } from '@prisma/client'
 import { GetObjectCommand, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { z } from 'zod'
@@ -8,7 +9,7 @@ import { sourceCondition } from '../s3/source-condition.js'
 import { signedStorageUrl } from '../s3/direct-requirements.js'
 import { HTTP } from '../../utils/http-status.js'
 import { chunkSize } from './policy.js'
-import { conflict, current, inspectOutput, inspectSource, type Job } from './provider.js'
+import { conflict, current, inspectOutput, inspectSource, outputPin, sameOutputPin, type Job, type ObjectInfo } from './provider.js'
 import { complete } from './s3-multipart.js'
 import { withS3 } from './s3-object.js'
 import { completedDigest, leaseWhere, persistPart, session, staged } from './transfer.js'
@@ -64,18 +65,34 @@ export async function directTransfer(job: Job, request: DirectRequest) {
   return await directPart(job, request)
 }
 
+function matchesJournal(options: { output: ObjectInfo; pin: string; bytes: bigint; digest: string }) {
+  const { output, pin, bytes, digest } = options
+  // WHY: The journal pin may predate a strong->"" flip; accept either live
+  // WHY: form as long as size, modified and digest bind the same generation.
+  return outputPin(output, digest) === pin ||
+    sameOutputPin({ pin, info: output, expected: { digest, size: bytes, knownModifiedMs: output.modifiedMs } })
+}
+
+function assertVerifiedOutput(options: { job: Job; row: CompressionObject; output: ObjectInfo; digest: string }) {
+  const { job, row, output, digest } = options
+  if (row.etag === null || row.etag === '' || !matchesJournal({ output, pin: row.etag, bytes: row.bytes, digest }) ||
+    output.size !== row.bytes || row.bytes !== job.outputBytes ||
+    output.id !== row.objectId || output.id === job.file.providerFileId) conflict()
+}
+
 async function directVerification(job: Job) {
   const row = await staged(job)
   const sha256 = completedDigest(job, row)
   const output = await inspectOutput(job)
-  if (row.etag === null || row.etag === '' || row.etag !== output.etag || output.size !== row.bytes || row.bytes !== job.outputBytes ||
-    output.id !== row.objectId || output.id === job.file.providerFileId) conflict()
+  assertVerifiedOutput({ job, row, output, digest: sha256 })
+  const condition = sourceCondition(output.etag)
   const url = await withS3(job.file, async ({ client, bucket }) => await getSignedUrl(client,
-    new GetObjectCommand({ Bucket: bucket, Key: output.id, VersionId: output.versionId, IfMatch: output.etag }),
-    { ...signingWindow(job), signableHeaders: new Set(['if-match']) },
+    new GetObjectCommand({ Bucket: bucket, Key: output.id, VersionId: output.versionId, ...condition.command }),
+    { ...signingWindow(job), signableHeaders: new Set([condition.header]) },
   )).catch(() => null)
-  if (url === null || !approved(url, 'if-match')) return unavailable()
-  return { url, etag: output.etag, sizeBytes: String(row.bytes), sha256 }
+  if (url === null || !approved(url, condition.header)) return unavailable()
+  if (condition.ticket.etag !== undefined) return { url, etag: condition.ticket.etag, sizeBytes: String(row.bytes), sha256 }
+  return { url, lastModified: condition.ticket.lastModified, sizeBytes: String(row.bytes), sha256 }
 }
 
 async function directPart(job: Job, request: Extract<DirectRequest, { offset: string }>) {

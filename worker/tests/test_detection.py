@@ -120,6 +120,20 @@ class DispatchAndValidationTests(unittest.TestCase):
             finally:
                 detection._reset_runtime()
 
+    def test_inference_failure_preserves_cause(self):
+        with mock.patch("nine_drive_worker.detection._decode_preview",
+                        return_value=object()), \
+                mock.patch("nine_drive_worker.detection._get_runtime",
+                           return_value=object()), \
+                mock.patch("nine_drive_worker.detection._run_ocr",
+                           side_effect=ValueError("boom")):
+            with self.assertRaises(PluginError) as ctx:
+                detection.run(_job(), b"RIFF\x04\x00\x00\x00WEBP")
+            self.assertEqual(ctx.exception.code, "INFERENCE_FAILED")
+            self.assertIsInstance(ctx.exception.__cause__, ValueError)
+            self.assertEqual(str(ctx.exception.__cause__), "boom")
+            self.assertTrue(ctx.exception.__suppress_context__)
+
 
 class DownloaderTests(unittest.TestCase):
     def test_pinned_manifest_and_requirements(self):

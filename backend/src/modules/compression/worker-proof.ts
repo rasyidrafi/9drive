@@ -1,9 +1,9 @@
-import type { Prisma } from '@prisma/client'
+import type { CompressionObject, Prisma } from '@prisma/client'
 import { createHash } from 'node:crypto'
 import { workerTransaction } from '../workers/runtime.js'
 import { lockWorker, parseStoredTasks } from './auth.js'
 import { reviewPeriod } from './policy.js'
-import { current, conflict, inspectSource, inspectOutput, type Job } from './provider.js'
+import { current, conflict, inspectSource, inspectOutput, outputPin, sameOutputPin, type Job, type ObjectInfo } from './provider.js'
 import { staged, completedDigest, leaseWhere, hasValue } from './transfer.js'
 
 type Proof = { sourceDigest: string; outputDigest: string; normalized: boolean; repaired: boolean; partialFrames?: number; credentialHash: string }
@@ -24,18 +24,42 @@ function providerTime(modifiedMs?: number) {
   return modifiedMs === undefined ? null : new Date(modifiedMs)
 }
 
-export async function handoffValidated(job: Job, proof: Proof) {
-  current(job)
-  const row = await staged(job)
+function assertProofDigests(options: { job: Job; row: CompressionObject; proof: Proof }) {
+  const { job, row, proof } = options
   if (completedDigest(job, row) !== proof.outputDigest || job.file.contentSha256 !== proof.sourceDigest ||
     job.file.pendingSha256 !== null || job.status !== 'leased' || !hasValue(job.workerId)) conflict()
   if (proof.partialFrames !== undefined) conflict()
+}
+
+function matchesHandoff(options: { output: ObjectInfo; pin: string; bytes: bigint; digest: string }) {
+  const { output, pin, bytes, digest } = options
+  // WHY: The journal pin (written at multipart completion) and the live HEAD
+  // WHY: may disagree only by a strong->"" flip. Accept either form when
+  // WHY: size, modified and digest bind the same generation; persist the
+  // WHY: live canonical pin so later HEADs that flip still match.
+  return outputPin(output, digest) === pin ||
+    sameOutputPin({ pin, info: output, expected: { digest, size: bytes, knownModifiedMs: output.modifiedMs } })
+}
+
+function assertHandoff(options: { job: Job; row: CompressionObject; original: ObjectInfo; output: ObjectInfo; proof: Proof }) {
+  const { job, row, original, output, proof } = options
+  const pin = row.etag
+  if (original.etag !== job.sourceEtag || pin === null || pin === '' ||
+    !matchesHandoff({ output, pin, bytes: row.bytes, digest: proof.outputDigest }) ||
+    output.size !== job.outputBytes) conflict()
+}
+
+export async function handoffValidated(job: Job, proof: Proof) {
+  current(job)
+  const row = await staged(job)
+  assertProofDigests({ job, row, proof })
   const partialFrames = null
-  const workerId = job.workerId
+  const workerId = job.workerId as string
   const original = await inspectSource(job)
   const output = await inspectOutput(job)
-  if (original.etag !== job.sourceEtag || row.etag !== output.etag || output.size !== job.outputBytes) conflict()
+  assertHandoff({ job, row, original, output, proof })
   const outputModifiedAt = providerTime(output.modifiedMs)
+  const journalEtag = row.etag as string
   await workerTransaction(async tx => {
     await authorizeProof(tx, { workerId, job, proof })
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job), sourceVersion: job.sourceVersion, sha256: proof.outputDigest,
@@ -47,8 +71,8 @@ export async function handoffValidated(job: Job, proof: Proof) {
         leaseExpiresAt: null, outputEtag: output.etag, outputModifiedAt,
         expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()
-    const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session, etag: output.etag },
-      data: { state: 'staged', session: null } })
+    const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session, etag: journalEtag },
+      data: { state: 'staged', session: null, etag: output.etag } })
     if (!saved.count) conflict()
   })
 }

@@ -82,12 +82,12 @@ def _decode_preview(image_bytes: bytes):
     """Decode preview bytes to RGB; map unusable input to INVALID_INPUT."""
     try:
         from PIL import Image
-    except ImportError:
+    except ImportError as error:
         # Without Pillow we can still reject obviously non-image input.
         if not (len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF"
                 and image_bytes[8:12] == b"WEBP"):
-            raise PluginError("INVALID_INPUT") from None
-        raise PluginError("TEMPORARY") from None
+            raise PluginError("INVALID_INPUT") from error
+        raise PluginError("TEMPORARY") from error
     try:
         Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
         with Image.open(BytesIO(image_bytes)) as image:
@@ -100,8 +100,8 @@ def _decode_preview(image_bytes: bytes):
         return rgb
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("INVALID_INPUT") from None
+    except Exception as error:
+        raise PluginError("INVALID_INPUT") from error
 
 
 def _load_runtime(path: Path) -> _Runtime:
@@ -111,15 +111,15 @@ def _load_runtime(path: Path) -> _Runtime:
         try:
             if not required.is_file() or required.stat().st_size <= 0:
                 raise PluginError("TEMPORARY")
-        except OSError:
-            raise PluginError("TEMPORARY") from None
+        except OSError as error:
+            raise PluginError("TEMPORARY") from error
 
     try:
         import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
     try:
         config = json.loads((base / "config.json").read_text(encoding="utf-8"))
@@ -173,8 +173,8 @@ def _load_runtime(path: Path) -> _Runtime:
             raise ValueError("empty prompt")
     except PluginError:
         raise
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
@@ -207,8 +207,8 @@ def _load_runtime(path: Path) -> _Runtime:
         runtime.embed_tokens = session("embed_tokens_quantized.onnx")
         runtime.decoder = session("decoder_model_merged_quantized.onnx")
         return runtime
-    except Exception:
-        raise PluginError("TEMPORARY") from None
+    except Exception as error:
+        raise PluginError("TEMPORARY") from error
 
 
 def _get_runtime() -> _Runtime:
@@ -293,8 +293,8 @@ def _caption(runtime: _Runtime, pixel_values) -> str:
 
         caption = runtime.tokenizer.decode(
             decoder_ids[1:], skip_special_tokens=True).strip()
-    except Exception:
-        raise PluginError("INFERENCE_FAILED") from None
+    except Exception as error:
+        raise PluginError("INFERENCE_FAILED") from error
 
     if not caption:
         raise PluginError("INFERENCE_FAILED")

@@ -22,6 +22,8 @@ mock.module('../src/modules/compression/transfer.js', () => ({
 }))
 mock.module('../src/modules/compression/provider.js', () => ({
   current: () => {}, conflict: () => { throw new Error('conflict') },
+  outputPin: (info: { etag: string }) => info.etag,
+  sameOutputPin: (pin: string, info: { etag: string }) => pin === info.etag,
   inspectSource: async () => ({ etag: '"source"', id: 'source' }),
   inspectOutput: async () => ({ etag: '"output"', size: 20n }),
 }))

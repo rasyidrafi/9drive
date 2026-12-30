@@ -9,6 +9,8 @@ import {
   discard,
   expectedInputBytes,
   failure,
+  isClipBytes,
+  isFailureCode,
   isLease,
   isTask,
   outputMimeForTask,
@@ -16,6 +18,7 @@ import {
   readJson,
   readOutputJson,
   validatePutOutput,
+  type CompressionFailureCode,
   type CompressionJob,
   type CompressionOutputDeclaration,
   type CompressionOutputMime,
@@ -24,6 +27,7 @@ import {
   type CompressionTask,
   type CompressionWorkerErrorCode,
   type DownloadInputOptions,
+  type FailOptions,
   type OpenOutputOptions,
   type PutOutputOptions,
   type SkipOptions,
@@ -34,6 +38,7 @@ import { uploadOutputFile } from './client-transfer.js'
 
 export { CompressionWorkerError, outputMimeForTask }
 export type {
+  CompressionFailureCode,
   CompressionJob,
   CompressionOutputDeclaration,
   CompressionOutputMime,
@@ -105,6 +110,17 @@ function heartbeatOptions(request: AbortSignal | CompressionHeartbeatOptions): C
   return request
 }
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+}
+
+// WHY: A clip ticket must sign the exact byte length over HTTPS with no embedded credentials, mirroring the direct-part approvals.
+function signedClipTicket(url: URL | null): url is URL {
+  return url !== null && url.protocol === 'https:' && url.username === '' && url.password === '' &&
+    url.searchParams.has('X-Amz-Signature') &&
+    url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('content-length') === true
+}
+
 export class CompressionWorkerClient {
   private readonly base: string
   private readonly apiTimeoutMs: number
@@ -162,6 +178,8 @@ export class CompressionWorkerClient {
       throw new CompressionWorkerError('INPUT_UNAVAILABLE', response.status)
     }
     const job = claimFrom(await readJson(response, 'INPUT_UNAVAILABLE'))
+    // WHY: Only an API that advertises the clip capability may ask the worker to spend time encoding review clips.
+    if (job?.task === 'video.compress' && response.headers.get('X-Review-Clip-Seconds') === '5') job.clips = true
     if (job && response.headers.get('X-Compression-Stages') === '1') job.stages = true
     return job
   }
@@ -213,10 +231,12 @@ export class CompressionWorkerClient {
     if (!response.ok) throw failure(response.status, { leased: true, code: 'INPUT_UNAVAILABLE' })
   }
 
-  async fail(job: CompressionJob, signal: AbortSignal): Promise<void> {
+  async fail({ job, signal, code }: FailOptions): Promise<void> {
+    // WHY: Only allowlisted codes cross the wire; unknown values fall back to the pre-code contract instead of leaking free text.
+    const failureCode = isFailureCode(code) ? code : undefined
     const response = await this.request({
       path: `/jobs/${encodeURIComponent(job.id)}/fail`,
-      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: '{}' },
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: failureCode === undefined ? '{}' : JSON.stringify({ code: failureCode }) },
       signal, timeoutMs: this.apiTimeoutMs, code: 'INPUT_UNAVAILABLE',
     })
     await discard(response)
@@ -262,6 +282,43 @@ export class CompressionWorkerClient {
     })
     await discard(response)
     if (!response.ok) throw failure(response.status, { leased: true, code: 'OUTPUT_FAILED' })
+  }
+
+  private async clipTicket(options: { job: CompressionJob; side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }) {
+    const { job, side, bytes, signal } = options
+    const plan = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/clip/${side}`,
+      init: { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: JSON.stringify({ sizeBytes: String(bytes.length) }) },
+      signal, timeoutMs: this.apiTimeoutMs, code: 'OUTPUT_FAILED',
+    })
+    if (!plan.ok) { await discard(plan); throw failure(plan.status, { leased: true, code: 'OUTPUT_FAILED' }) }
+    const planned: unknown = await readJson(plan, 'OUTPUT_FAILED')
+    const url = record(planned) && typeof planned.ticket === 'string' ? URL.parse(planned.ticket) : null
+    if (!signedClipTicket(url)) throw new CompressionWorkerError('OUTPUT_FAILED')
+    return url
+  }
+
+  // WHY: Clip bytes go straight to S3 via a signed single-part ticket; the API never relays them. Any failure is best-effort and swallowed by the runner.
+  async uploadClip(job: CompressionJob, options: { side: 'original' | 'output'; bytes: Buffer; signal: AbortSignal }): Promise<void> {
+    const { bytes, signal } = options
+    if (!isClipBytes(bytes)) throw new CompressionWorkerError('OUTPUT_FAILED')
+    const url = await this.clipTicket({ job, side: options.side, bytes, signal })
+    const stored = await fetch(url, { method: 'PUT', body: new Uint8Array(bytes), decompress: false, credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(this.transferTimeoutMs)]) }).catch(() => null)
+    if (!stored?.ok) throw new CompressionWorkerError('OUTPUT_FAILED')
+    await discard(stored)
+    await this.clipAck({ job, side: options.side, signal })
+  }
+
+  private async clipAck(options: { job: CompressionJob; side: 'original' | 'output'; signal: AbortSignal }) {
+    const { job, side, signal } = options
+    const ack = await this.request({
+      path: `/jobs/${encodeURIComponent(job.id)}/clip/${side}`,
+      init: { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Worker-Lease': job.leaseToken }, body: '{}' },
+      signal, timeoutMs: this.apiTimeoutMs, code: 'OUTPUT_FAILED',
+    })
+    if (!ack.ok) { await discard(ack); throw failure(ack.status, { leased: true, code: 'OUTPUT_FAILED' }) }
+    await discard(ack)
   }
 
   // WHY: Upload bounded chunks after declaring exact length, type and SHA-256; partial offsets advance from fresh reads, lost or rejected requests reconcile through POST /output, and stalled attempts stay bounded.

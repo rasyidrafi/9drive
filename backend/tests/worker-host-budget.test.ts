@@ -352,7 +352,7 @@ test('compressor runner holds the host slot and renews the lease while waiting',
       await writeFile(destination, job.id)
     },
     skip: async () => undefined,
-    fail: async job => {
+    fail: async ({ job }) => {
       calls.failed.push(job.id)
     },
     openOutput: async () => ({ offset: 0, chunkSize: 1024 }),

@@ -46,14 +46,30 @@ test('skipped jobs explain stable normalization details and preserve legacy fall
   for (const [code, text] of [
     ['INVALID_CONTAINER', 'container is invalid'],
     ['DECODE_FAILED', 'could not be decoded'],
-    ['RESOURCE_LIMIT_EXCEEDED', 'resource limit'],
+    ['RESOURCE_LIMIT_EXCEEDED', 'safe decoding limits'],
     ['INSUFFICIENT_DISK_SPACE', 'enough disk space'],
     ['NORMALIZATION_FAILED', 'decoded or converted safely'],
-    ['INPUT_SIZE', '10 GiB video limit'],
+    ['INPUT_SIZE', '10 GiB media limit'],
     ['UNKNOWN_LEGACY_CODE', 'could not safely compress'],
   ]) {
     assert.ok(renderJob({ status: 'skipped', errorCode: code }).includes(text), code)
   }
+})
+
+test('failed jobs explain finishing failures instead of the generic fallback', () => {
+  for (const [code, text] of [
+    ['WORKER_FAILED', 'worker stopped unexpectedly'],
+    ['OUTPUT_FAILED', 'could not be verified after encoding'],
+    ['PUBLICATION_BLOCKED', 'publication is temporarily blocked'],
+    ['LEASE_EXPIRED', 'returned to the queue'],
+    ['COMPRESSION_STALE', 'file changed while it was being processed'],
+  ]) {
+    const html = renderJob({ status: 'failed', errorCode: code })
+    assert.ok(html.includes(text), code)
+    assert.ok(html.includes(`>${code}<`), code)
+  }
+  assert.equal(model.compressionSkipExplanation('DIRECT_STORAGE_UNSUPPORTED'), 'Storage must support signed HTTPS S3 transfers and strong ETags. Check the account before retrying.')
+  assert.equal(model.compressionSkipExplanation('UNKNOWN_LEGACY_CODE'), 'The worker could not safely compress this file.')
 })
 
 

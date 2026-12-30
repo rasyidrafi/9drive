@@ -15,6 +15,8 @@ import { directRequest, directTransfer } from './direct.js'
 import { endAttempt } from './publication.js'
 import { openUpload } from './transfer.js'
 import { tokenHash } from '../workers/runtime.js'
+import { FAILURE_CODES, isFailureCode, type CompressionFailureCode } from '../compressor/client-protocol.js'
+import { ackClip, planClip } from './review-clips.js'
 import { chunkSize, compressionTasks, outputFormats, savesEnough } from './policy.js'
 import { capabilitiesSchema, resourceSchema } from '../media/heartbeat-schema.js'
 
@@ -52,6 +54,7 @@ compressionWorker.post('/heartbeat', async (req, res: WorkerResponse) => {
 compressionWorker.post('/claim', async (req, res: WorkerResponse) => {
   const { maxInputBytes } = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() }).parse(req.body ?? {})
   const job = await claim(res.locals.worker, maxInputBytes === undefined ? undefined : BigInt(maxInputBytes))
+  if (job?.task === 'video.compress') res.set('X-Review-Clip-Seconds', '5')
   res.set('X-Compression-Stages', '1')
   res.json({ job: job ? { ...job, directS3: true } : job })
 })
@@ -95,14 +98,22 @@ compressionWorker.post('/jobs/:id/skip', async (req, res: WorkerResponse) => {
   await endAttempt(job, { code, outcome: reason === 'insufficient' ? 'skip' : 'fail' })
   res.json({})
 })
+// WHY: failureCodes is the allowlist shared with the worker client; unknown or missing codes are rejected by zod or defaulted below, never stored as free text.
+const failureCodes = z.enum(FAILURE_CODES)
+const failBody = z.strictObject({ code: failureCodes.optional() })
+const DEFAULT_FAILURE_CODE: CompressionFailureCode = 'WORKER_FAILED'
+function failureCodeOf(body: unknown): CompressionFailureCode {
+  const { code } = failBody.parse(body ?? {})
+  return isFailureCode(code) ? code : DEFAULT_FAILURE_CODE
+}
 compressionWorker.post('/jobs/:id/fail', async (req, res: WorkerResponse) => {
-  z.strictObject({}).parse(req.body ?? {})
-  await endAttempt(await scope(req, res).check(), { code: 'WORKER_FAILED', outcome: 'retry' })
+  const code = failureCodeOf(req.body)
+  await endAttempt(await scope(req, res).check(), { code, outcome: 'retry' })
   res.json({})
 })
 compressionWorker.post(['/jobs/:id/cancel', '/jobs/:id/retry'], async (req, res: WorkerResponse) => {
-  z.strictObject({}).parse(req.body ?? {})
-  await endAttempt(await scope(req, res).check(), { code: 'WORKER_FAILED', outcome: 'retry' })
+  const code = failureCodeOf(req.body)
+  await endAttempt(await scope(req, res).check(), { code, outcome: 'retry' })
   res.json({})
 })
 compressionWorker.post('/jobs/:id/output', async (req, res: WorkerResponse) => {
@@ -121,6 +132,19 @@ compressionWorker.post('/jobs/:id/output', async (req, res: WorkerResponse) => {
   }
 })
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const clipSide = z.enum(['original', 'output'])
+const clipPlan = z.strictObject({ sizeBytes: z.string().regex(/^[1-9]\d{0,17}$/) })
+compressionWorker.post('/jobs/:id/clip/:side', async (req, res: WorkerResponse) => {
+  const side = clipSide.parse(req.params.side)
+  const { sizeBytes } = clipPlan.parse(req.body)
+  const { ticket } = await planClip(await scope(req, res).check(), { side, sizeBytes: BigInt(sizeBytes) })
+  res.json({ ticket })
+})
+compressionWorker.put('/jobs/:id/clip/:side', async (req, res: WorkerResponse) => {
+  const side = clipSide.parse(req.params.side)
+  await ackClip(await scope(req, res).check(), side)
+  res.json({ ok: true })
+})
 compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) => {
   const proof = z.strictObject({ sourceDigest: digest, outputDigest: digest, repaired: z.boolean(), normalized: z.boolean() }).parse(req.body)
   const job = await scope(req, res).check()

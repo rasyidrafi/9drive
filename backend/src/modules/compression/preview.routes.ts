@@ -10,6 +10,7 @@ import { withS3 } from './s3-object.js'
 import { validationFingerprint } from './worker-proof.js'
 import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { review } from './publication.js'
+import { verifiedClip } from './review-clips.js'
 
 const redirectStatus = 307
 const previewSeconds = 45
@@ -48,9 +49,17 @@ async function checkPreview(id: string, token: string) {
     return await review(grant.userId, grant.id)
 }
 
-async function signedPreview(job: Awaited<ReturnType<typeof review>>, kind: 'original' | 'output') {
+type PreviewJob = Awaited<ReturnType<typeof review>>
+
+async function previewObject(job: PreviewJob, kind: 'original' | 'output') {
+  // WHY: A verified clip is the review contract; a missing or stale clip falls back to the full object rather than failing the preview.
+  const clip = job.task === 'video.compress' ? await verifiedClip(job, kind) : null
+  return clip ?? (kind === 'original' ? await inspectSource(job) : await inspectOutputForRead(job))
+}
+
+async function signedPreview(job: PreviewJob, kind: 'original' | 'output') {
   if (job.file.provider !== 's3' || job.outputEtag === null || job.outputEtag === '' || job.workerProof !== validationFingerprint(job, job.outputEtag)) conflict()
-  const object = kind === 'original' ? await inspectSource(job) : await inspectOutputForRead(job)
+  const object = await previewObject(job, kind)
   const url = await withS3(job.file, async ({ client, bucket }) => await getSignedUrl(client,
     new GetObjectCommand({ Bucket: bucket, Key: object.id, VersionId: object.versionId,
       ResponseContentType: object.mimeType, ResponseContentDisposition: job.mode === 'derivative' ? 'attachment' : 'inline', ResponseCacheControl: 'private, no-store' }),

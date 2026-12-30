@@ -159,6 +159,11 @@ const skipExplanations = new Map([
   ['OUTPUT_TIMING', 'The output frame timing did not match the expected timeline.'],
   ['OUTPUT_SEI', 'The output did not preserve the required embedded video data.'],
   ['OUTPUT_AUDIO', 'The output did not preserve the original AAC packets.'],
+  ['WORKER_FAILED', 'The worker stopped unexpectedly. The original is unchanged. You can retry compression.'],
+  ['OUTPUT_FAILED', 'The compressed result could not be verified after encoding. The original is unchanged.'],
+  ['PUBLICATION_BLOCKED', 'The compressed result is ready, but publication is temporarily blocked. It will retry automatically. Check storage if this continues.'],
+  ['LEASE_EXPIRED', 'Processing took too long and the job was returned to the queue.'],
+  ['COMPRESSION_STALE', 'The file changed while it was being processed. Queue compression again.'],
 ])
 
 export function compressionSkipExplanation(code: string) {

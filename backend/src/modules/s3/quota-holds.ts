@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 
+// WHY: 'clip' rows are planned worker-uploaded staged objects (<=4MiB
+// WHY: each); excluding them let planClip reserve repeatedly against the
+// WHY: same free bytes and overcommit the account.
 export function compressionHolds() {
-  return { state: { in: ['uploading', 'staged', 'promote'] } }
+  return { state: { in: ['uploading', 'staged', 'promote', 'clip'] } }
 }
 
 export async function requestQuotaRefresh(tx: Prisma.TransactionClient, accountId: string) {

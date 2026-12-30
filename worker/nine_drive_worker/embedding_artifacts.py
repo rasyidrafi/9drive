@@ -18,8 +18,8 @@ def _verified_artifact(profile, artifact, limit):
             raise PluginError('TEMPORARY')
         with path.open('rb') as stream:
             data = stream.read(limit + 1)
-    except OSError:
-        raise PluginError('TEMPORARY') from None
+    except OSError as error:
+        raise PluginError('TEMPORARY') from error
     if not data or len(data) > limit or sha256(data).hexdigest() != expected:
         raise PluginError('INFERENCE_FAILED')
     return data
