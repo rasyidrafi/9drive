@@ -1,4 +1,5 @@
 import { requestVerification } from '../uploads/verification-admission.js'
+import { requireStorageEtag } from '../s3/direct-requirements.js'
 import { validationFingerprint } from './worker-proof.js'
 import { HTTP } from '../../utils/http-status.js'
 import { type CompressionJob, Prisma } from '@prisma/client'
@@ -11,7 +12,6 @@ import { conflict, current, includeFile, inspectOutput, inspectSource, type Job,
 import { outputName, savesEnough } from './policy.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { hasValue, leaseWhere } from './transfer.js'
-import { fenceRecoveryReplacement } from './recovery-fence.js'
 
 import { delayAi, retireAi } from './dependencies.js'
 
@@ -46,7 +46,7 @@ export async function endAttempt(job: CompressionJob, { code, outcome, expired =
 }
 
 export async function review(userId: string, id: string) {
-  const job = await prisma.compressionJob.findFirst({ where: { id, userId, status: 'review', expiresAt: { gt: new Date() },
+  const job = await prisma.compressionJob.findFirst({ where: { id, userId, status: 'review', OR: [{ mode: 'replace-v2' }, { expiresAt: { gt: new Date() } }],
     file: { user: { status: 'active' } } }, include: includeFile })
   if (!job) conflict()
   current(job)
@@ -68,6 +68,8 @@ async function prepareReplacement(job: Job) {
   const contentSha256 = job.sha256
   if (!hasValue(job.sourceEtag) || !hasValue(job.outputEtag) || !hasValue(contentSha256)) conflict()
   const original = await inspectSource(job)
+  await current(job).requireUnversioned(job.file)
+  requireStorageEtag(original.etag)
   const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? original.verifiedSha256
   if (!hasValue(originalSha256)) throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_SOURCE_HASH_REQUIRED', 'A verified source hash is required for replacement.')
   const output = await inspectOutput(job)
@@ -85,9 +87,14 @@ async function updateAnalysis(tx: Prisma.TransactionClient, { job, next, origina
   if (!video) await tx.aiCanonicalPreview.deleteMany({ where: { userId: job.userId, fileId: file.id } })
 }
 
+function requireVerifiedCurrent(job: Job) {
+  current(job)
+  if (job.file.pendingSha256 !== null) conflict()
+}
+
 async function replace(job: Job) {
   if (!hasValue(job.outputEtag) || job.workerProof !== validationFingerprint(job, job.outputEtag)) conflict()
-  if (job.mode !== 'review') conflict()
+  if ((job.mode !== 'review' && job.mode !== 'replace' && job.mode !== 'replace-v2') || job.partialFrames !== null) conflict()
   const { original, output, originalSha256, contentSha256 } = await prepareReplacement(job)
   await workerTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
@@ -95,9 +102,8 @@ async function replace(job: Job) {
     const live = await tx.compressionJob.findFirst({ where: { id: job.id, userId: job.userId, file: { user: { status: 'active' } } }, include: includeFile })
     if (!live || live.workerProof !== validationFingerprint(live, output.etag) || live.sourceVersion !== job.sourceVersion || live.objectId !== output.id || live.sha256 !== contentSha256 ||
       live.sourceEtag !== original.etag || live.outputEtag !== output.etag) conflict()
-    current(live)
+    requireVerifiedCurrent(live)
     const file = live.file
-    await fenceRecoveryReplacement(tx, file)
     const name = await nameFor(tx, live)
     await completeReview(tx, { job, output })
     const accountId = file.connectedAccountId
@@ -143,7 +149,7 @@ export async function decide({ userId, id, action }: Decision) {
 }
 
 async function completeReview(tx: Prisma.TransactionClient, { job, output }: { job: Job; output: ObjectInfo }) {
-  const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', expiresAt: { gt: new Date() } },
+  const changed = await tx.compressionJob.updateMany({ where: { id: job.id, status: 'review', OR: [{ mode: 'replace-v2' }, { expiresAt: { gt: new Date() } }] },
     data: { status: 'completed', outputModifiedAt: output.modifiedMs === undefined ? null : new Date(output.modifiedMs), completedAt: new Date(), errorCode: null, previewHash: null, previewSession: null, previewUntil: null, expiresAt: null } })
   if (!changed.count) conflict()
 }

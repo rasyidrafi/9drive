@@ -51,20 +51,22 @@ function ReviewContents({ job, action, onDimensions }: ReviewContentsProps) {
   const outputAvailable = Boolean(job.outputMime) && Boolean(job.outputBytes)
   const savings = describeSavings({ job, outputAvailable })
   const preview = usePreviewComparison(job.id)
-  const [readiness, setReadiness] = useState({ attempt: -1, original: false, output: false })
-  const ready = readiness.attempt === preview.attempt && readiness.original && readiness.output && !preview.error
+  const [readiness, setReadiness] = useState({ attempt: -1, original: false, originalUnavailable: false, output: false })
+  const ready = readiness.attempt === preview.attempt && (readiness.original || readiness.originalUnavailable) && readiness.output && !preview.error
   function setSideReady(side: 'original' | 'output', value: boolean) {
     setReadiness((previous) => {
-      if (previous.attempt === preview.attempt && (side === 'original' ? previous.original : previous.output) === value) return previous
+      if (previous.attempt === preview.attempt && (side === 'original' ? previous.original === value && previous.originalUnavailable === !value : previous.output === value)) return previous
       return {
-        ...(previous.attempt === preview.attempt ? previous : { attempt: preview.attempt, original: false, output: false }),
+        ...(previous.attempt === preview.attempt ? previous : { attempt: preview.attempt, original: false, originalUnavailable: false, output: false }),
         [side]: value,
+        ...(side === 'original' ? { originalUnavailable: !value } : {}),
       }
     })
   }
   return (
     <div className="compression-review" data-file-id={job.fileId} aria-busy={preview.loading || action.busy !== null || undefined}>
       <PreviewComparison id={id} job={job} preview={preview} outputAvailable={outputAvailable} onReadyChange={setSideReady} onDimensions={onDimensions} />
+      {readiness.attempt === preview.attempt && readiness.originalUnavailable && <p role="status">Original preview unavailable. Review the compressed output before choosing Replace.</p>}
       {job.partialFrames != null && <p role="status">Partial recovery: {job.partialFrames} verified frames. The remaining frames are missing; the original is retained.</p>}
       <div className="compression-review__meta">
         <strong>{savings.label.includes('%') ? `Save ${savings.label}` : savings.label}</strong>

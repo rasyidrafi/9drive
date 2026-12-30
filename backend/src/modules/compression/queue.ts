@@ -43,7 +43,7 @@ export function compressionTaskFor(mime: string, name = ''): CompressionTask | n
 }
 
 function modeOf(value: unknown): CompressionMode {
-  return value === 'replace' ? 'replace' : defaults.mode
+  return value === 'replace-v2' ? 'replace' : defaults.mode
 }
 
 function eligibleTask(file: CompressionFile): CompressionTask | null {
@@ -60,7 +60,7 @@ function jobData(file: CompressionFile, { task, mode, workerPlan }: { task: Comp
     userId: file.userId,
     sourceVersion: sourceVersion(file),
     task,
-    mode,
+    mode: mode === 'replace' ? 'replace-v2' : mode,
     workerPlan: workerPlan ?? null,
     status: 'queued',
     originalBytes: file.sizeBytes,
@@ -97,7 +97,7 @@ export async function enqueueAutomaticInTransaction(tx: Prisma.TransactionClient
   if (!eligibleTask(file)) return 0
 
   const policy = await tx.compressionPolicy.findUnique({ where: { userId: file.userId } })
-  if (!permitsAutomaticMode(policy)) return 0
+  if (!permitsAutomaticMode(policy) || policy.mode === 'replace') return 0
 
   const user = await tx.user.findUnique({ where: { id: file.userId }, select: { status: true } })
   if (user?.status !== 'active') return 0
@@ -260,7 +260,7 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
     if (!file || !/^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')) return false
     if (!matchesRecoverySource(file, { task, originalBytes, version })) return false
     const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
-    if (modeOf(policy?.mode) !== mode) return false
+    if ((policy?.mode ?? defaults.mode) !== mode) return false
     const { count } = await tx.compressionJob.updateMany({
       where: { ...where, userId, fileId, mode, sourceVersion: version, updatedAt: job.updatedAt },
       data: { ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },

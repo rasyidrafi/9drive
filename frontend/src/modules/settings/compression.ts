@@ -52,6 +52,7 @@ export function compressionStatusLabel(status: string): string {
 export type CompressionMode = 'review' | 'replace'
 
 export type CompressionPolicy = {
+  replaceConfirmationRequired?: boolean
   preferences?: WorkerChoice[]
   automatic: boolean
   imageMiB: number

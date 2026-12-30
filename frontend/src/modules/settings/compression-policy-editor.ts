@@ -31,7 +31,7 @@ export function useCompressionPolicyEditor({ policy, setPolicy, readBlocked }: O
     setSaving(true)
     setFeedback(null)
     try {
-      await apiFetch('/compression/policy', { method: 'PATCH', body: JSON.stringify(validated) })
+      await apiFetch('/compression/policy', { method: 'PATCH', body: JSON.stringify({ ...validated, ...(validated.mode === 'replace' ? { confirmDeleteOriginal: true } : {}) }) })
       setPolicy(validated)
       setEdits(null)
       setFeedback({ text: 'Compression settings saved.' })

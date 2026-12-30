@@ -345,7 +345,7 @@ test('manual queue walks owned recursive folders without a size threshold and sn
 test('manual compression reopens only a skipped version, even below threshold in replace mode', async () => {
   const fixture = install()
   installDelay(fixture)
-  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace', imageMiB: 5, videoMiB: 100 })
+  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace-v2', imageMiB: 5, videoMiB: 100 })
   fixture.putFile(row('clip', { mimeType: 'video/x-matroska', sizeBytes: 1n * MiB }))
   const manual = () => queueManual({ userId: 'owner', fileIds: ['clip'], folderIds: [], expectedMode: 'replace' })
   assert.equal((await manual()).queued, 1)
@@ -355,7 +355,7 @@ test('manual compression reopens only a skipped version, even below threshold in
   assert.equal(job.errorCode, null)
   assert.equal(job.attempt, 0)
   assert.equal(job.status, 'queued')
-  assert.equal(job.mode, 'replace')
+  assert.equal(job.mode, 'replace-v2')
   assert.equal((await manual()).queued, 0)
   assert.equal(fixture.jobs.size, 1)
 })
@@ -363,7 +363,7 @@ test('manual compression reopens only a skipped version, even below threshold in
 test('manual queue protects disabled users, stale policy modes, compressed versions, and existing job rows', async () => {
   const fixture = install()
   const calls = installDelay(fixture)
-  fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'replace', imageMiB: 5, videoMiB: 100 })
+  fixture.policies.set('owner', { userId: 'owner', automatic: false, mode: 'replace-v2', imageMiB: 5, videoMiB: 100 })
   const photo = fixture.putFile(row('photo', { sizeBytes: 100n }))
 
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 0 })
@@ -371,7 +371,7 @@ test('manual queue protects disabled users, stale policy modes, compressed versi
 
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'replace' }), { queued: 1, skipped: 0 })
   const original = [...fixture.jobs.values()][0]
-  assert.equal(original.mode, 'replace')
+  assert.equal(original.mode, 'replace-v2')
   assert.equal(calls.length, 1)
 
   // Changing policy never approves or rewrites an existing job.
@@ -379,7 +379,7 @@ test('manual queue protects disabled users, stale policy modes, compressed versi
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'replace' }), { queued: 0, skipped: 0 })
   assert.deepEqual(await queueManual({ userId: 'owner', fileIds: ['photo'], folderIds: [], expectedMode: 'review' }), { queued: 0, skipped: 1 })
   assert.equal(fixture.jobs.size, 1)
-  assert.equal(original.mode, 'replace')
+  assert.equal(original.mode, 'replace-v2')
   assert.equal(calls.length, 1, 'a duplicate insert does not delay AI twice')
 
   // A new content version gets its own job; the older job row is preserved.
@@ -429,12 +429,12 @@ test('automatic queue is strict at thresholds, obeys policy snapshots, and skips
   assert.equal(imageJob.sourceVersion, sourceVersion(overImage))
   assert.equal(videoJob.task, 'video.compress')
 
-  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace', imageMiB: 1, videoMiB: 2 })
+  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace-v2', imageMiB: 1, videoMiB: 2 })
   const customExact = fixture.putFile(row('custom-exact', { sizeBytes: 1n * MiB }))
   assert.equal(await auto(customExact), 0)
   const customOver = fixture.putFile(row('custom-over', { sizeBytes: 1n * MiB + 1n }))
   assert.equal(await auto(customOver), 1)
-  assert.equal([...fixture.jobs.values()].find(job => job.fileId === 'custom-over')!.mode, 'replace')
+  assert.equal([...fixture.jobs.values()].find(job => job.fileId === 'custom-over')!.mode, 'replace-v2')
   const customVideo = fixture.putFile(row('custom-video', { mimeType: 'video/webm', sizeBytes: 2n * MiB + 1n }))
   assert.equal(await auto(customVideo), 1)
 
@@ -482,4 +482,13 @@ test('automatic jobs snapshot ordered profiles and manual jobs pin only the requ
   assert.equal(workerProfile(manualJob, 'cpu'), null)
   assert.equal(workerProfile(manualJob, 'laptop'), 'default')
   assert.equal(policy.workerPlan, workerPlan)
+})
+
+
+test('legacy automatic policies do not authorize destructive replacement', async () => {
+  const fixture = install()
+  installDelay(fixture)
+  fixture.policies.set('owner', { userId: 'owner', automatic: true, mode: 'replace', imageMiB: 1, videoMiB: 1 })
+  const file = fixture.putFile(row('old-policy', { sizeBytes: 10n * MiB }))
+  assert.equal(await prisma.$transaction(tx => enqueueAutomaticInTransaction(tx, file)), 0)
 })

@@ -131,13 +131,12 @@ test('queue responses must confirm both counts rather than assuming success', ()
   }
 })
 
-test('review and automatic copy modes retain originals unless review replacement is deliberate', () => {
+test('review and automatic modes explain when the original is deleted', () => {
   const review = compressionModeNotice({ mode: 'review' })
   const replace = compressionModeNotice({ mode: 'replace' })
-  assert.match(review.body, /Originals stay in place unless you explicitly choose Replace/)
-  assert.match(review.body, /recovered copies are kept separately/)
-  assert.match(replace.body, /copies are saved separately/)
-  assert.match(replace.body, /Originals are retained/)
+  assert.match(review.body, /Choosing Replace replaces the original, which is then deleted/)
+  assert.match(replace.body, /After upload and verification/)
+  assert.match(replace.body, /original is then deleted/)
   assert.equal(replace.confirmLabel, 'Queue compression')
 })
 
@@ -159,7 +158,7 @@ test('binary media extensions are hints while SVG and already-compressed files a
 test('policy and target summaries explain scope without pretending unsupported files are queued', () => {
   assert.match(compressionPolicySummary(policy({ automatic: false })), /Automatic upload processing is off/)
   assert.match(compressionPolicySummary(policy({ automatic: true, imageMiB: 5, videoMiB: 100 })), /images above 5 MiB and videos above 100 MiB/)
-  assert.match(compressionTargetCopy({ kind: 'file', name: 'a.jpg', fileIds: ['a'] }).scope, /automatically attempts recovery/)
+  assert.match(compressionTargetCopy({ kind: 'file', name: 'a.jpg', fileIds: ['a'] }).scope, /original remains available/)
   assert.match(compressionTargetCopy({ kind: 'folder', name: 'Trip', folderIds: ['f'] }).scope, /subfolders/)
   assert.equal(compressionTargetCopy({ kind: 'files', fileIds: ['a'] }).description, '1 selected file')
   assert.equal(compressionTargetCopy({ kind: 'files', fileIds: ['a', 'b'] }).title, 'Compress files')
@@ -198,9 +197,8 @@ test('confirmation renders the review snapshot, loading and error states', async
   assert.doesNotMatch(review, /Compress &amp; replace/)
 
   const replace = render({ policy: policy({ automatic: true, mode: 'replace' }) })
-  assert.match(replace, /Keep a compressed copy/)
-  assert.match(replace, /Originals are retained/)
-  assert.doesNotMatch(replace, /permanently deleted/)
+  assert.match(replace, /Replace automatically/)
+  assert.match(replace, /original is then deleted/)
   assert.match(replace, /images above 5 MiB and videos above 100 MiB/)
 
   const failed = render({ policy: policy(), submitError: 'Settings changed. Confirm the current mode.' })

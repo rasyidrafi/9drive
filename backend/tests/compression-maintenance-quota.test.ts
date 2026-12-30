@@ -24,11 +24,12 @@ function fixture(accounts: string[]) {
   }
   const key = encryptText('fixture')
   const rows = accounts.map((accountId, i) => ({ id: `file-${i}`, jobId: `file-${i}`, accountId,
-    objectId: `file-${i}`, userId: 'owner', state: 'promote', etag: '"version"', nextCheck: new Date(0) }))
+    objectId: `file-${i}`, userId: 'owner', state: 'promote', bytes: 1n, etag: '"version"', nextCheck: new Date(0) }))
   const files = rows.map(row => ({ id: row.id, providerFileId: row.objectId, sizeBytes: 1n,
     checksum: '"version"', name: row.id, connectedAccountId: row.accountId }))
   const markers = new Map<string, Marker>()
   const events: string[] = []
+  const charges: Array<{ account: string; bytes: bigint }> = []
   let duringList: (() => void | Promise<void>) | undefined
   const match = (where: Marker) => {
     const marker = markers.get(where.accountId)
@@ -80,6 +81,10 @@ function fixture(accounts: string[]) {
     if (match(where)) markers.delete(where.accountId)
   })
   stub(prisma, '$transaction', async run => run(prisma))
+  stub(prisma.storageAccount, 'updateMany', async ({ where, data }) => {
+    charges.push({ account: where.connectedAccountId, bytes: data.usedBytes.increment })
+    return { count: 1 }
+  })
   stub(prisma.storageAccount, 'findUnique', async () => null)
   stub(prisma.storageAccount, 'upsert', async ({ where, create }) => {
     assert.equal(create.usedBytes, 3n)
@@ -96,16 +101,17 @@ function fixture(accounts: string[]) {
     if (ContinuationToken) await duringList?.()
     return ContinuationToken ? { Contents: [{ Size: 2 }] } : { Contents: [{ Size: 1 }], NextContinuationToken: 'second' }
   })
-  return { rows, markers, events, candidates, onList: (fn?: typeof duringList) => { duringList = fn } }
+  return { rows, markers, events, charges, candidates, onList: (fn?: typeof duringList) => { duringList = fn } }
 }
 
 const scan = (account: string) => [`list:${account}:first`, `list:${account}:second`, `quota:${account}`]
 
 test('compression checks each object but scans quota once per S3 account per pass', async () => {
-  const { rows, markers, events } = fixture(['a', 'a', 'b'])
+  const { rows, markers, events, charges } = fixture(['a', 'a', 'b'])
   await maintainCompression()
   assert.deepEqual(events, ['head:file-0', 'head:file-1', 'head:file-2', ...scan('a'), ...scan('b')])
   assert.equal(rows.length, 0)
+  assert.deepEqual(charges, [{ account: 'a', bytes: 1n }, { account: 'a', bytes: 1n }, { account: 'b', bytes: 1n }])
   assert.equal(markers.size, 0)
   await maintainCompression()
   assert.equal(events.length, 9)

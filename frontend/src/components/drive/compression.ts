@@ -172,7 +172,7 @@ export async function queueCompressionJobs(
 export function compressionTargetCopy(target: CompressionTarget) {
   if (target.kind === 'file') return {
     title: 'Compress file', description: target.name,
-    scope: 'A worker checks the file contents and automatically attempts recovery if needed. Your original is retained.',
+    scope: 'The original remains available while a worker compresses and verifies the output.',
   }
   if (target.kind === 'folder') return {
     title: 'Compress folder', description: target.name,
@@ -191,15 +191,15 @@ export function compressionModeNotice(
   if (policy.mode === 'replace') {
     return {
       mode: 'replace',
-      title: 'Keep a compressed copy',
-      body: 'Verified compressed copies are saved separately. Originals are retained, including when automatic replacement was previously selected.',
+      title: 'Replace automatically',
+      body: 'After upload and verification, the compressed file replaces the original. The original is then deleted.',
       confirmLabel: 'Queue compression',
     }
   }
   return {
     mode: 'review',
     title: 'Review before replacing',
-    body: 'Healthy compressed copies wait in review for seven days. Originals stay in place unless you explicitly choose Replace; recovered copies are kept separately.',
+    body: 'Compressed files wait in review for seven days. Choosing Replace replaces the original, which is then deleted.',
     confirmLabel: 'Queue for review',
   }
 }

@@ -55,6 +55,7 @@ const policySchema = z.strictObject({
   imageMiB: z.number().int().min(1).max(MAX_MIB),
   videoMiB: z.number().int().min(1).max(MAX_MIB),
   mode: z.enum(['review', 'replace']),
+  confirmDeleteOriginal: z.boolean().optional(),
 })
 
 const listQuerySchema = z.strictObject({
@@ -185,12 +186,14 @@ function checkedWorker(workers: WorkerView[], choice: WorkerChoice) {
 function mountMutationRoutes(router: Router, deps: AdminDeps): void {
   router.patch('/policy', requireActiveOwner, async (req, res) => {
     const userId = authenticatedUser(req).id
-    const { preferences, ...policy } = parse(policySchema, req.body)
+    const { preferences, confirmDeleteOriginal, ...policy } = parse(policySchema, req.body)
+    if (policy.mode === 'replace' && confirmDeleteOriginal !== true) validationError()
     if (preferences) {
       const workers = await deps.listWorkers(userId)
       for (const choice of preferences) checkedWorker(workers, choice)
     }
-    const input = preferences ? { ...policy, workerPlan: JSON.stringify({ preferences }) } : policy
+    const stored = { ...policy, mode: policy.mode === 'replace' ? 'replace-v2' : policy.mode }
+    const input = preferences ? { ...stored, workerPlan: JSON.stringify({ preferences }) } : stored
     const saved = await prisma.compressionPolicy.upsert({
       where: { userId },
       create: { userId, ...input },

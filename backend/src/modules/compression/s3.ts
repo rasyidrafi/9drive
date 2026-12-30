@@ -1,5 +1,6 @@
 import { outputExtension } from './policy.js'
-import { AbortMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
+import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
+import { AbortMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand, GetBucketVersioningCommand } from '@aws-sdk/client-s3'
 import { randomUUID } from 'node:crypto'
 import { HTTP } from '../../utils/http-status.js'
 import { buildS3ObjectKey, getS3ConfigForAccount } from '../s3/s3.service.js'
@@ -45,6 +46,17 @@ export async function abort(file: StorageContext, state: Session): Promise<void>
 
 export async function inspect(file: StorageContext, id: string): Promise<ObjectInfo | null> {
   return await withS3(file, ({ bucket, client }) => headObject(client, { bucket, key: id }))
+}
+
+// WHY: An unqualified S3 delete leaves old bytes behind when bucket versioning is active.
+export async function requireUnversioned(file: StorageContext): Promise<void> {
+  await withS3(file, async ({ bucket, client }) => {
+    const result = await client.send(new GetBucketVersioningCommand({ Bucket: bucket })).catch((error: unknown) => {
+      if (error instanceof Error && ['AccessDenied', 'NotImplemented', 'MethodNotAllowed'].includes(error.name)) throw new DirectStorageUnsupported()
+      throw error
+    })
+    if (result.Status !== undefined) throw new DirectStorageUnsupported()
+  })
 }
 
 export async function remove(file: StorageContext, { id, etag }: ObjectVersion): Promise<void> {

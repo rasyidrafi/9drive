@@ -91,7 +91,7 @@ export function CompressionConfirmation(props: CompressionConfirmationProps) {
           <summary className="w-fit cursor-pointer text-accent">Compression details</summary>
           <div className="mt-2 grid gap-2 text-xs">
             <p>{copy.scope}</p>
-            <p>A trusted worker verifies the media and attempts recovery when needed. If no usable or sufficiently smaller output is produced, the original remains unchanged. A partial recovery is clearly marked.</p>
+            <p>A trusted worker verifies the output. If the upload fails or the output is incomplete or not sufficiently smaller, the original remains unchanged.</p>
             <p>Videos up to 3 hours are capped at 30 fps. Lower frame rates stay unchanged.</p>
             <p>{compressionPolicySummary(props.policy)}</p>
           </div>

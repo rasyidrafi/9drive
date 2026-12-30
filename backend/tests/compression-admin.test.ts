@@ -285,7 +285,7 @@ test('external-only waits without a worker and routing stays owner-scoped', asyn
 })
 
 test('GET lists only owned jobs with documented fields, status filtering and completed savings', async () => {
-  addPolicy(ownerId, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace' })
+  addPolicy(ownerId, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace-v2' })
   addPolicy(otherId, { automatic: true, imageMiB: 1, videoMiB: 1, mode: 'replace' })
   const older = addJob({
     status: 'completed', originalBytes: 10_000n, outputBytes: 8_500n,
@@ -426,6 +426,7 @@ test('PATCH policy requires the full valid policy and upserts only the owner row
     { automatic: true, imageMiB: 1.5, videoMiB: 100, mode: 'review' },
     { automatic: true, imageMiB: 5, videoMiB: 2_147_483_648, mode: 'review' },
     { automatic: true, imageMiB: 5, videoMiB: 100, mode: 'auto' },
+    { automatic: true, imageMiB: 5, videoMiB: 100, mode: 'replace' },
     { automatic: true, imageMiB: '5', videoMiB: 100, mode: 'review' },
   ]) {
     const response = await call('PATCH', '/policy', body, ownerToken)
@@ -436,22 +437,31 @@ test('PATCH policy requires the full valid policy and upserts only the owner row
   assert.equal(policyUpserts.length, 0)
 
   const input = { automatic: true, imageMiB: 8, videoMiB: 128, mode: 'replace' }
-  const saved = await call('PATCH', '/policy', input, ownerToken)
+  const stored = { ...input, mode: 'replace-v2' }
+  const saved = await call('PATCH', '/policy', { ...input, confirmDeleteOriginal: true }, ownerToken)
   assert.equal(saved.status, 200)
   assert.deepEqual(saved.body, { policy: input })
   assert.equal(policyUpserts.length, 1)
   assert.deepEqual(policyUpserts[0], {
     where: { userId: ownerId },
-    create: { userId: ownerId, ...input },
-    update: input,
+    create: { userId: ownerId, ...stored },
+    update: stored,
   })
-  assert.deepEqual(policies.get(ownerId), { userId: ownerId, ...input })
+  assert.deepEqual(policies.get(ownerId), { userId: ownerId, ...stored })
   assert.deepEqual(policies.get(otherId), otherBefore)
 
   const updated = { automatic: false, imageMiB: 1, videoMiB: 2_147_483_647, mode: 'review' }
   const again = await call('PATCH', '/policy', updated, ownerToken)
   assert.equal(again.status, 200)
   assert.deepEqual(policies.get(ownerId), { userId: ownerId, ...updated })
+})
+
+test('legacy automatic-copy policy stays paused until destructive replacement is explicitly confirmed', async () => {
+  addPolicy(ownerId, { automatic: true, imageMiB: 7, videoMiB: 120, mode: 'replace' })
+  const response = await call('GET', '', undefined, ownerToken)
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body.policy, { automatic: false, imageMiB: 7, videoMiB: 120,
+    mode: 'review', replaceConfirmationRequired: true })
 })
 
 test('POST jobs requires expectedMode and passes the manual queue snapshot to queueManual', async () => {

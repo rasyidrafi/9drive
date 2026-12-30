@@ -104,7 +104,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         const signed = Boolean(req.headers.authorization || url.searchParams.has('X-Amz-Signature'))
         requests.push({ method: req.method ?? '', key: objectKey, signed })
         if (!signed) return res.writeHead(403).end()
-        if ((req.method === 'GET' && !url.searchParams.has('uploadId')) || req.method === 'PUT') {
+        if ((req.method === 'GET' && !url.searchParams.has('uploadId') && !url.searchParams.has('versioning')) || req.method === 'PUT') {
           if (!url.searchParams.has('X-Amz-Signature') || req.headers.authorization || req.headers.cookie || req.headers.referer ||
               Object.keys(req.headers).some(name => name.includes('lease') || name.includes('worker-token'))) return res.writeHead(403).end()
         }
@@ -115,6 +115,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         const id = url.searchParams.get('uploadId')
         const part = url.searchParams.get('partNumber')
         const xml = (value: string) => res.writeHead(200, { 'content-type': 'application/xml' }).end(value)
+        if (req.method === 'GET' && url.searchParams.has('versioning')) return xml('<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>')
         if (req.method === 'POST' && url.searchParams.has('uploads')) {
           if (datedSources && req.headers['x-amz-meta-9drive-upload-session']) datedKeys.add(objectKey)
           metadata.set(objectKey, { 'content-type': String(req.headers['content-type']), 'x-amz-meta-sha256': String(req.headers['x-amz-meta-sha256']) })
@@ -166,6 +167,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
           datedReads.add(objectKey)
         }
         if (req.headers['if-match'] && (dated || req.headers['if-match'] !== etag(data))) return res.writeHead(412).end()
+        if (req.method === 'DELETE') { objects.delete(objectKey); return res.writeHead(204).end() }
         if (req.method === 'GET' && req.headers['if-match'] === etag(data) &&
           url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) verifiedKeys.add(objectKey)
         if (req.method === 'GET' && req.headers.range && objectKey.startsWith('.9drive-private/recovery-v1/')) {
@@ -250,7 +252,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     const { tokenHash } = await import('../src/modules/workers/runtime.js')
     const token = randomUUID() + randomUUID()
     await prisma.registeredWorker.create({ data: { id: 'a7f302ce-0704-4cd9-b9a7-2729f102745e', userId: owner.id, name: 'fixture', status: 'active', grants: [], credentialHash: tokenHash(token), compressionGrants: ['image.compress', 'video.compress'], processingGrants: ['image.rendition', 'video.rendition', 'video.frame'] } })
-    await call('/compression/policy', { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'replace' }, 'PATCH')
+    await call('/compression/policy', { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'replace', confirmDeleteOriginal: true }, 'PATCH')
     const png = await sharp({ create: { width: 1792, height: 256, channels: 3, background: '#b06432' } }).png({ compressionLevel: 0 }).toBuffer()
     const lossless = process.env.DIRECT_COMPRESSION_E2E_LOSSLESS === '1'
     const moviePath = join(root, 'source.mp4')
@@ -281,7 +283,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       const file = await prisma.file.findUniqueOrThrow({ where: { id: init.sessionId } })
       assert.deepEqual(objects.get(file.providerFileId), fixture.body)
       const expectedMode = fixture.name === 'repairable.mp4' ? 'review' : 'replace'
-      await call('/compression/policy', { automatic: false, imageMiB: 5, videoMiB: 100, mode: expectedMode }, 'PATCH')
+      await call('/compression/policy', { automatic: false, imageMiB: 5, videoMiB: 100, mode: expectedMode, ...(expectedMode === 'replace' ? { confirmDeleteOriginal: true } : {}) }, 'PATCH')
       const queued = await call('/compression/jobs', { fileIds: [file.id], folderIds: [], expectedMode })
       assert.equal(queued.queued, 1, fixture.name)
       return file
@@ -326,6 +328,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     for (const fixture of cases) {
       const file = ui ? await prisma.file.findFirstOrThrow({ where: { userId: owner.id, name: fixture.name } }) : await uploadAndQueue(fixture)
       let stderr = ''
+      if (!ui) assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original must exist before compression`)
       if (ui) {
         const deadline = Date.now() + 60_000
         for (;;) {
@@ -342,17 +345,26 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         const [code] = await once(child, 'exit')
         assert.equal(code, 0, `${fixture.name} worker failed: ${stderr.slice(0, 1000)}`)
       }
-      const job = await prisma.compressionJob.findFirstOrThrow({ where: { fileId: file.id } })
-      assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original changed`)
+      let job = await prisma.compressionJob.findFirstOrThrow({ where: { fileId: file.id } })
       if (fixture.result === 'irreparable') {
+        assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original changed`)
         console.log(`irreparable ${fixture.mime}: ${job.status}/${job.errorCode}`)
         assert.equal(job.status, 'failed', fixture.name)
         assert.equal(job.errorCode, 'RECOVERY_EXHAUSTED', fixture.name)
         assert.equal(job.objectId, null)
         continue
       }
-      assert.equal(job.status, 'completed', `${fixture.name}: ${job.status} ${job.errorCode} ${stderr}`)
-      assert.equal(job.mode, 'derivative')
+      if (!ui && fixture.name === 'repairable.mp4') {
+        assert.equal(job.status, 'review', `${fixture.name}: ${job.status} ${job.errorCode}`)
+        assert.deepEqual(objects.get(file.providerFileId), fixture.body, 'original must remain until explicit approval')
+        await call(`/compression/jobs/${job.id}/replace`, {})
+      }
+      const publicationDeadline = Date.now() + 45_000
+      while (job.status !== 'completed') {
+        assert.ok(Date.now() < publicationDeadline, `${fixture.name}: ${job.status} ${job.errorCode} ${stderr}`)
+        await delay(250)
+        job = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id } })
+      }
       assert.ok(job.objectId && job.sha256 && job.outputBytes)
       const output = objects.get(job.objectId); assert.ok(output, `${fixture.name} missing output`)
       outputs.push(output)
@@ -373,21 +385,18 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       assert.equal(attestation.outputDigest, sha(output))
       assert.equal(attestation.normalized, true)
       const current = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
-      assert.equal(current.providerFileId, file.providerFileId)
-      assert.equal(current.contentSha256, sha(fixture.body))
-      assert.equal(await prisma.compressionObject.count({ where: { jobId: job.id, objectId: file.providerFileId, state: 'retire' } }), 0)
-      const published = await call(`/compression/jobs/${job.id}/derivative`, {})
-      assert.equal(new URL(published.url).protocol, 'https:')
-      const downloaded = await fetch(published.url)
-      assert.ok(downloaded.ok, `${fixture.name} derivative unavailable`)
-      assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), output)
+      assert.equal(current.providerFileId, job.objectId)
+      assert.equal(current.contentSha256, job.sha256)
+      assert.equal(current.mimeType, job.outputMime)
       const expectedType = fixture.name.endsWith('.png') ? 'image/png' : 'video/mp4'
-      assert.equal(current.mimeType, expectedType)
       assert.equal(job.mimeType, expectedType)
-      if (fixture.mime !== expectedType) assert.equal(current.storageMimeType, fixture.mime)
       if (expectedType.startsWith('image/')) assert.equal((await sharp(output).metadata()).width, 1792)
       else { const out = join(root, 'output.mp4'); await writeFile(out, output); execFileSync('ffmpeg', ['-v', 'error', '-threads', '1', '-filter_threads', '1', '-i', out, '-threads', '1', '-f', 'null', '-']) }
-      assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original was deleted`)
+      const retirementDeadline = Date.now() + 45_000
+      while (objects.has(file.providerFileId)) {
+        assert.ok(Date.now() < retirementDeadline, `${fixture.name} original was not retired`)
+        await delay(250)
+      }
     }
     await checkIntegrity?.()
     if (datedSources) {

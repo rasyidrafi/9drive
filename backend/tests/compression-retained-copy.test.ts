@@ -13,7 +13,7 @@ if (database) {
 Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/compression_proof_test',
   JWT_ACCESS_SECRET: randomUUID(), TOKEN_ENCRYPTION_KEY: randomUUID(), FRONTEND_URL: 'http://localhost' })
 
-test.skipIf(!database)('verified recovered compression is retained automatically and stale or unauthorized proofs fail', async () => {
+test.skipIf(!database)('verified compression waits for review and stale or unauthorized proofs fail', async () => {
   const { prisma } = await import('../src/config/prisma.js')
   const { encryptText } = await import('../src/utils/crypto.js')
   const { sourceVersion } = await import('../src/modules/media/version.js')
@@ -64,17 +64,14 @@ test.skipIf(!database)('verified recovered compression is retained automatically
   await assert.rejects(handoffValidated({ ...job, leaseHash: 'e'.repeat(64) }, proof))
   assert.equal((await syncS3Quota(account.id)).usedBytes, 2000n, 'exclude the uploading object while it has a reservation')
   await handoffValidated(job, proof)
-  assert.equal((await prisma.compressionObject.findFirstOrThrow({ where: { jobId: job.id } })).state, 'retained')
-  const storage = await prisma.storageAccount.findUniqueOrThrow({ where: { connectedAccountId: account.id } })
-  assert.equal(storage.usedBytes, 3000n)
-  assert.equal(storage.availableBytes, 1000n)
-  assert.equal((await syncS3Quota(account.id)).availableBytes, 1000n)
-  assert.ok(await prisma.compressionQuotaRefresh.findUnique({ where: { accountId: account.id } }))
+  assert.equal((await prisma.compressionObject.findFirstOrThrow({ where: { jobId: job.id } })).state, 'staged')
+  assert.equal((await syncS3Quota(account.id)).usedBytes, 2000n)
+  assert.equal((await syncS3Quota(account.id)).availableBytes, 2000n)
   await prisma.$transaction(tx => reserveSpace(tx, { accountId: account.id, size: 1000n }))
   await assert.rejects(prisma.$transaction(tx => reserveSpace(tx, { accountId: account.id, size: 1001n })), { code: 'INSUFFICIENT_STORAGE' })
   const saved = await prisma.compressionJob.findUniqueOrThrow({ where: { id: job.id }, include: includeFile })
-  assert.equal(saved.status, 'completed')
-  assert.equal(saved.mode, 'derivative')
+  assert.equal(saved.status, 'review')
+  assert.equal(saved.mode, 'review')
   assert.equal(saved.outputModifiedAt?.getTime(), stamped.getTime())
   outputTag = '""'
   assert.equal((await inspectOutputForRead(saved)).size, 1000n)
@@ -85,12 +82,11 @@ test.skipIf(!database)('verified recovered compression is retained automatically
   outputTag = '"changed"'
   await assert.rejects(inspectOutputForRead(saved))
   outputTag = '"output"'
-  assert.equal(saved.expiresAt, null)
+  assert.ok(saved.expiresAt instanceof Date)
   assert.equal(saved.file.providerFileId, 'source')
   assert.equal(saved.file.contentSha256, proof.sourceDigest)
   assert.equal(saved.workerProof, validationFingerprint(saved, '"output"'))
   await assert.rejects(handoffValidated(job, proof))
-  assert.equal((await prisma.storageAccount.findUniqueOrThrow({ where: { connectedAccountId: account.id } })).usedBytes, 3000n)
 
   const old = await prisma.file.create({ data: { userId, name: 'old.mp4', provider: 's3', providerFileId: 'old', connectedAccountId: account.id,
     mimeType: 'application/octet-stream', sizeBytes: 50n } })

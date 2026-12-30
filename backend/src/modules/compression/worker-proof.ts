@@ -14,10 +14,6 @@ export function validationFingerprint(job: Job, outputEtag: string) {
     job.file.contentSha256, job.sourceEtag, job.objectId, outputEtag, job.outputBytes?.toString(), job.sha256, job.outputMime])).digest('hex')
 }
 
-function retainDerivative(job: Job, proof: Proof) {
-  return proof.repaired || job.mode === 'replace'
-}
-
 async function authorizeProof(tx: Prisma.TransactionClient, { workerId, job, proof }: { workerId: string; job: Job; proof: Proof }) {
   if (!await lockWorker(tx, { id: workerId, userId: job.userId })) conflict()
   const worker = await tx.registeredWorker.findFirst({ where: { id: workerId, userId: job.userId, credentialHash: proof.credentialHash,
@@ -34,8 +30,9 @@ export async function handoffValidated(job: Job, proof: Proof) {
   const row = await staged(job)
   if (completedDigest(job, row) !== proof.outputDigest || job.file.contentSha256 !== proof.sourceDigest ||
     job.file.pendingSha256 !== null || job.status !== 'leased' || !hasValue(job.workerId)) conflict()
-  const partialFrames = proof.partialFrames ?? null
-  const retain = retainDerivative(job, proof)
+  if (proof.partialFrames !== undefined) conflict()
+  const partialFrames = null
+  const retain = job.mode === 'replace'
   const workerId = job.workerId
   const original = await inspectSource(job)
   const output = await inspectOutput(job)

@@ -33,6 +33,7 @@ export function CompressionPolicyPanel({
       className="settings-compression-section compression-policy"
       aria-label="Compression settings"
     >
+      {props.policy.replaceConfirmationRequired === true && <p role="status">Automatic replacement is paused. Turn on automatic compression, select Replace automatically, and save to confirm deletion of originals.</p>}
       <PolicyFields draft={editor.draft} updateDraft={editor.updateDraft} disabled={editor.disabled} />
       <hr className="border-0 border-t border-line" />
       <WorkerPreferences workers={props.workers ?? []} preferences={editor.draft.preferences} disabled={editor.disabled}
@@ -102,7 +103,7 @@ function PolicyFields({
         <Minimize2 aria-hidden="true" size={18} />
         <span>
           Automatic compression
-          <span className="storage-meta block">Queue new images and videos above the limits below. A worker attempts recovery automatically if needed.</span>
+          <span className="storage-meta block">Queue new images and videos above the limits below. The original stays in place until the output is verified.</span>
         </span>
         <input
           type="checkbox"
@@ -179,15 +180,15 @@ function PolicyMode({
           After compression
           <span className="storage-meta block">
             {mode === 'review' ? (
-              'Healthy copies wait up to seven days for review. Originals stay unless you explicitly choose Replace. Recovered copies are kept separately.'
+              'Compressed files wait up to seven days for review. Choose Replace to replace and delete the original.'
             ) : (
-              'Verified compressed copies are saved separately. Originals are retained; no automatic replacement occurs.'
+              'After upload and verification, the compressed file replaces the original, which is then deleted.'
             )}
           </span>
         </span>
         <select value={mode} onChange={(event) => onChange(event.target.value as CompressionMode)}>
           <option value="review">Review before replacing</option>
-          <option value="replace">Keep compressed copy automatically</option>
+          <option value="replace">Replace automatically</option>
         </select>
       </label>
   )

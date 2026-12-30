@@ -5,6 +5,7 @@ import { coalesceQuotaScan, quotaRefreshCutoff, quotaScanInProgress } from '../u
 import { randomUUID } from 'node:crypto'
 import { reconcile } from './object-journal.js'
 import { decide, endAttempt } from './publication.js'
+import { HttpError } from '../../utils/http-error.js'
 
 const JOURNAL_RETRY_MS = 120_000
 const PUBLICATION_RETRY_MS = 60_000
@@ -72,9 +73,26 @@ export async function maintainCompression() {
     await endAttempt(job, { code: 'LEASE_EXPIRED', outcome: 'retry', expired: true }).catch(
       () => undefined,
     )
+  const automatic = await prisma.compressionJob.findMany({
+    where: { status: 'review', mode: 'replace-v2', availableAt: { lte: now },
+      OR: [{ errorCode: null }, { errorCode: 'PUBLICATION_BLOCKED' }] },
+    take: 30,
+    orderBy: { availableAt: 'asc' },
+  })
+  for (const job of automatic) {
+    await decide({ userId: job.userId, id: job.id, action: 'replace' }).catch(async (error: unknown) => {
+      const code = error instanceof HttpError && ['DIRECT_STORAGE_UNSUPPORTED', 'COMPRESSION_STALE'].includes(error.code)
+        ? error.code : 'PUBLICATION_BLOCKED'
+      await prisma.compressionJob.updateMany({
+        where: { id: job.id, status: 'review', mode: 'replace-v2' },
+        data: { errorCode: code, availableAt: new Date(Date.now() + PUBLICATION_RETRY_MS) },
+      })
+    })
+  }
   const pending = await prisma.compressionJob.findMany({
     where: {
       status: 'review',
+      mode: { in: ['review', 'replace'] },
       availableAt: { lte: now },
       expiresAt: { lte: now },
     },
@@ -93,7 +111,7 @@ export async function maintainCompression() {
     })
   }
   const rows = await prisma.compressionObject.findMany({
-    where: { nextCheck: { lte: new Date() }, state: { notIn: ['retire', 'retained'] } },
+    where: { nextCheck: { lte: new Date() }, state: { notIn: ['retained'] } },
     take: 50,
     orderBy: { nextCheck: 'asc' },
   })

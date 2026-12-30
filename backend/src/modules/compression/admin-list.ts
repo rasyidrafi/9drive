@@ -56,10 +56,11 @@ export function publicPolicy(row: Policy | null) {
   if (!row) return { automatic: false, imageMiB: 5, videoMiB: 100, mode: 'review' }
   return {
     ...(row.workerPlan != null ? { preferences: readPlan(row.workerPlan).preferences } : {}),
-    automatic: row.automatic,
+    ...(row.mode === 'replace' ? { replaceConfirmationRequired: true } : {}),
+    automatic: row.mode === 'replace' ? false : row.automatic,
     imageMiB: row.imageMiB,
     videoMiB: row.videoMiB,
-    mode: row.mode === 'replace' ? 'replace' : 'review',
+    mode: row.mode === 'replace-v2' ? 'replace' : 'review',
   }
 }
 
@@ -75,11 +76,12 @@ function jobTiming(job: JobRow) {
 }
 
 // WHY: Automatic publication uses the same durable staging state but requires no review action.
-const publishing = { status: 'review', mode: 'replace', errorCode: null }
-const needsReview = { status: 'review', NOT: { mode: 'replace', errorCode: null } }
+const automaticRetry = { mode: 'replace-v2', OR: [{ errorCode: null }, { errorCode: 'PUBLICATION_BLOCKED' }] }
+const publishing = { status: 'review', ...automaticRetry }
+const needsReview = { status: 'review', NOT: automaticRetry }
 
 function publicStatus(job: JobRow, available: Set<string>) {
-  if (job.status === 'review' && job.mode === 'replace' && job.errorCode === null) return 'validating'
+  if (job.status === 'review' && job.mode === 'replace-v2' && (job.errorCode === null || job.errorCode === 'PUBLICATION_BLOCKED')) return 'validating'
   return job.status === 'queued' && !available.has(job.task) ? 'waiting' : job.status
 }
 

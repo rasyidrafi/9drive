@@ -242,3 +242,21 @@ test('replacement waits for each preview independently and a failed preview bloc
   await act(async () => output.dispatchEvent(new window.Event('error')))
   assert.equal(replace().disabled, true)
 })
+
+
+test('review permits deliberate replacement when only the original preview is unavailable', async () => {
+  await render()
+  await resolve(calls[0], { token })
+  const [original, output] = media()
+  await act(async () => original.dispatchEvent(new window.Event('error')))
+  const replace = () => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === 'Replace original')
+  assert.equal(replace().disabled, true)
+  Object.defineProperties(output, { naturalWidth: { value: 320 }, naturalHeight: { value: 240 } })
+  await act(async () => output.dispatchEvent(new window.Event('load')))
+  assert.equal(replace().disabled, false)
+  assert.match(container.textContent, /Original preview unavailable/)
+  await click('Replace original')
+  assert.equal(calls.length, 1)
+  await click('Replace permanently')
+  assert.equal(calls[1].path, `${endpoint}/replace`)
+})

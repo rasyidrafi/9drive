@@ -23,7 +23,7 @@ function bulkFeedback({
             : 'Could not replace the selected jobs. Refresh to check the latest status.',
           error: true,
         }
-      : { text: `Replaced ${succeeded} ${noun}. Originals were permanently deleted.` }
+      : { text: `Replaced ${succeeded} ${noun}. Original deletion is pending.` }
   } else {
     return failed
       ? {

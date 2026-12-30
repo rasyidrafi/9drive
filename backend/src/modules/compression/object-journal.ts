@@ -9,7 +9,7 @@ type JournalStorage = { context: StorageContext; store: ReturnType<typeof provid
 
 // WHY: Only a permanent file deletion can release a retained object.
 export async function reconcile(row: CompressionObject) {
-  if (row.state === 'retire' || row.state === 'retained') return
+  if (row.state === 'retained') return
   const { accountId, userId, objectId, jobId } = row
   const account = await prisma.connectedAccount.findFirst({
     where: { id: accountId, userId, status: 'connected' },
@@ -52,7 +52,21 @@ async function reconcileReference(
     return true
   }
   if (referenced) conflict()
+  if (row.state === 'retire') return await retireOriginal(storage, { row, job })
   return await reconcileUnreferenced(storage, { row, job })
+}
+
+async function retireOriginal(storage: JournalStorage, { row, job }: { row: CompressionObject; job: JournalJob }) {
+  // WHY: Never remove the old generation until the new one is still published and verified.
+  if (!job || job.userId !== row.userId || job.file.userId !== row.userId ||
+    job.file.connectedAccountId !== row.accountId || job.status !== 'completed' ||
+    job.objectId !== job.file.providerFileId || job.objectId === row.objectId || !hasValue(job.outputEtag)) conflict()
+  await storage.store.requireUnversioned(storage.context)
+  const output = await inspectVersion(storage.context, {
+    id: job.file.providerFileId, etag: job.outputEtag, size: job.file.sizeBytes, sha256: job.file.contentSha256,
+  })
+  verifyObject(output, { size: job.file.sizeBytes, checksum: job.file.checksum, etag: job.outputEtag })
+  return await removeUnreferenced(storage, row)
 }
 
 async function markUnreferencedDiscard({ row, job }: { row: CompressionObject; job: JournalJob }) {
@@ -121,6 +135,11 @@ async function closeJournal(row: CompressionObject) {
   // WHY: Commit quota refresh intent with journal deletion so a failed LIST doesn't replay reconciliation.
   await prisma.$transaction(async (tx) => {
     if (!(await tx.compressionObject.deleteMany({ where })).count) return
+    if (row.state === 'promote') {
+      const charged = await tx.storageAccount.updateMany({ where: { connectedAccountId: accountId },
+        data: { usedBytes: { increment: row.bytes }, availableBytes: { decrement: row.bytes } } })
+      if (!charged.count) conflict()
+    }
     await requestQuotaRefresh(tx, accountId)
   })
 }
