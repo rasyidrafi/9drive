@@ -1,3 +1,4 @@
+import { restoreFrame } from '../renditions/saved-frame.js'
 import { HTTP } from '../../utils/http-status.js'
 import { randomBytes } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
@@ -12,7 +13,7 @@ import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 const settingsInclude = {
   thumbnailOverride: { select: {
     version: true, timestampMs: true, requestId: true, requestSource: true,
-    requestStatus: true,
+    requestStatus: true, requestTimestampMs: true,
   } },
 } satisfies Prisma.FileInclude
 type SettingsFile = Prisma.FileGetPayload<{ include: typeof settingsInclude }>
@@ -86,14 +87,21 @@ export async function putThumbnailSettings({ id, userId, input }: PutThumbnailSe
     } else {
       await assertOriginalPreviewAllowed(file)
       assertFrameSelectionSupported(file)
-      const request = {
-        requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: sourceVersion(file),
-        requestTimestampMs: input.timestampMs, requestX: input.x, requestY: input.y,
-        requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
+      const source = sourceVersion(file)
+      const row = file.thumbnailOverride
+      const identity = { fileId: id, sourceVersion: source, timestampMs: input.timestampMs }
+      if (row?.requestSource === source && row.requestTimestampMs === input.timestampMs && isPending(row.requestStatus)) {
+        await tx.thumbnailOverride.update({ where: { fileId: id }, data: { requestX: input.x, requestY: input.y } })
+      } else if (!await restoreFrame(tx, { identity, position: input })) {
+        const request = {
+          requestId: randomBytes(FRAME_REQUEST_ID_BYTES).toString('hex'), requestSource: source,
+          requestTimestampMs: input.timestampMs, requestX: input.x, requestY: input.y,
+          requestStatus: 'queued', attempts: 0, availableAt: new Date(), claimToken: null, claimExpiresAt: null,
+        }
+        await tx.thumbnailOverride.upsert({
+          where: { fileId: id }, create: { fileId: id, ...request }, update: request,
+        })
       }
-      await tx.thumbnailOverride.upsert({
-        where: { fileId: id }, create: { fileId: id, ...request }, update: request,
-      })
     }
     const updated = await tx.file.findFirst({ where: access(id, userId), include: settingsInclude })
     if (!updated) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'File not found.')

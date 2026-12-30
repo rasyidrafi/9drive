@@ -86,6 +86,7 @@ async function enqueue(submission: Submission) {
   await verifySubmission(submission)
   await prisma.processingJob.create({ data: {
     id, userId: options.userId, task: options.task, inputBytes, attempt,
+    sourceFileId: options.sourceRef?.id, sourceVersion: options.sourceRef?.version,
     executionMode: route.mode,
     targetWorkerId: route.mode === 'specific' ? route.workerId : null,
     params: z.record(z.string(), z.json()).parse(options.params),

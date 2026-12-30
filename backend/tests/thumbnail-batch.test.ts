@@ -191,3 +191,16 @@ test('manual overrides and stale publications cannot share authorization', async
   assert.ok(new URL(manual.url).pathname.endsWith(override))
   assert.equal((await request([{ id: file.id, version: original.version }]))[0].state, 'denied')
 })
+
+
+test('authorized unchanged thumbnail bytes survive a verified source transition without granting the old URL', async () => {
+  const { state, lookup, request } = await setup()
+  const first = await lookup()
+  state.file.providerFileId = 'compressed'
+  state.job.sourceVersion = sourceVersion(state.file)
+  const next = await lookup(first.revision)
+  assert.notEqual(next.version, first.version)
+  assert.equal(next.revision, first.revision)
+  assert.equal(next.cached, true)
+  assert.equal((await request([{ id: state.file.id, version: first.version }]))[0].state, 'denied')
+})

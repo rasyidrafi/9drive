@@ -16,7 +16,7 @@ mock.module('../../src/modules/s3/browser-artifacts.js', () => ({ browserGrants:
   new Map(proof ? artifacts.map(artifact => [artifact, { cached: true }]) : []) }))
 const { resolvePeopleCovers } = require('../../src/modules/ai/people-thumbnail-batch.js')
 const { digest: fingerprint } = require('../../src/modules/ai/people-repository.js')
-const { sourceVersion } = require('../../src/modules/media/version.js')
+const { frameCropIdentity } = require('../../src/modules/ai/people-thumbnail-transient.js')
 const target = { userId: 'owner', kind: 'people', id: face, ignored: false }
 
 afterEach(() => {
@@ -60,4 +60,30 @@ test('batch resolution preserves order, requires session, account and private pr
   session = 'session'
   file.connectedAccount.userId = 'other'
   assert.equal((await resolvePeopleCovers({ db, scope, targets: [target] }))[0], undefined)
+})
+
+
+test('alternate face frames survive cold cache and verified compression but never cross observation scope', async () => {
+  const original = { ...source }
+  Object.assign(source, { transient: true, requestedFrameIndex: 2 })
+  try {
+    const identity = frameCropIdentity(source)
+    const db = {
+      user: { findFirst: async () => ({ id: 'owner', sessions: [{ id: 'session' }] }) },
+      file: { findMany: async () => [activeFile()] },
+      aiPeopleThumbnail: { findMany: async () => [] },
+      aiFrameCrop: { findMany: async () => [{ userId: 'owner', faceId: face, profileId: 'profile', identity,
+        objectKey, sizeBytes: 123, digest }] },
+    }
+    const lookup = async () => (await resolvePeopleCovers({ db, scope, targets: [{ ...target, frame: 2 }] }))[0]
+    const first = await lookup()
+    assert.equal(first?.artifact.receipt.digest, digest)
+    source.sourceVersion = 'compressed'
+    assert.equal((await lookup())?.revision, first.revision)
+    source.scopeEpoch++
+    assert.equal(await lookup(), undefined)
+  } finally {
+    Object.assign(source, original)
+    Reflect.deleteProperty(source, 'requestedFrameIndex')
+  }
 })

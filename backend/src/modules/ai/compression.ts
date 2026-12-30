@@ -1,4 +1,4 @@
-import { preserveVideoFaces } from './video-compression.js'
+import { preserveAnalysis } from './video-compression.js'
 import type { Prisma } from '@prisma/client'
 import type { CompressionAiFileOptions } from '../compression/dependencies.js'
 import { type MediaSource, mediaSourceSelect, sourceVersion } from '../media/version.js'
@@ -146,7 +146,7 @@ export async function delayAiForFiles({ tx, userId, fileIds }: {
   for (const fileId of new Set(active.map((row) => row.fileId))) await delayAi({ tx, userId, fileId })
 }
 
-/* DESIGN: Called inside the replacement transaction after locking the file. For images delete
+/* DESIGN: Called inside the replacement transaction after locking the file. Without a verified replacement delete
  * old identities so late lease completions and in-flight vector writers can
  * never be mistaken for new content. The vector ledger has no FK on purpose:
  * its reconciler deletes any old external points, even after a crash.
@@ -158,7 +158,7 @@ export async function delayAiForFiles({ tx, userId, fileIds }: {
 export async function retireAi(
   { tx, userId, fileId, replacement }: CompressionAiFileOptions,
 ): Promise<void> {
-  if (replacement) return await preserveVideoFaces(tx, replacement)
+  if (replacement) return await preserveAnalysis(tx, replacement)
   const policyLocks = await tx.$queryRaw<{ userId: string }[]>`
     SELECT user_id AS userId FROM ai_automation_policies WHERE user_id = ${userId} FOR UPDATE
   `

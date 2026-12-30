@@ -296,6 +296,7 @@ model File {
   mediaJobs          MediaJob[]
   aiJobs             AiJob[]
   thumbnailOverride  ThumbnailOverride?
+  savedFrames        SavedFrame[]
   canonicalPreviews  AiCanonicalPreview[]
 
   @@unique([userId, id], map: "files_owner_key")
@@ -337,8 +338,20 @@ model AiCanonicalPreview {
   @@map("ai_canonical_previews")
 }
 
-// Active receipt and the latest requested frame share a row, but pending work
-// never replaces the active representation until publication succeeds.
+// Each chosen timestamp has its own immutable receipt pair.
+model SavedFrame {
+  fileId           String @db.Char(36)
+  sourceVersion    String @db.Char(64)
+  timestampMs      Float
+  version          String @db.Char(64)
+  thumbnailReceipt Json
+  posterReceipt    Json
+  file             File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@id([fileId, sourceVersion, timestampMs])
+  @@map("saved_frames")
+}
+
 model ThumbnailOverride {
   fileId             String   @id @db.Char(36)
   file               File     @relation(fields: [fileId], references: [id], onDelete: Cascade)
@@ -563,6 +576,9 @@ model WorkerPolicy {
 }
 
 model ProcessingJob {
+  sourceFileId String? @db.Char(36)
+  sourceVersion String? @db.Char(64)
+  @@index([sourceFileId, status])
   id String @id @default(uuid()) @db.Char(36)
   userId String @db.Char(36)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -942,6 +958,7 @@ model AiPeopleFace {
   cluster     AiCluster? @relation(fields: [userId, profileId, clusterId], references: [userId, profileId, id], onDelete: NoAction, onUpdate: NoAction, map: "ai_people_face_cluster_fkey")
   work        AiPeopleWork?
   thumbnail   AiPeopleThumbnail?
+  frameCrops  AiFrameCrop[]
 
   @@unique([userId, profileId, id], map: "ai_people_face_scope_key")
   @@unique([resultId, slot, sampleIndex], map: "ai_people_face_sample_key")
@@ -949,6 +966,20 @@ model AiPeopleFace {
   @@index([userId, profileId, clusterId, confirmed, core], map: "ai_people_face_membership_idx")
   @@index([userId, fileId], map: "ai_people_face_file_idx")
   @@map("ai_people_faces")
+}
+
+model AiFrameCrop {
+  userId     String @map("user_id") @db.Char(36)
+  profileId  String @map("profile_id") @db.Char(64)
+  faceId     String @map("face_id") @db.Char(64)
+  identity   String @db.Char(64)
+  objectKey  String @map("object_key") @db.VarChar(512)
+  sizeBytes  Int    @map("size_bytes")
+  digest     String @db.Char(64)
+  face       AiPeopleFace @relation(fields: [userId, profileId, faceId], references: [userId, profileId, id], onDelete: Cascade)
+
+  @@id([userId, profileId, faceId, identity])
+  @@map("ai_frame_crops")
 }
 
 model AiPeopleThumbnail {

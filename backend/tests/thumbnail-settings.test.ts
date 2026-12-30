@@ -38,6 +38,7 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
         && file.status === 'active' && file.deletedAt === null && connected ? { ...file, thumbnailOverride: row && { ...row } } : null,
       update: async ({ data }: any) => Object.assign(file, data),
     },
+    savedFrame: { findUnique: async () => null },
     thumbnailOverride: {
       upsert: async ({ create, update }: { create: FrameRequest; update: Omit<FrameRequest, 'fileId'> }) => {
         row = row ? { ...row, ...update } : { version: null, timestampMs: null, ...create }
@@ -94,6 +95,9 @@ test('thumbnail settings HTTP: auth, validation, pending/failed state, position 
   assert.ok(typeof queued.requestId === 'string')
   assert.match(queued.requestId, /^[a-f0-9]{64}$/)
   assert.equal(queued.requestSource, sourceVersion(file))
+  const pendingId = queued.requestId
+  await put({ x: 0.2, y: 0.3, timestampMs: 12.5 })
+  assert.equal(requireRow().requestId, pendingId)
   result = await (await put({ x: 0.7, y: 0.8 })).json() as any
   assert.equal(result.status, 'pending')
   const repositioned = requireRow()

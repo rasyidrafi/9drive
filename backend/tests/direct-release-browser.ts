@@ -64,7 +64,8 @@ async function withBrowser(input: BrowserSession, action: (page: Page) => Promis
     await page.getByLabel('Password', { exact: true }).fill(password)
     const login = page.waitForResponse(res => new URL(res.url()).pathname === '/api/auth/login')
     await page.getByRole('button', { name: 'Login', exact: true }).click()
-    assert.equal((await login).status(), 200)
+    const loginResponse = await login
+    assert.equal(loginResponse.status(), 200, `Fixture login HTTP ${loginResponse.status()}: ${await loginResponse.text()}`)
     await page.waitForURL('**/all-files')
     await action(page)
     assert.deepEqual(errors, [])

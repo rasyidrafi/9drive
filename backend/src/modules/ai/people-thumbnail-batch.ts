@@ -8,7 +8,7 @@ import { cropIdentityKey } from './people-crop-identity.js'
 import { digest } from './people-repository.js'
 import { loadThumbnailSourcesTx } from './people-thumbnail-access.js'
 import { parseBox } from './people-thumbnail.js'
-import { transientReceipt } from './people-thumbnail-transient.js'
+import { frameCropIdentity, transientReceipt } from './people-thumbnail-transient.js'
 
 const cropKeyPattern = /^\.9drive-private\/processing\/[a-f0-9-]{36}\/thumbnail\.webp\/[a-f0-9]{64}$/
 
@@ -64,6 +64,13 @@ export async function resolvePeoplePublications({ db, scope, targets, delivery }
   const access = await resolvePeopleAccess({ db, scope, targets })
   if (!access.some(Boolean)) return { covers: targets.map(() => undefined), authorized: targets.map(() => false), access, deliveries: targets.map(() => undefined) }
   const receipts = await db.aiPeopleThumbnail.findMany({ where: { userId: scope.userId, faceId: { in: targets.map(target => target.id) } } })
+  const keys = targets.flatMap((target, index) => {
+    const entry = access.at(index)
+    return entry?.source.transient ? [{
+      faceId: target.id, profileId: entry.source.profileId, identity: frameCropIdentity(entry.source),
+    }] : []
+  })
+  const variants = keys.length ? await db.aiFrameCrop.findMany({ where: { userId: scope.userId, OR: keys } }) : []
   const candidates = targets.map((target, index) => {
     const current = access.at(index)
     if (!current) return undefined
@@ -72,11 +79,14 @@ export async function resolvePeoplePublications({ db, scope, targets, delivery }
       digest: source.digest, box: parseBox(source.box) })
     const row = receipts.find(item => item.userId === scope.userId && item.faceId === target.id && item.profileId === source.profileId)
     const transient = source.transient ? transientReceipt({ userId: scope.userId, faceId: target.id, source, cropKey: identity }) : undefined
-    const receipt = source.transient ? transient : row && row.identity === identity && row.proof === digest(source.digest)
+    const variant = source.transient && variants.find(item => item.faceId === target.id && item.profileId === source.profileId &&
+      item.userId === scope.userId && item.identity === frameCropIdentity(source))
+    const saved = variant !== false && variant !== undefined ? { key: variant.objectKey, bytes: variant.sizeBytes, digest: variant.digest, mime: 'image/webp' } : undefined
+    const receipt = source.transient ? transient ?? saved : row && row.identity === identity && row.proof === digest(source.digest)
       ? { key: row.objectKey, bytes: row.sizeBytes, digest: row.digest, mime: 'image/webp' } : undefined
     if (!receipt || !validReceipt(receipt)) return undefined
     const artifact: BrowserArtifact = { file, cached: true, receipt }
-    const revision = createHash('sha256').update(JSON.stringify([scope.userId, target.id, source, file.connectedAccountId, identity, receipt.digest, receipt.bytes])).digest('hex')
+    const revision = createHash('sha256').update(JSON.stringify([scope.userId, target.id, frameCropIdentity(source), file.connectedAccountId, receipt.digest, receipt.bytes])).digest('hex')
     return { target, revision, artifact, task: 'people.thumbnail' } satisfies Cover
   })
   const forms = candidates.map((cover, index) => {

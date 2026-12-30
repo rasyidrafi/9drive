@@ -1,3 +1,4 @@
+import { prepareFrameTransfer } from './frame-transfer.js'
 import { requestVerification } from '../uploads/verification-admission.js'
 import { validationFingerprint } from './worker-proof.js'
 import { HTTP } from '../../utils/http-status.js'
@@ -6,6 +7,7 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction, retryDelay } from '../workers/runtime.js'
 import { sourceVersion } from '../media/version.js'
+import { carryThumbnail, overrideSource } from './replacement-thumbnail.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
 import { outputName, savesEnough } from './policy.js'
@@ -79,10 +81,9 @@ async function updateAnalysis(tx: Prisma.TransactionClient, { job, next, origina
   job: Job; next: Omit<Job['file'], 'connectedAccount'>; original: ObjectInfo; output: ObjectInfo
 }) {
   const { file } = job
-  const video = job.task === 'video.compress' && file.mimeType.startsWith('video/') && next.mimeType.startsWith('video/')
-  await retireAi({ tx, userId: job.userId, fileId: file.id,
-    ...(video ? { replacement: { before: file, after: next, original, output } } : {}) })
-  if (!video) await tx.aiCanonicalPreview.deleteMany({ where: { userId: job.userId, fileId: file.id } })
+  const kind = job.task === 'video.compress' ? 'video/' : 'image/'
+  if (!file.mimeType.startsWith(kind) || !next.mimeType.startsWith(kind)) conflict()
+  await retireAi({ tx, userId: job.userId, fileId: file.id, replacement: { before: file, after: next, original, output } })
 }
 
 function requireVerifiedCurrent(job: Job) {
@@ -110,13 +111,15 @@ async function replace(job: Job) {
     if (!stage.count) conflict()
     const replacement = { providerFileId: output.id, storageMimeType: null, mimeType: output.mimeType, sizeBytes: output.size, checksum: output.checksum }
     const version = sourceVersion({ ...file, ...replacement })
-    await tx.mediaJob.deleteMany({ where: { fileId: file.id } })
+    await prepareFrameTransfer(tx, { fileId: file.id, userId: file.userId, previous: live.sourceVersion, version })
+    const carried = await carryThumbnail(tx, { file, next: { version, mimeType: output.mimeType } })
     const next = await tx.file.update({ where: { id: file.id }, data: { ...replacement, name, compressedVersion: version,
+      thumbnailOverrideSource: overrideSource(file, { version, mimeType: output.mimeType }),
       originalSha256, originalSizeBytes: file.originalSizeBytes ?? original.size,
       contentSha256, pendingSha256: null, verifyAfter: null,
       mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, mediaWidth: null, mediaHeight: null } })
     await updateAnalysis(tx, { job: live, next, original, output })
-    await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
+    if (!carried) await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
       objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })
   })

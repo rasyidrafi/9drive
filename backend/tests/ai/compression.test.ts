@@ -102,7 +102,7 @@ test('replacement deletes stale jobs and respects current consent without switch
   assert.deepEqual(events.map(row => row[0]), ['delete'])
 })
 
-test('local and cloud claim scan past a full delayed page without leasing or spending attempts', async () => {
+test('local claims skip delayed work and managed cloud sessions cannot claim', async () => {
   const { prisma } = await import('../../src/config/prisma.js')
   const { claimJob } = await import('../../src/modules/ai/job-service.js')
   const grant = { task: 'image.classification', modelId: 'model', modelRevision: 'v1' }
@@ -142,6 +142,11 @@ test('local and cloud claim scan past a full delayed page without leasing or spe
     const original = prisma.$transaction
     Reflect.set(prisma, '$transaction', async <T>(run: (value: typeof tx) => Promise<T>) => run(tx))
     try {
+      if (managedKey !== null) {
+        await assert.rejects(claimJob(worker, new AbortController().signal), { code: 'WORKER_AUTH_INVALID' })
+        assert.equal(writes.length, 0)
+        continue
+      }
       const claimed = await claimJob(worker, new AbortController().signal)
       assert.equal(claimed?.id, rows[64].jobId)
       assert.equal(claimed?.attempt, 1)
@@ -194,7 +199,7 @@ test('video publication keeps the same face lease and results after the bounded 
   assert.deepEqual(calls.at(-1).data, { aiAutomationProcessedAt: null })
 })
 
-async function videoCarryFixture() {
+async function videoCarryFixture(image = false) {
   const { resultSourceVersion } = await import('../../src/modules/ai/result-source.js')
   const { canonicalIdentity } = await import('../../src/modules/ai/canonical-preview.js')
   const { frameDigest } = await import('../../src/modules/ai/input-rendition.js')
@@ -207,7 +212,7 @@ async function videoCarryFixture() {
   assert.equal((await sharp(frame).metadata()).format, 'webp')
   const box = [0.1, 0.1, 0.5, 0.5]
   const manifest = [{ digest, timestampMs: 0 }]
-  const before = { ...file, mimeType: 'video/mp4', sizeBytes: 123n }
+  const before = { ...file, mimeType: image ? 'image/jpeg' : 'video/mp4', sizeBytes: 123n }
   const after = { ...before, providerFileId: 'compressed', compressedVersion: 'version', sizeBytes: 80n }
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
@@ -238,8 +243,9 @@ async function makeCarryHarness(overrides: {
   result?: any
   scopeRows?: Array<{ profileId: string; scopeEpoch: number }>
   noBoundJob?: boolean
+  image?: boolean
 } = {}) {
-  const fixture = await videoCarryFixture()
+  const fixture = await videoCarryFixture(overrides.image)
   const previews = new Map<string, any>()
   const crops = new Map<string, any>()
   const events: any[] = []
@@ -364,27 +370,27 @@ function previewRow(input: {
   }
 }
 
-test('compression preserves a matching crop and invalidates its canvas without a bound attempt', async () => {
+test('compression preserves a matching crop and retains its exact canvas without a bound attempt', async () => {
   const h = await makeCarryHarness({ noBoundJob: true })
   const row = previewRow({ id: 'retained', sourceVersion: h.previous, digest: h.digest, sizeBytes: h.frameBytes, expiresAt: new Date(0) })
   h.previews.set(row.id, row)
   h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
   await h.publish()
-  assert.equal(h.previews.has(row.id), false)
+  assert.equal(h.previews.has(row.id), true)
   assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.newCrop)
   const publication = h.events.find(([kind]) => kind === 'result')[1]
   assert.equal(publication.where.jobId, undefined)
   assert.equal(publication.data.sourceVersion, h.sourceVersion)
 })
 
-test('video replacement invalidates only the affected canvases without reading them', async () => {
+test('video replacement retains exact canvases without reading them', async () => {
   const h = await makeCarryHarness()
   const expiresAt = new Date(Date.now() + 60_000)
   h.previews.set('affected', previewRow({ id: 'affected', sourceVersion: h.previous, digest: h.digest, sizeBytes: h.frameBytes, expiresAt }))
   h.previews.set('other', previewRow({ id: 'other', fileId: 'other-file', sourceVersion: h.previous, digest: h.digest, sizeBytes: h.frameBytes, expiresAt }))
   h.crops.set(`${file.userId}:${faceProfileId}:face-1`, cropRow('face-1', h.oldCrop))
   await h.publish()
-  assert.equal(h.previews.has('affected'), false)
+  assert.equal(h.previews.has('affected'), true)
   assert.equal(h.previews.has('other'), true)
   assert.equal(h.events.filter(([kind]) => kind === 'preview').length, 0)
   assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.newCrop)
@@ -427,4 +433,18 @@ test('crop migration succeeds across epoch bumps for a valid linked People sourc
   assert.equal(cropUpdates.length, 1)
   assert.equal(cropUpdates[0][1].where.identity, h.oldCrop)
   assert.equal(h.crops.get(`${file.userId}:${faceProfileId}:face-1`).identity, h.newCrop)
+})
+
+
+test('photo compression keeps analysis across tasks, saved crops and digest-bound inference frames', async () => {
+  const h = await makeCarryHarness({ image: true })
+  const key = `${file.userId}:${faceProfileId}:face-1`
+  h.crops.set(key, cropRow('face-1', h.oldCrop))
+  h.previews.set('frame', previewRow({ id: 'frame', sourceVersion: h.previous, digest: h.digest, sizeBytes: h.frameBytes, expiresAt: new Date(0) }))
+  await h.publish()
+  const update = h.events.find(([kind]) => kind === 'result')[1]
+  assert.deepEqual(update.where, { userId: file.userId, fileId: file.id, sourceVersion: h.previous })
+  assert.equal(update.data.sourceVersion, h.sourceVersion)
+  assert.equal(h.crops.get(key).identity, h.newCrop)
+  assert.equal(h.previews.has('frame'), true)
 })

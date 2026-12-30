@@ -58,8 +58,9 @@ function receiptFor(file: Source, jobs: Publications['jobs']) {
   return thumbnailArtifact(job)
 }
 
-function publicationRevision(version: string, { file, receipt }: { file: Source; receipt: { digest: string; bytes: number } }) {
-  return createHash('sha256').update(JSON.stringify([version, file.contentSha256,
+// WHY: The source version gates authorization; the cache revision identifies the approved WebP.
+function publicationRevision({ file, receipt }: { file: Source; receipt: { digest: string; bytes: number } }) {
+  return createHash('sha256').update(JSON.stringify([file.userId, file.id, activeThumbnailOverride(file) ?? null,
     receipt.digest, receipt.bytes])).digest('hex')
 }
 
@@ -70,7 +71,7 @@ function candidate({ files, jobs }: Publications, item: RequestItem) {
   if (item.version !== undefined && item.version !== version) return { stale: true }
   const receipt = receiptFor(file, jobs)
   if (!receipt) return { version }
-  const revision = publicationRevision(version, { file, receipt })
+  const revision = publicationRevision({ file, receipt })
   const task: Cover['task'] | null = activeThumbnailOverride(file) !== undefined ? 'video.frame' : taskFor(file.mimeType)
   return { version, revision, task, artifact: { file, receipt, cached: item.known === revision } }
 }

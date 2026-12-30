@@ -28,3 +28,10 @@ export function rememberTransientReceipt(identity: TransientIdentity, receipt: W
     if (oldest !== undefined) receipts.delete(oldest)
   }
 }
+
+// WHY: Access still checks the live file version. The exact observation, pixels and scope
+// WHY: survive verified compression; a different observation or consent epoch cannot hit.
+export function frameCropIdentity(source: ThumbnailSource) {
+  return digest([source.profileId, source.fileId, source.resultId, source.version, source.scopeEpoch,
+    source.requestedFrameIndex, source.digest, source.box, source.ignored])
+}

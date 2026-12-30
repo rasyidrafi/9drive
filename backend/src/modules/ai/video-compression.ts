@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client'
-import type { VideoReplacement } from '../compression/dependencies.js'
+import type { VerifiedReplacement } from '../compression/dependencies.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { parseFaceFrame, cropIdentityKey, sameLinkedPeopleSource } from './people-crop-identity.js'
 import { getProfile } from './profile-catalog.js'
@@ -42,7 +42,7 @@ function hasCropConsent(result: PreservedResult, mimeType: string): boolean {
 
 type EligibleResult = PreservedResult & { profileId: string }
 
-function eligibleCropResults(results: PreservedResult[], { before, after }: VideoReplacement): EligibleResult[] {
+function eligibleCropResults(results: PreservedResult[], { before, after }: VerifiedReplacement): EligibleResult[] {
   return results.filter((result): result is EligibleResult =>
     result.profileId !== null && result.completedAt instanceof Date &&
     Number.isFinite(result.completedAt.getTime()) &&
@@ -116,7 +116,7 @@ async function carryFaceCrop(
 /* WHY: Only the exact old crop identity may be relabeled, and only its identity: stored
  * pixels and proof stay untouched, so a cached face is never re-rendered or blanked. */
 async function carryCrops(tx: Prisma.TransactionClient, { replacement, previous, sourceVersion, results }: {
-  replacement: VideoReplacement; previous: string; sourceVersion: string; results: PreservedResult[]
+  replacement: VerifiedReplacement; previous: string; sourceVersion: string; results: PreservedResult[]
 }) {
   const { before } = replacement
   const userId = before.userId
@@ -153,18 +153,20 @@ async function carryCrops(tx: Prisma.TransactionClient, { replacement, previous,
   }
 }
 
-/* DESIGN: Only the locked publication of this exact video can carry its analysis forward.
+/* DESIGN: Only the locked publication of this exact file can carry its analysis forward.
  * Keep lease identity, attempt, model, consent, result ID and People links unchanged. */
-export async function preserveVideoFaces(tx: Prisma.TransactionClient, replacement: VideoReplacement) {
+export async function preserveAnalysis(tx: Prisma.TransactionClient, replacement: VerifiedReplacement) {
   const { before, after } = replacement
-  const scope = { userId: before.userId, fileId: before.id, task: 'face.analysis', videoFaceConsent: true }
+  const video = isVideo(before.mimeType)
+  const scope = { userId: before.userId, fileId: before.id,
+    ...(video ? { task: 'face.analysis', videoFaceConsent: true } : {}) }
   const previous = resultSourceVersion(before)
   const sourceVersion = resultSourceVersion(after)
   const where = { ...scope, sourceVersion: previous, automaticRevoked: false, status: { in: ['queued', 'leased', 'completed', 'failed'] } }
   // WHY: A failed or cancelled replacement attempt does not revoke its last publication.
   const published = { ...scope, sourceVersion: previous }
   const results = await tx.aiResult.findMany({
-    where: published,
+    where: { ...published, task: 'face.analysis' },
     select: {
       id: true, userId: true, fileId: true, profileId: true, modelId: true, modelRevision: true,
       completedAt: true, result: true, frameDigests: true,
@@ -174,11 +176,12 @@ export async function preserveVideoFaces(tx: Prisma.TransactionClient, replaceme
   await tx.aiJob.updateMany({ where, data: { sourceVersion } })
   await tx.aiResult.updateMany({ where: published, data: { sourceVersion } })
   await carryCrops(tx, { replacement, previous, sourceVersion, results })
-  // WHY: The old canvases cannot be validated on Ono. Invalidate rather than relabel them.
-  await tx.aiCanonicalPreview.deleteMany({ where: { userId: before.userId, fileId: before.id } })
+  // WHY: Published observations read their original canvas by exact digest. Never relabel
+  // WHY: those bytes as fresh input for the compressed object or delete their receipts.
+  if (!video) return
   /* WHY: Unclaimed jobs bind to the active object at claim. For a missing job only,
    * let the upload reconciler check original upload time, current grants and video consent. */
-  if (!await tx.aiJob.count({ where: { fileId: before.id, userId: before.userId, task: scope.task } })) {
+  if (!await tx.aiJob.count({ where: { fileId: before.id, userId: before.userId, task: 'face.analysis' } })) {
     await tx.file.updateMany({ where: { id: after.id, userId: after.userId, status: 'active', providerFileId: after.providerFileId },
       data: { aiAutomationProcessedAt: null } })
   }

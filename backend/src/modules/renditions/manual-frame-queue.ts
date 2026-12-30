@@ -1,3 +1,4 @@
+import { clearRequest } from './saved-frame.js'
 import { isPreviewPending } from '../verification/restrictions.js'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -36,10 +37,7 @@ const MAX_FRAME_BYTES = 8_388_608
 const token = () => randomBytes(TOKEN_BYTES).toString('hex')
 const attemptsLimit = () => setting('MANUAL_FRAME_MAX_ATTEMPTS', { fallback: DEFAULT_ATTEMPTS, min: 1, max: MAX_ATTEMPTS })
 const leaseMs = () => setting('MANUAL_FRAME_LEASE_MS', { fallback: DEFAULT_LEASE_MS, min: MIN_LEASE_MS, max: HOUR_MS })
-const clearRequest = {
-  requestId: null, requestSource: null, requestTimestampMs: null, requestX: null, requestY: null,
-  requestStatus: null, claimToken: null, claimExpiresAt: null,
-}
+
 
 // DESIGN: Database CAS leases make recovery and multiple worker instances safe.
 export async function claimManualFrame(db: PrismaClient): Promise<Claim | undefined> {
@@ -144,8 +142,12 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
         || row.requestTimestampMs !== claim.timestampMs || row.requestX === null || row.requestY === null) {
       throw new Error('frame request is no longer valid')
     }
+    const identity = { fileId: claim.fileId, sourceVersion: claim.source, timestampMs: claim.timestampMs }
+    const receipts = { thumbnailReceipt: output.thumbnail, posterReceipt: output.poster, version }
+    await tx.savedFrame.upsert({ where: { fileId_sourceVersion_timestampMs: identity },
+      create: { ...identity, ...receipts }, update: receipts })
     await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: {
-      thumbnailReceipt: output.thumbnail, posterReceipt: output.poster, version, timestampMs: claim.timestampMs, ...clearRequest,
+      ...receipts, timestampMs: claim.timestampMs, ...clearRequest,
     } })
     await tx.file.update({ where: { id: claim.fileId }, data: {
       thumbnailOverrideVersion: version, thumbnailOverrideSource: claim.source,

@@ -17,7 +17,7 @@ import { webpReceipt, type WebpReceipt } from './still-preview-remote.js'
 import { unavailable } from './preview-policy.js'
 import { resultSourceVersion } from './result-source.js'
 import { loadThumbnailSource, loadThumbnailSourceTx, sameThumbnailSource, type ThumbnailSource } from './people-thumbnail-access.js'
-import { forgetTransientReceipt, rememberTransientReceipt, transientReceipt } from './people-thumbnail-transient.js'
+import { frameCropIdentity, forgetTransientReceipt, rememberTransientReceipt, transientReceipt } from './people-thumbnail-transient.js'
 import { hintReplica } from '../thumbnail-replicas/service.js'
 
 const MAX_SINGLE_CROP_BYTES = 262_144
@@ -73,6 +73,10 @@ function rowKey({ key, source }: CropIdentity) {
   return { userId: key.userId, profileId: source.profileId, faceId: key.faceId }
 }
 
+function variantKey(item: CropIdentity) {
+  return { ...rowKey(item), identity: frameCropIdentity(item.source) }
+}
+
 async function saveCrop(item: CropIdentity, { receipt, previous, signal }: {
   receipt: WebpReceipt; previous: string | null; signal: AbortSignal
 }) {
@@ -82,6 +86,10 @@ async function saveCrop(item: CropIdentity, { receipt, previous, signal }: {
   await prisma.$transaction(async tx => {
     await lockCropWrite(tx, item)
     signal.throwIfAborted()
+    if (item.source.transient) {
+      await tx.aiFrameCrop.createMany({ data: [{ ...variantKey(item), objectKey: receipt.key, sizeBytes: receipt.bytes, digest: receipt.digest }], skipDuplicates: true })
+      return
+    }
     if (previous === null) await tx.aiPeopleThumbnail.createMany({ data: [{ ...where, ...data }], skipDuplicates: true })
     else await tx.aiPeopleThumbnail.updateMany({ where: { ...where, identity: previous }, data })
   }, { isolationLevel: 'ReadCommitted' })
@@ -93,7 +101,12 @@ function cropReceipt({ objectKey: key, sizeBytes: bytes, digest }: { objectKey: 
 }
 
 async function lookup(item: CropIdentity) {
-  if (item.source.transient) return { receipt: transientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey }) ?? null, previous: null }
+  if (item.source.transient) {
+    const warm = transientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey })
+    if (warm) return { receipt: warm, previous: null }
+    const variant = await prisma.aiFrameCrop.findUnique({ where: { userId_profileId_faceId_identity: variantKey(item) } })
+    return { receipt: variant ? cropReceipt(variant) : null, previous: null }
+  }
   const row = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: rowKey(item) } })
   if (row?.identity !== item.cropKey || row.proof !== fingerprint(item.source.digest)) {
     return { receipt: null, previous: row?.identity ?? null }
@@ -132,10 +145,9 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
       produce: async (workSignal, beginCommit) => {
         const rendered = await renderCrop(item, workSignal)
         await checkCurrent(item, workSignal)
-        if (!item.source.transient) {
-          beginCommit()
-          await saveCrop(item, { receipt: rendered.receipt, previous, signal: workSignal })
-        } else rememberTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey }, rendered.receipt)
+        beginCommit()
+        await saveCrop(item, { receipt: rendered.receipt, previous, signal: workSignal })
+        if (item.source.transient) rememberTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey }, rendered.receipt)
         try {
           hintReplica({ userId: item.key.userId, kind: 'people', id: item.key.faceId,
             ...(item.source.requestedFrameIndex === undefined ? {} : { frame: item.source.requestedFrameIndex }), ignored: item.source.ignored })
@@ -165,7 +177,10 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
       } catch (error) {
         if (!artifactNeedsRepair(error)) throw error
         if (!item.source.transient) await prisma.aiPeopleThumbnail.deleteMany({ where: { ...rowKey(item), identity: item.cropKey, objectKey: stored.receipt.key } })
-        else forgetTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey })
+        else {
+          await prisma.aiFrameCrop.deleteMany({ where: { ...variantKey(item), objectKey: stored.receipt.key } })
+          forgetTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey })
+        }
         stored = { receipt: null, previous: null }
       }
     }

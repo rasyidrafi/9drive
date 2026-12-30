@@ -228,6 +228,10 @@ test('manual frame queue publishes receipts from remote extraction', async () =>
   const tx = {
     $queryRaw: async () => undefined,
     file: { findUnique: async () => connected, update: async () => undefined },
+    savedFrame: { upsert: async ({ create }: { create: typeof claim }) => {
+      assert.equal(create.timestampMs, claim.timestampMs)
+      assert.equal(create.fileId, claim.fileId)
+    } },
     thumbnailOverride: {
       findUnique: async () => row,
       update: async ({ data }: { data: { thumbnailReceipt?: ReturnType<typeof fixtureReceipt>; posterReceipt?: ReturnType<typeof fixtureReceipt> } }) => { published = data },

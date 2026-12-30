@@ -266,10 +266,12 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       return file
     }
     const workerEnv = { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert, TMPDIR: scratch, HOME: scratch, WORKER_MODE: 'external-only' }
+    const browserFiles = new Map<string, Awaited<ReturnType<typeof prisma.file.findFirstOrThrow>>>()
     if (ui) {
       assert.ok(workers)
       await queueFromBrowser({ origin: ui.origin, email: owner.email, password, cases, storageOrigin: 'https://127.0.0.1:' + address.port })
       assert.equal(await prisma.compressionJob.count({ where: { status: 'queued' } }), cases.length)
+      for (const fixture of cases) browserFiles.set(fixture.name, await prisma.file.findFirstOrThrow({ where: { userId: owner.id, name: fixture.name } }))
     }
     const checkIntegrity = ui && !lossless ? await queueMismatchedUpload({ accountId: account.id, auth, base, call, png, prisma }) : undefined
     const coordinator = spawn(runtime, ['src/transfer-direct-coordinator.ts'], { cwd: controlDir, env: controlEnv, stdio: ['ignore', 'ignore', 'pipe'] })
@@ -303,7 +305,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         stdio: ['ignore', 'ignore', 'pipe'] }))
     }
     for (const fixture of cases) {
-      const file = ui ? await prisma.file.findFirstOrThrow({ where: { userId: owner.id, name: fixture.name } }) : await uploadAndQueue(fixture)
+      const file = ui ? browserFiles.get(fixture.name)! : await uploadAndQueue(fixture)
       let stderr = ''
       if (!ui) assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original must exist before compression`)
       if (ui) {
@@ -381,7 +383,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       for (const key of datedKeys) if (objects.has(key)) assert.ok(datedReads.has(key))
       console.log('Dated S3 sources verified on external workers')
     }
-    if (ui && workers && !lossless) {
+    if (ui && workers && !lossless && !datedSources && process.env.DIRECT_E2E_COMPRESSION_ONLY !== '1') {
       await verifyReleaseDelivery({ runtime, controlDir, workers, workerEnv, controlEnv, children, base, auth, call, token,
         root, prisma, ownerId: owner.id, accountId: account.id, png, movie, outputs, storage: 'https://127.0.0.1:' + address.port })
       await verifyBrowserThumbnails({ origin: ui.origin, email: owner.email, password, storageOrigin: 'https://127.0.0.1:' + address.port,

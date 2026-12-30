@@ -117,6 +117,10 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   current = await get()
   assert.deepEqual([current.x, current.y, current.timestampMs, current.status], [0.33, 0.66, 1500, 'ready'])
   assert.notEqual(current.thumbnailVersion, firstManual)
+  const secondManual = current.thumbnailVersion
+  assert.equal((await put(0.33, 0.66, 500)).thumbnailVersion, firstManual)
+  assert.equal((await put(0.33, 0.66, 1500)).thumbnailVersion, secondManual)
+  assert.equal((await getThumbnailSettings(file.id, user.id)).status, 'ready')
 
   // Restore invalidates an in-flight claim and deletes the stored bytes.
   await put(0.1, 0.1, 1700)
@@ -233,8 +237,29 @@ test.skipIf(!database)('manual frame queue publishes atomically, fences stale jo
   await processJob(await claim())
   assert.equal((await get()).timestampMs, 4300)
 
-  // The foreign key cleans up bytes and pending work when a file is deleted.
+  const { prepareFrameTransfer } = await import('../src/modules/compression/frame-transfer.js')
+  const before = await prisma.file.findUniqueOrThrow({ where: { id: file.id } })
+  const compressed = { ...before, providerFileId: randomUUID(), sizeBytes: 5n }
+  const transfer = { fileId: file.id, userId: user.id, previous: sourceVersion(before), version: sourceVersion(compressed) }
+  const replace = () => prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} FOR UPDATE`
+    await prepareFrameTransfer(tx, transfer)
+    await tx.file.update({ where: { id: file.id }, data: { providerFileId: compressed.providerFileId,
+      sizeBytes: compressed.sizeBytes, thumbnailOverrideSource: transfer.version } })
+  })
+  await put(0.5, 0.5, 4400)
+  const busy = await claim()
+  await assert.rejects(replace(), { code: 'COMPRESSION_SOURCE_BUSY' })
+  assert.equal(await processJob(busy), true)
+  await replace()
+  await put(0.5, 0.5, null)
+  for (const timestampMs of [4200, 4300, 4400]) {
+    const restored = await put(0.5, 0.5, timestampMs)
+    assert.deepEqual([restored.status, restored.timestampMs], ['ready', timestampMs])
+  }
+  // The foreign key cleans up history and pending work when a file is deleted.
   await prisma.file.delete({ where: { id: file.id } })
   assert.equal(await prisma.thumbnailOverride.findUnique({ where: { fileId: file.id } }), null)
+  assert.equal(await prisma.savedFrame.count({ where: { fileId: file.id } }), 0)
   assert.deepEqual(await readdir(path.join(root, 'scratch')), [])
 })
