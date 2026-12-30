@@ -330,7 +330,8 @@ for (const videoEnabled of [false, true]) test(`automatic face analysis uses the
   assert.equal('videoFaceEnabled' in save.body, false)
   assert.equal(save.body.policyVersion, 8)
   assert.deepEqual(save.body.tasks.find(row => row.task === 'face.analysis'), { task: 'face.analysis', enabled: true, profileId: 'face-a' })
-  assert.ok(button('Queue one file'))
+  assert.ok(button('Generate missing'))
+  assert.equal(button('Queue one file'), undefined)
 })
 
 test('face profile dropdown distinguishes an external profile from an analysis-only profile without workers', async () => {
@@ -478,7 +479,7 @@ test('automatic processing save keeps its label and shows a spinner while saving
   assert.equal(save.textContent, 'Save automatic processing')
 })
 
-test('AI subtabs separate settings, library tasks, and historical profiles', async () => {
+test('AI subtabs separate settings from historical profiles, with library tasks inside Settings', async () => {
   await render('processing-ai')
   const nav = container.querySelector('nav[aria-label="AI features"]')
   const active = () => nav.querySelector('[aria-current="page"]').textContent.trim()
@@ -489,17 +490,16 @@ test('AI subtabs separate settings, library tasks, and historical profiles', asy
   }
   const visible = node => Boolean(node && !node.closest('[hidden]'))
   const settings = () => visible(button('Save automatic processing'))
-  const tasks = () => visible(button('Queue library'))
+  const backfill = () => visible(button('Generate missing'))
   const profiles = () => visible(container.querySelector('#ml-profiles-title'))
   const initialRequestCount = calls.length
+  assert.ok([...nav.querySelectorAll('a')].every(link => link.textContent.trim() !== 'Tasks'))
   assert.equal(active(), 'Settings')
-  assert.deepEqual([settings(), tasks(), profiles()], [true, false, false])
-  await go('Tasks')
-  assert.deepEqual([settings(), tasks(), profiles()], [false, true, false])
+  assert.deepEqual([settings(), backfill(), profiles()], [true, true, false])
   await go('Historical profiles')
-  assert.deepEqual([settings(), tasks(), profiles()], [false, false, true])
+  assert.deepEqual([settings(), backfill(), profiles()], [false, false, true])
   await go('Settings')
-  assert.deepEqual([settings(), tasks(), profiles()], [true, false, false])
+  assert.deepEqual([settings(), backfill(), profiles()], [true, true, false])
   assert.equal(calls.length, initialRequestCount)
 })
 
@@ -514,21 +514,18 @@ test('AI processing subtabs show layout-matched skeletons until their data loads
   }
   assert.equal(visible('.skeleton').querySelectorAll('.ai-feature-row').length, 6)
   assert.equal(visible('.skeleton').querySelectorAll('.settings-form-actions .skeleton-bone').length, 2)
-  await go('Tasks')
   assert.equal(visible('#ml-backfill-title').textContent, 'Existing library')
-  assert.equal(visible('.skeleton').querySelectorAll('.storage-actions .skeleton-bone').length, 2)
-  assert.ok(!visible('select'))
+  assert.equal(container.querySelectorAll('#ml-queue .skeleton-bone').length, 2)
+  assert.ok(!visible('#ml-backfill-content select'))
   await go('Historical profiles')
   assert.equal(visible('.skeleton').querySelectorAll('ul').length, 2)
   assert.equal(visible('.skeleton').querySelectorAll('button').length, 0)
   await act(async () => finish())
   assert.ok(!visible('.skeleton'))
   assert.ok(visible('button[aria-label^="embedding-a ·"]'))
-  await go('Tasks')
-  assert.ok(!visible('.skeleton'))
-  assert.ok(visible('#ml-backfill-content select'))
   await go('Settings')
   assert.ok(!visible('.skeleton'))
+  assert.ok(visible('#ml-backfill-content select'))
   assert.equal(container.querySelectorAll('form .ai-feature-row').length, 6)
 })
 
@@ -586,7 +583,6 @@ test('profile diagnostics load only on demand, abort when collapsed, and show se
   assert.equal(firstSignal.aborted, false)
   const requestCount = calls.length
   const nav = container.querySelector('nav[aria-label="AI features"]')
-  await act(async () => nav.querySelector('a[href$="#processing-ai-tasks"]').click())
   await act(async () => nav.querySelector('a[href$="#processing-ai-profiles"]').click())
   assert.equal(calls.length, requestCount)
   assert.equal(firstSignal.aborted, false)
@@ -609,7 +605,7 @@ test('profile diagnostics load only on demand, abort when collapsed, and show se
   assert.deepEqual(requests().map(call => call.path), Array(2).fill('/system/ai/profiles/embedding-a/status'))
 })
 
-test('Tasks only offers the saved default profile even when another profile has an online worker', async () => {
+test('Existing library only offers the saved default profile even when another profile has an online worker', async () => {
   const faceGrant = { task: 'face.analysis', ...faceModel }
   const worker = { id: 'worker-5', name: 'Local face model', status: 'active', online: true, grants: [faceGrant] }
   const alternative = { ...catalog.find(row => row.id === 'face-a'), id: 'face-b', label: 'Alternative face profile', modelRevision: 'v2' }
@@ -629,7 +625,7 @@ test('Tasks only offers the saved default profile even when another profile has 
 
 test('the legacy queue deep link opens Existing library without starting a run', async () => {
   await render('processing-ai', [], { path: '/settings#ml-queue' })
-  assert.ok(button('Queue library'))
+  assert.ok(button('Generate missing'))
   assert.equal(document.activeElement.id, 'ml-backfill-title')
   assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
 })
@@ -639,19 +635,19 @@ test('existing-library runs require confirmation and keep progress when changing
   const worker = { id: 'worker-0', name: 'Worker', status: 'active', online: true, grants: [{ task: 'image.classification' }] }
   await render('processing-ai', [], { path: '/settings#processing-ai-tasks', workers: [worker], backfill: () => new Promise(resolve => { finish = resolve }) })
   await choose(container.querySelector('#ml-backfill-content select'), 'image.classification')
-  await act(async () => button('Queue library').click())
+  await act(async () => button('Generate missing').click())
   assert.match(container.querySelector('dialog').textContent, /never originals/)
   assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
   await act(async () => button('Cancel').click())
   assert.equal(calls.some(call => call.path === '/system/ai/backfill'), false)
-  await act(async () => button('Queue library').click())
+  await act(async () => button('Generate missing').click())
   await act(async () => button('Confirm and queue').click())
   assert.ok(finish)
   assert.match(container.querySelector('#ml-queue').textContent, /Queueing in batches/)
   const switchTab = hash => act(async () => container.querySelector(`nav[aria-label="AI features"] a[href$="${hash}"]`).click())
-  await switchTab('#processing-ai')
+  await switchTab('#processing-ai-profiles')
   await act(async () => { finish(Response.json({ queued: 2, nextCursor: null })); await Promise.resolve() })
-  await switchTab('#processing-ai-tasks')
+  await switchTab('#processing-ai')
   assert.match(container.querySelector('#ml-queue').textContent, /Library scan complete.*2 jobs added/)
   assert.equal(calls.filter(call => call.path === '/system/ai/backfill').length, 1)
 })
@@ -1014,21 +1010,7 @@ for (const video of [false, true]) test(`face library runs require scoped consen
   const panel = container.querySelector('#ml-backfill-content')
   await choose(panel.querySelector('select'), 'face.analysis')
   assert.equal(panel.querySelectorAll('select').length, 1)
-  if (video) {
-    await act(async () => button('Queue one file').click())
-    await act(async () => button('Choose video').click())
-    const dialog = container.querySelector('dialog')
-    await choose(dialog.querySelector('select'), 'v1')
-    assert.equal(button('Queue one preview').disabled, true)
-    await act(async () => dialog.querySelector('input').click())
-    await act(async () => button('Queue one preview').click())
-    assert.deepEqual(calls.find(call => call.path === '/system/ai/jobs' && call.method === 'POST').body, {
-      workerId: worker.id, grant: worker.grants[0], fileIds: ['v1'], faceConsent: true, videoFaceConsent: true,
-    })
-    assert.ok(!dialog.isConnected)
-    assert.match(container.textContent, /One video queued/)
-  }
-  await act(async () => button('Queue library').click())
+  await act(async () => button('Generate missing').click())
   const confirmation = container.querySelector('dialog')
   assert.match(confirmation.textContent, /biometric/)
   assert.equal(confirmation.querySelectorAll('input[type="checkbox"]').length, Number(video))

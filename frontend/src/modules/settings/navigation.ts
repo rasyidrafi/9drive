@@ -18,7 +18,7 @@ export const processingTabLabels: Record<ProcessingTab, string> = {
   index: 'Index & people',
 }
 
-export const processingAiTabs = ['settings', 'tasks', 'profiles'] as const
+export const processingAiTabs = ['settings', 'profiles'] as const
 export type ProcessingAiTab = (typeof processingAiTabs)[number]
 
 export function processingAiHash(tab: ProcessingAiTab) {
@@ -27,7 +27,6 @@ export function processingAiHash(tab: ProcessingAiTab) {
 
 export function processingAiTabForHash(rawHash: string): ProcessingAiTab {
   const hash = rawHash.replace(/^#/, '').trim()
-  if (hash === 'ml-queue') return 'tasks'
   return processingAiTabs.find(tab => processingAiHash(tab) === `#${hash}`) ?? 'settings'
 }
 

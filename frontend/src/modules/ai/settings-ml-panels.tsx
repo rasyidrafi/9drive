@@ -19,8 +19,7 @@ import { AiRoutingSection } from './settings-ml-routing-panel'
 type WorkersSnapshot = Snapshot<{ workers: ImageWorker[] }>
 
 function aiTabLabel(tab: ProcessingAiTab) {
-  if (tab === 'profiles') return 'Historical profiles'
-  return tab === 'settings' ? 'Settings' : 'Tasks'
+  return tab === 'profiles' ? 'Historical profiles' : 'Settings'
 }
 
 function ProcessingAiTabs({ tab }: { tab: ProcessingAiTab }) {
@@ -78,12 +77,11 @@ export function ProcessingAiPanel({ workers, externalWorkers, policy, profiles, 
   return <div className="storage-stack">
     <SettingsRefresh scope="processing-ai" disabled={loading} busy={loading} onClick={onRefresh} />
     <ProcessingAiTabs tab={tab} />
-    <div hidden={tab !== 'settings'}>
+    <div className="storage-stack" hidden={tab !== 'settings'}>
       <AutomaticPolicyPanel snapshot={policy} profiles={profiles.failed ? [] : profiles.data?.profiles ?? []} workers={workers.data?.workers ?? null} onSaved={onJobsReload} />
-    </div>
-    <div hidden={tab !== 'tasks'}>
+      <hr className="border-0 border-t border-line" />
       <ProcessingStatus workers={workers} policy={policy} profiles={profiles} onRefresh={onRefresh} />
-      <ProcessingBackfill workers={workers} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} active={tab === 'tasks'} onJobsReload={onJobsReload} />
+      <ProcessingBackfill workers={workers} policy={policy} profiles={profiles} runner={runner} changing={changing} hash={hash} active={tab === 'settings'} onJobsReload={onJobsReload} />
     </div>
     <div hidden={tab !== 'profiles'}>
       <ProfilesPanel snapshot={profiles} policy={policy} onSaved={onJobsReload} />
