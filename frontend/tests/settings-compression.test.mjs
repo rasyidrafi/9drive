@@ -144,6 +144,8 @@ test('cursor pagination paths and merged pages never duplicate jobs', () => {
     '/compression?cursor=next+cursor&status=review',
   )
   assert.equal(compressionListPath({ cursor: null, status: '' }), '/compression')
+  assert.equal(compressionListPath({ page: 1 }), '/compression?page=1')
+  assert.equal(compressionListPath({ page: 2, status: 'failed' }), '/compression?status=failed&page=2')
   const first = { id: 'a' }
   const second = { id: 'b' }
   assert.deepEqual(mergeCompressionJobs([first], [first, second]), [first, second])

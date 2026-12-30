@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterEach(async () => { if (root) await act(async () => root.unmount()); root = undefined; container?.remove() })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-async function render(hash, { paginated = false, component = CompressionSettings, isAdmin = true, beforeRead } = {}) {
+async function render(hash, { component = CompressionSettings, isAdmin = true, beforeRead } = {}) {
   calls = []; jobs = [item('one'), item('two'), item('failed', 'failed')]
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(String(input), 'https://9drive.test')
@@ -39,7 +39,13 @@ async function render(hash, { paginated = false, component = CompressionSettings
       if (beforeRead) await beforeRead()
       const status = url.searchParams.get('status')
       const rows = status ? jobs.filter(job => job.status === status) : jobs
-      if (paginated && status === 'review') return Response.json({ ...overview(url.searchParams.has('cursor') ? rows.slice(1) : rows.slice(0, 1)), nextCursor: url.searchParams.has('cursor') ? null : 'next' })
+      const requestedPage = url.searchParams.get('page')
+      if (requestedPage !== null) {
+        const total = rows.length
+        const pageCount = Math.max(1, Math.ceil(total / 40))
+        const page = Math.min(Number(requestedPage), pageCount)
+        return Response.json({ ...overview(rows.slice((page - 1) * 40, page * 40)), total, page })
+      }
       return Response.json(overview(rows))
     }
     if (url.pathname.endsWith('/compression/policy')) return Response.json({})
@@ -151,7 +157,7 @@ test('the header Refresh reads the active compression subtab and preserves unsav
   await act(async () => container.querySelector('input[role="switch"]').click())
   assert.equal(button('Save compression settings').disabled, false)
   await switchCompressionTab('Review')
-  await refresh('/compression?status=review')
+  await refresh('/compression?status=review&page=1')
   await switchCompressionTab('Settings')
   await refresh('/compression')
   assert.equal(button('Save compression settings').disabled, false)
@@ -162,21 +168,22 @@ test('the header Refresh reads the active compression subtab and preserves unsav
     filter.value = 'failed'
     filter.dispatchEvent(new Event('change', { bubbles: true }))
   })
-  await refresh('/compression?status=failed')
+  await refresh('/compression?status=failed&page=1')
   assert.equal(filter.value, 'failed')
 })
 
-test('switching compression tabs reuses the overview and all loaded review pages', async () => {
-  await render('#compression', { paginated: true })
+test('switching compression tabs reuses cached overview pages without refetching', async () => {
+  await render('#compression')
   await switchCompressionTab('Review')
-  await act(async () => button('Load more').click())
+  assert.match(container.textContent, /two\.jpg/)
+  assert.doesNotMatch(container.textContent, /failed\.jpg/)
   await switchCompressionTab('History')
   assert.match(container.textContent, /failed\.jpg/)
   await switchCompressionTab('Settings')
   await switchCompressionTab('Review')
   assert.match(container.textContent, /two\.jpg/)
   assert.doesNotMatch(container.textContent, /failed\.jpg/)
-  assert.deepEqual(calls.map(call => call.path), ['/compression', '/compression?status=review', '/compression?cursor=next&status=review'])
+  assert.deepEqual(calls.map(call => call.path), ['/compression', '/compression?status=review&page=1', '/compression?page=1'])
 })
 
 test('opening Settings from a Review deep link uses the existing policy', async () => {
@@ -184,7 +191,7 @@ test('opening Settings from a Review deep link uses the existing policy', async 
   await switchCompressionTab('Settings')
   assert.match(container.textContent, /Automatic compression/)
   await switchCompressionTab('Review')
-  assert.deepEqual(calls.map(call => call.path), ['/compression?status=review'])
+  assert.deepEqual(calls.map(call => call.path), ['/compression?status=review&page=1'])
 })
 
 test('a pending review read is shared across tab switches and a mutation invalidates history', async () => {
@@ -192,7 +199,7 @@ test('a pending review read is shared across tab switches and a mutation invalid
   const originalFetch = globalThis.fetch
   let finish, reads = 0
   globalThis.fetch = async (input, options) => {
-    if (String(input).endsWith('/compression?status=review') && ++reads === 1) {
+    if (String(input).endsWith('/compression?status=review&page=1') && ++reads === 1) {
       await new Promise(resolve => { finish = resolve })
     }
     return originalFetch(input, options)
@@ -205,7 +212,7 @@ test('a pending review read is shared across tab switches and a mutation invalid
   await act(async () => container.querySelector('input[aria-label="Select one.jpg"]').click())
   await act(async () => button('Keep original selected').click())
   await switchCompressionTab('History')
-  assert.equal(calls.filter(call => call.path === '/compression').length, 2)
+  assert.equal(calls.filter(call => call.path === '/compression?page=1').length, 2)
   globalThis.fetch = originalFetch
 })
 
@@ -227,12 +234,12 @@ test('Reselecting the review subtab reloads the currently selected review query'
   assert.equal(refresh.textContent.trim(), 'Review')
   calls.length = 0
   await act(async () => refresh.click())
-  assert.deepEqual(calls, [{ path: '/compression?status=review', method: 'GET' }])
+  assert.deepEqual(calls, [{ path: '/compression?status=review&page=1', method: 'GET' }])
 })
 
 test('review requests the review-only queue, selects rows and confirms bulk replacement', async () => {
   await render('#compression-review')
-  assert.ok(calls.some(call => call.path === '/compression?status=review'))
+  assert.ok(calls.some(call => call.path === '/compression?status=review&page=1'))
   assert.match(container.textContent, /one\.jpg/)
   assert.doesNotMatch(container.textContent, /failed\.jpg/)
   assert.equal(container.querySelector('a[aria-current="page"]').textContent, 'Review')
@@ -246,16 +253,29 @@ test('review requests the review-only queue, selects rows and confirms bulk repl
   assert.ok(!calls.some(call => call.path === '/compression/jobs/two/replace'))
 })
 
-test('review pagination retains selections and selects only loaded rows', async () => {
-  await render('#compression-review', { paginated: true })
-  await act(async () => container.querySelector('input[aria-label="Select one.jpg"]').click())
-  await act(async () => button('Load more').click())
-  assert.ok(calls.some(call => call.path === '/compression?cursor=next&status=review'))
-  assert.match(container.textContent, /two\.jpg/)
+test('review numbered pages retain selections and select-all stays on the current page', async () => {
+  await render('#compression-review')
+  jobs = Array.from({ length: 45 }, (_, index) => item(`job-${index}`))
+  await act(async () => button('Refresh').click())
+  const pager = () => container.querySelector('nav[aria-label="Compression review pages"]')
+  assert.match(pager().textContent, /1–40 of 45 · Page 1 of 2/)
+  assert.doesNotMatch(container.textContent, /job-40\.jpg/)
+  await act(async () => container.querySelector('input[aria-label="Select job-0.jpg"]').click())
+  assert.match(container.textContent, /1 selected/)
+  await act(async () => button('Next').click())
+  assert.ok(calls.some(call => call.path === '/compression?status=review&page=2'))
+  assert.match(pager().textContent, /41–45 of 45 · Page 2 of 2/)
+  assert.ok(container.querySelector('input[aria-label="Select job-0.jpg"]') === null)
+  await act(async () => container.querySelector('input[aria-label="Select job-40.jpg"]').click())
+  assert.match(container.textContent, /2 selected/)
+  await act(async () => button('Previous').click())
+  assert.equal(container.querySelector('input[aria-label="Select job-0.jpg"]').checked, true)
   const selectAll = [...container.querySelectorAll('input[type="checkbox"]')].find(input => input.parentElement.textContent.includes('Select all'))
   assert.equal(selectAll.indeterminate, true)
   await act(async () => selectAll.click())
-  assert.match(container.textContent, /2 selected/)
+  assert.match(container.textContent, /41 selected/)
+  await act(async () => selectAll.click())
+  assert.match(container.textContent, /1 selected/)
 })
 
 test('bulk replacement waits for each job and reloads once after partial failure', async () => {
@@ -283,17 +303,17 @@ test('bulk replacement waits for each job and reloads once after partial failure
   assert.deepEqual(submitted, ['/compression/jobs/one/replace', '/compression/jobs/two/replace'])
   assert.deepEqual(calls, [])
   await act(async () => second.resolve(Response.json({})))
-  assert.deepEqual(calls, [{ path: '/compression?status=review', method: 'GET' }])
+  assert.deepEqual(calls, [{ path: '/compression?status=review&page=1', method: 'GET' }])
   assert.match(container.textContent, /Replaced 1 job; 1 could not be replaced/)
 })
 
 test('history exposes filter and expandable retry without mixing bulk review controls', async () => {
   await render('#compression-history')
-  assert.ok(calls.some(call => call.path === '/compression'))
+  assert.ok(calls.some(call => call.path === '/compression?page=1'))
   assert.ok(container.querySelector('input[aria-label="Select one.jpg"]') === null)
   const filter = container.querySelector('select')
   await act(async () => { filter.value = 'failed'; filter.dispatchEvent(new window.Event('change', { bubbles: true })) })
-  assert.ok(calls.some(call => call.path === '/compression?status=failed'))
+  assert.ok(calls.some(call => call.path === '/compression?status=failed&page=1'))
   const details = container.querySelector('.settings-job-row details')
   assert.ok(details && !details.open)
   details.open = true
@@ -312,6 +332,29 @@ test('History retains the status filter and full disclosure metadata without dup
   assert.deepEqual([...details.querySelectorAll('dt')].map(node => node.textContent), [
     'Format', 'Original', 'Output', 'Savings', 'Created', 'Queued', 'Started', 'Processing finished', 'Completed', 'Expires',
   ])
+})
+
+test('history renders one numbered page with the gallery pager and resets on status change', async () => {
+  await render('#compression-history')
+  jobs = [
+    ...Array.from({ length: 82 }, (_, index) => item(`done-${index}`, 'completed')),
+    item('bad-0', 'failed'), item('bad-1', 'failed'), item('bad-2', 'failed'),
+  ]
+  await act(async () => button('Refresh').click())
+  const pager = () => container.querySelector('nav[aria-label="Compression history pages"]')
+  assert.ok(calls.some(call => call.path === '/compression?page=1'))
+  assert.match(pager().textContent, /1–40 of 85 · Page 1 of 3/)
+  assert.doesNotMatch(container.textContent, /done-40\.jpg/)
+  await act(async () => button('Next').click())
+  assert.ok(calls.some(call => call.path === '/compression?page=2'))
+  assert.match(pager().textContent, /41–80 of 85 · Page 2 of 3/)
+  assert.doesNotMatch(container.textContent, /done-0\.jpg/)
+  const filter = container.querySelector('.settings-compression-filter select')
+  await act(async () => { filter.value = 'failed'; filter.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  assert.ok(calls.some(call => call.path === '/compression?status=failed&page=1'))
+  assert.match(pager().textContent, /1–3 of 3 · Page 1 of 1/)
+  const next = [...pager().querySelectorAll('button')].find(node => node.textContent.trim() === 'Next')
+  assert.equal(next.disabled, true)
 })
 
 test('admin jobs retry only failed jobs and keep review in personal Compression', async () => {

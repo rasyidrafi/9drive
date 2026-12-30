@@ -203,11 +203,16 @@ export type CompressionJob = {
   etaSeconds?: number | null
 }
 
+// WHY: Numbered history/review pages match the shared gallery pager size.
+export const compressionPageSize = 40
+
 export type CompressionOverview = {
   policy: CompressionPolicy
   workers: CompressionWorker[]
   jobs: CompressionJob[]
   nextCursor: string | null
+  total?: number
+  page?: number
   savedBytes: string
   savedImageBytes: string
   savedVideoBytes: string
@@ -215,13 +220,15 @@ export type CompressionOverview = {
 }
 
 export function compressionListPath(
-  options: { cursor?: string | null; status?: string | null } = {},
+  options: { cursor?: string | null; page?: number; status?: string | null } = {},
 ): string {
   const params = new URLSearchParams()
   if (typeof options.cursor === 'string' && options.cursor !== '')
     params.set('cursor', options.cursor)
   if (typeof options.status === 'string' && options.status !== '')
     params.set('status', options.status)
+  if (options.page !== undefined)
+    params.set('page', String(options.page))
   const query = params.toString()
   return query ? `/compression?${query}` : '/compression'
 }

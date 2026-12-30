@@ -9,15 +9,21 @@ import {
 } from './compression'
 
 export type CompressionStatusFilter = CompressionJobStatus | ''
-type Query = { status: CompressionStatusFilter; revision: number }
+type Query = { status: CompressionStatusFilter; revision: number; page?: number }
 
-type JobPage = Pick<CompressionOverview, 'jobs' | 'nextCursor'>
+type JobPage = Pick<CompressionOverview, 'jobs' | 'nextCursor' | 'total' | 'page'>
 type PageResult = { page?: JobPage; revision: number; error: string }
-type Results = Map<CompressionStatusFilter, PageResult>
+type Results = Map<string, PageResult>
+
+// WHY: Cursor and numbered reads for one status must not overwrite each other.
+function resultKey(status: CompressionStatusFilter, page: number | undefined) {
+  return page === undefined ? status : `${status}:${page}`
+}
 
 // DESIGN: Each status has its own cursor. Policy, totals and workers belong to the whole overview.
 function useCompressionResults(query: Query, failureMessage: string) {
-  const { status, revision } = query
+  const { status, revision, page } = query
+  const key = resultKey(status, page)
   const [data, commitData] = useState<CompressionOverview | null>(null)
   const sequence = useRef(0)
   const setData = useCallback((next: React.SetStateAction<CompressionOverview | null>) => {
@@ -25,8 +31,8 @@ function useCompressionResults(query: Query, failureMessage: string) {
     commitData(next)
   }, [])
   const [results, setResults] = useState<Results>(() => new Map())
-  const [requests] = useState(() => new Map<CompressionStatusFilter, AbortController>())
-  const current = results.get(status)
+  const [requests] = useState(() => new Map<string, AbortController>())
+  const current = results.get(key)
   const loading = current?.revision !== revision
 
   // WHY: Switching tabs must not abort a pending read. Refresh and mutations invalidate all pages.
@@ -36,11 +42,11 @@ function useCompressionResults(query: Query, failureMessage: string) {
   }, [requests, revision])
 
   useEffect(() => {
-    if (!loading || requests.has(status)) return
+    if (!loading || requests.has(key)) return
     const controller = new AbortController()
     const attempt = ++sequence.current
-    requests.set(status, controller)
-    void apiFetch<CompressionOverview>(compressionListPath({ status }), {
+    requests.set(key, controller)
+    void apiFetch<CompressionOverview>(compressionListPath({ status, page }), {
       signal: controller.signal,
       cache: 'no-store',
     }).then(result => {
@@ -48,23 +54,23 @@ function useCompressionResults(query: Query, failureMessage: string) {
       // WHY: An earlier tab can finish after a newer read or a saved policy.
       if (attempt === sequence.current) commitData(result)
       else commitData(previous => previous ?? result)
-      const page = { jobs: result.jobs, nextCursor: result.nextCursor }
-      setResults(previous => new Map(previous).set(status, { page, revision, error: '' }))
+      const loadedPage = { jobs: result.jobs, nextCursor: result.nextCursor, total: result.total, page: result.page }
+      setResults(previous => new Map(previous).set(key, { page: loadedPage, revision, error: '' }))
     }).catch(reason => {
       if (controller.signal.aborted) return
       const error = errorMessage(reason, failureMessage)
-      setResults(previous => new Map(previous).set(status, { page: previous.get(status)?.page, revision, error }))
+      setResults(previous => new Map(previous).set(key, { page: previous.get(key)?.page, revision, error }))
     }).finally(() => {
-      if (requests.get(status) === controller) requests.delete(status)
+      if (requests.get(key) === controller) requests.delete(key)
     })
-  }, [loading, requests, status, revision, failureMessage])
+  }, [loading, requests, key, status, page, revision, failureMessage])
 
   function append(result: CompressionOverview) {
     setData(result)
     setResults(previous => {
-      const jobs = mergeCompressionJobs(previous.get(status)?.page?.jobs ?? [], result.jobs)
-      const page = { jobs, nextCursor: result.nextCursor }
-      return new Map(previous).set(status, { page, revision, error: '' })
+      const jobs = mergeCompressionJobs(previous.get(key)?.page?.jobs ?? [], result.jobs)
+      const appendedPage = { jobs, nextCursor: result.nextCursor }
+      return new Map(previous).set(key, { page: appendedPage, revision, error: '' })
     })
   }
   const visible = data ? { ...data, ...(current?.page ?? { jobs: [], nextCursor: null }) } : null
@@ -73,15 +79,17 @@ function useCompressionResults(query: Query, failureMessage: string) {
 
 export function useCompressionOverview({
   status = '',
+  page,
   failureMessage,
 }: {
   status?: CompressionStatusFilter
+  page?: number
   failureMessage: string
 }) {
   const [revision, setRevision] = useState(0)
-  const query = useMemo<Query>(() => ({ status, revision }), [status, revision])
+  const query = useMemo<Query>(() => ({ status, revision, page }), [status, revision, page])
   const { data, setData, loading, error, append } = useCompressionResults(query, failureMessage)
-  const page = useCompressionPagination({ query, append })
+  const pagination = useCompressionPagination({ query, append })
   const reload = useCallback(() => setRevision((value) => value + 1), [])
   return {
     data,
@@ -91,10 +99,10 @@ export function useCompressionOverview({
     readBlocked: loading || Boolean(error),
     reload,
     revision,
-    loadingMore: page.loadingMore,
-    paginating: page.paginating,
-    moreError: page.moreError,
-    loadMore: () => void page.loadMore(loading ? null : (data?.nextCursor ?? null)),
+    loadingMore: pagination.loadingMore,
+    paginating: pagination.paginating,
+    moreError: pagination.moreError,
+    loadMore: () => void pagination.loadMore(loading ? null : (data?.nextCursor ?? null)),
   }
 }
 

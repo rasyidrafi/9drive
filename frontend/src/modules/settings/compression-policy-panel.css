@@ -9,6 +9,7 @@
 .compression-policy .policy-rows .settings-section-header + .policy-row:first-of-type { padding-block: 14px; border-bottom: 1px solid var(--line); }
 .compression-policy .policy-rows .policy-row + .settings-section-header { margin-top: 21px; }
 .compression-policy .policy-row .storage-meta { font-size: 13px; margin-top: 2px; }
+.compression-policy .settings-policy-note { padding-block-end: 12px; }
 .compression-policy :is(.policy-mode, .compression-worker-choice) select { padding: 7px; border-color: var(--line); }
 @media (max-width: 500px) { .compression-policy .policy-mode select { width: 100%; } }
 .compression-policy-danger { color: var(--danger); }

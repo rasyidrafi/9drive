@@ -60,7 +60,11 @@ const policySchema = z.strictObject({
 
 const listQuerySchema = z.strictObject({
   cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
+  page: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)).optional(),
   status: z.enum(compressionStatuses).optional(),
+}).refine(query => query.page === undefined || query.cursor === undefined, {
+  path: ['page'],
+  message: 'Use either a page number or a cursor, not both.',
 })
 
 const idSchema = z.string().min(1).max(MAX_ID_LENGTH)

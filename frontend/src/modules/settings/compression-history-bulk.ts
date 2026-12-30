@@ -64,8 +64,9 @@ export function useCompressionBulk({ jobs, reload, scope, setJobFeedback }: Bulk
   const selection = useReviewSelection({ jobs, scope, setJobFeedback })
   async function runBulk(action: BulkAction) {
     if (bulkAction) return
-    const ids = selection.visibleReviewIds.filter((id) => selection.selection.has(id))
-    if (action === 'replace' && jobs.some(job => ids.includes(job.id) && job.partialFrames != null)) {
+    const selectedJobs = selection.selectedKnownJobs()
+    const ids = selectedJobs.map((job) => job.id)
+    if (action === 'replace' && selectedJobs.some((job) => job.partialFrames != null)) {
       selection.setBulkConfirm(false)
       setReplaceError('Incomplete output cannot replace the original. Deselect partial results before replacing.')
       return
@@ -92,6 +93,16 @@ function useReviewSelection({ jobs, scope, setJobFeedback }: Omit<BulkOptions, '
   const [selection, setSelection] = useState<Set<string>>(new Set())
   const [bulkConfirm, setBulkConfirm] = useState(false)
   const [selectionScope, setSelectionScope] = useState(scope)
+  // WHY: Pages render one slice at a time; bulk actions still need every selected job seen so far.
+  const jobsById = useRef(new Map<string, CompressionJob>())
+  const jobsScope = useRef(scope)
+  useEffect(() => {
+    if (jobsScope.current !== scope) {
+      jobsScope.current = scope
+      jobsById.current = new Map()
+    }
+    for (const job of jobs) jobsById.current.set(job.id, job)
+  }, [jobs, scope])
   if (selectionScope !== scope) {
     setSelectionScope(scope)
     clearBulkSelection()
@@ -118,16 +129,27 @@ function useReviewSelection({ jobs, scope, setJobFeedback }: Omit<BulkOptions, '
 
   function toggleAllReview() {
     setJobFeedback(null)
-    setSelection(allReviewSelected ? new Set() : new Set(visibleReviewIds))
+    setSelection((previous) => {
+      const next = new Set(previous)
+      for (const id of visibleReviewIds) {
+        if (allReviewSelected) next.delete(id)
+        else next.add(id)
+      }
+      return next
+    })
   }
 
   function clearBulkSelection() {
     setBulkConfirm(false)
     setSelection(new Set())
   }
+  function selectedKnownJobs() {
+    return [...jobsById.current.values()].filter((job) => selection.has(job.id))
+  }
   return {
     bulkConfirm,
     selection,
+    selectedKnownJobs,
     setBulkConfirm,
     visibleReviewIds,
     allReviewSelected,

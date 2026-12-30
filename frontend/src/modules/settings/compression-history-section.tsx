@@ -1,12 +1,13 @@
+import { useEffect } from 'react'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
+import { NumberedPager } from '@/modules/files/numbered-pagination'
 import { StorageNotice } from '@/modules/storage/storage-ui'
-import type { CompressionJob, CompressionOverview } from './compression'
+import { compressionPageSize, type CompressionJob, type CompressionOverview } from './compression'
 import type { useCompressionBulk } from './compression-history-bulk'
 import { CompressionReviewQueue } from './compression-history-queue'
 import { CompressionJobStatusFilter } from './compression-job-presentation'
 import { CompressionJobsList } from './compression-jobs-list'
 import type { useCompressionRetry } from './compression-jobs-retry'
-import { CompressionPagination } from './compression-settings-loading'
 import type {
   CompressionStatusFilter,
   useCompressionOverview,
@@ -15,6 +16,8 @@ import type {
 type HistoryProps = {
   data: CompressionOverview
   review: boolean
+  page: number
+  onPageChange: (page: number) => void
   status: CompressionStatusFilter
   changeStatus: (status: CompressionStatusFilter) => void
   bulk: ReturnType<typeof useCompressionBulk>
@@ -26,6 +29,8 @@ type HistoryProps = {
 export function CompressionHistorySection({
   data,
   review,
+  page,
+  onPageChange,
   status,
   changeStatus,
   bulk,
@@ -35,9 +40,18 @@ export function CompressionHistorySection({
 }: HistoryProps) {
   const { loading, error, readBlocked } = overview
   const bulkBusy = Boolean(bulk.bulkAction)
+  // WHY: The server clamps out-of-range pages; keep the requested page in sync with it once the read settles.
+  useEffect(() => {
+    if (!loading && data.page !== undefined && data.page !== page) onPageChange(data.page)
+  }, [loading, data.page, page, onPageChange])
+  function goToPage(target: number) {
+    if (loading || bulkBusy) return
+    onPageChange(target)
+    document.getElementById('compression-jobs-title')?.focus()
+  }
   return (
     <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
-      <SettingsSectionHeader id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'}>
+      <SettingsSectionHeader id="compression-jobs-title" tabIndex={-1} title={review ? 'Ready for review' : 'Compression activity'}>
         {!review && <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />}
       </SettingsSectionHeader>
       <StorageNotice feedback={retry.jobFeedback} />
@@ -60,10 +74,14 @@ export function CompressionHistorySection({
           actions={{ ...retry, openReview, disabled: readBlocked || bulkBusy }}
         />
       )}
-      <CompressionPagination
-        {...overview}
-        cursor={data.nextCursor}
-        disabled={loading || bulkBusy}
+      <NumberedPager
+        page={page}
+        total={data.total ?? data.jobs.length}
+        pending={loading}
+        disabled={bulkBusy}
+        label={review ? 'Compression review pages' : 'Compression history pages'}
+        pageSize={compressionPageSize}
+        onNavigatePage={goToPage}
       />
     </section>
   )

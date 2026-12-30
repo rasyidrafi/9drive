@@ -23,7 +23,7 @@ type JobRow = {
   id: string; userId: string; fileId: string; fileName: string; fileUserId: string
   task: string; status: string; mimeType: string; outputMime: string | null
   originalBytes: bigint; outputBytes: bigint | null; expiresAt: Date | null
-  errorCode: string | null; createdAt: Date
+  errorCode: string | null; createdAt: Date; updatedAt?: Date
 }
 
 const ownerId = randomUUID()
@@ -74,6 +74,7 @@ function addJob(over: Partial<JobRow> = {}): JobRow {
     expiresAt: over.expiresAt ?? null,
     errorCode: over.errorCode ?? null,
     createdAt: over.createdAt ?? new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: over.updatedAt,
   }
   jobs.set(id, row)
   return row
@@ -94,11 +95,12 @@ function matchesJob(row: JobRow, where: Row = {}): boolean {
   if (where.outputBytes?.not === null && row.outputBytes === null) return false
   if (where.OR) {
     if (!where.OR.some((clause: Row) => {
-      if (clause.createdAt?.lt) {
-        if (!(row.createdAt.getTime() < new Date(clause.createdAt.lt).getTime())) return false
-      }
-      if (clause.createdAt && !clause.createdAt.lt) {
-        if (row.createdAt.getTime() !== new Date(clause.createdAt).getTime()) return false
+      const stamp = clause.updatedAt ?? clause.createdAt
+      const actual = clause.updatedAt ? (row.updatedAt ?? row.createdAt) : row.createdAt
+      if (stamp?.lt) {
+        if (!(actual.getTime() < new Date(stamp.lt).getTime())) return false
+      } else if (stamp) {
+        if (actual.getTime() !== new Date(stamp).getTime()) return false
       }
       if (clause.id?.lt !== undefined) {
         const id = String(clause.id.lt)
@@ -112,6 +114,31 @@ function matchesJob(row: JobRow, where: Row = {}): boolean {
 
 function sortNewestFirst(a: JobRow, b: JobRow) {
   return b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+}
+
+function compareValues(a: unknown, b: unknown) {
+  const av = a instanceof Date ? a.getTime() : a
+  const bv = b instanceof Date ? b.getTime() : b
+  if (typeof av === 'number' && typeof bv === 'number') return av - bv
+  const as = String(av ?? '')
+  const bs = String(bv ?? '')
+  return as < bs ? -1 : as > bs ? 1 : 0
+}
+
+function sortByOrder(rows: JobRow[], orderBy: Row) {
+  const rules = (Array.isArray(orderBy) ? orderBy : [orderBy]).filter(Boolean)
+  if (!rules.length) return [...rows].sort(sortNewestFirst)
+  return [...rows].sort((a, b) => {
+    for (const rule of rules) {
+      for (const [field, direction] of Object.entries(rule)) {
+        const av = field === 'updatedAt' ? (a.updatedAt ?? a.createdAt) : (a as Row)[field]
+        const bv = field === 'updatedAt' ? (b.updatedAt ?? b.createdAt) : (b as Row)[field]
+        const compared = compareValues(av, bv)
+        if (compared) return direction === 'desc' ? -compared : compared
+      }
+    }
+    return sortNewestFirst(a, b)
+  })
 }
 
 Reflect.set(prisma.userSession, 'findUnique', async () => ({
@@ -136,14 +163,15 @@ Reflect.set(prisma.compressionPolicy, 'upsert', async ({ where, create, update }
   return { automatic: row.automatic, imageMiB: row.imageMiB, videoMiB: row.videoMiB, mode: row.mode }
 })
 
-Reflect.set(prisma.compressionJob, 'findMany', async ({ where, take }: Row) => {
-  jobFindCalls.push({ where, take })
-  const matched = [...jobs.values()].filter(row => matchesJob(row, where)).sort(sortNewestFirst)
-  return matched.slice(0, typeof take === 'number' ? take : undefined).map(row => ({
+Reflect.set(prisma.compressionJob, 'findMany', async ({ where, take, skip, orderBy }: Row) => {
+  jobFindCalls.push({ where, take, skip, orderBy })
+  const matched = sortByOrder([...jobs.values()].filter(row => matchesJob(row, where)), orderBy)
+  const offset = typeof skip === 'number' ? skip : 0
+  return matched.slice(offset, typeof take === 'number' ? offset + take : undefined).map(row => ({
     id: row.id, fileId: row.fileId, task: row.task, status: row.status,
     mimeType: row.mimeType, outputMime: row.outputMime,
     originalBytes: row.originalBytes, outputBytes: row.outputBytes,
-    expiresAt: row.expiresAt, errorCode: row.errorCode, createdAt: row.createdAt, queuedAt: row.createdAt,
+    expiresAt: row.expiresAt, errorCode: row.errorCode, createdAt: row.createdAt, updatedAt: row.updatedAt ?? row.createdAt, queuedAt: row.createdAt,
     file: { name: row.fileName },
   }))
 })
@@ -410,6 +438,67 @@ test('GET paginates stable newest-first jobs and validates cursor, status and un
   assert.equal((await call('GET', '?status=future', undefined, ownerToken)).status, 400)
   assert.equal((await call('GET', '?status=future', undefined, ownerToken)).body.code, 'VALIDATION_ERROR')
   assert.equal((await call('GET', '?extra=1', undefined, ownerToken)).status, 400)
+})
+
+test('GET numbered pages follow the filtered total and clamp out-of-range pages', async () => {
+  const start = Date.parse('2026-03-01T00:00:00.000Z')
+  for (let index = 0; index < 85; index++) {
+    addJob({ createdAt: new Date(start + index * 1000), status: index % 2 ? 'review' : 'queued' })
+  }
+
+  const first = await call('GET', '?page=1', undefined, ownerToken)
+  assert.equal(first.status, 200)
+  assert.equal(first.body.jobs.length, 40)
+  assert.equal(first.body.total, 85)
+  assert.equal(first.body.page, 1)
+  assert.equal(first.body.nextCursor, null)
+  assert.equal(jobFindCalls.at(-1)!.skip, 0)
+  const seen = new Set(first.body.jobs.map((job: Row) => job.id))
+  assert.equal(seen.size, 40)
+
+  const second = await call('GET', '?page=2', undefined, ownerToken)
+  assert.equal(second.status, 200)
+  assert.equal(second.body.page, 2)
+  assert.equal(second.body.jobs.length, 40)
+  assert.equal(jobFindCalls.at(-1)!.skip, 40)
+  assert.ok(second.body.jobs.every((job: Row) => !seen.has(job.id)))
+
+  const third = await call('GET', '?page=3', undefined, ownerToken)
+  assert.equal(third.body.page, 3)
+  assert.equal(third.body.jobs.length, 5)
+
+  const clamped = await call('GET', '?page=9', undefined, ownerToken)
+  assert.equal(clamped.status, 200)
+  assert.equal(clamped.body.page, 3)
+  assert.equal(clamped.body.total, 85)
+  assert.equal(clamped.body.jobs.length, 5)
+
+  const filtered = await call('GET', '?status=review&page=2', undefined, ownerToken)
+  assert.equal(filtered.status, 200)
+  assert.equal(filtered.body.total, 42)
+  assert.equal(filtered.body.page, 2)
+  assert.equal(filtered.body.jobs.length, 2)
+
+  assert.equal((await call('GET', '?page=1&cursor=next', undefined, ownerToken)).body.code, 'VALIDATION_ERROR')
+  assert.equal((await call('GET', '?page=0', undefined, ownerToken)).status, 400)
+  assert.equal((await call('GET', '?page=abc', undefined, ownerToken)).status, 400)
+})
+
+test('GET orders jobs by last update so a retried older job returns to the top', async () => {
+  const start = Date.parse('2026-01-01T00:00:00.000Z')
+  const day = 86_400_000
+  const retried = addJob({ createdAt: new Date(start), updatedAt: new Date(start + 10 * day), status: 'queued' })
+  addJob({ createdAt: new Date(start + 5 * day), status: 'completed' })
+
+  const numbered = await call('GET', '?page=1', undefined, ownerToken)
+  assert.equal(numbered.status, 200)
+  assert.equal(numbered.body.jobs[0].id, retried.id)
+
+  const cursorFirst = await call('GET', '', undefined, ownerToken)
+  assert.equal(cursorFirst.body.jobs[0].id, retried.id)
+
+  const stale = Buffer.from(JSON.stringify({ v: 1, c: new Date(start).toISOString(), i: retried.id }), 'utf8').toString('base64url')
+  assert.equal((await call('GET', `?cursor=${stale}`, undefined, ownerToken)).body.code, 'INVALID_CURSOR')
 })
 
 test('PATCH policy requires the full valid policy and upserts only the owner row', async () => {

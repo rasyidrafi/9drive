@@ -68,20 +68,41 @@ export function NumberedFilesPager({ requestedPage, page, total, pending, onNavi
     })
   }
 
-  const pages = Math.max(1, Math.ceil(total / numberedFilePageSize))
   const current = page ?? requestedPage
+  return (
+    <NumberedPager
+      page={current}
+      total={total}
+      pending={pending}
+      label={label}
+      pageSize={numberedFilePageSize}
+      onNavigatePage={goTo}
+    />
+  )
+}
+
+export function NumberedPager({ page, total, pending, onNavigatePage, label, pageSize, disabled = false }: {
+  page: number
+  total: number
+  pending: boolean
+  onNavigatePage: (page: number) => void
+  label: string
+  pageSize: number
+  disabled?: boolean
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize))
   if (!pending && total === 0) return null
-  const from = (current - 1) * numberedFilePageSize + 1
-  const to = Math.min(total, current * numberedFilePageSize)
+  const from = (page - 1) * pageSize + 1
+  const to = Math.min(total, page * pageSize)
   return (
     <nav aria-label={label} className="mt-6 flex flex-wrap items-center justify-between gap-3">
-      <Button variant="outline" size="sm" disabled={pending || current <= 1} onClick={() => goTo(current - 1)}>
+      <Button variant="outline" size="sm" disabled={disabled || pending || page <= 1} onClick={() => onNavigatePage(page - 1)}>
         <ChevronLeft size={16} aria-hidden="true" /> Previous
       </Button>
       <span role="status" className="text-sm text-dim tabular-nums">
-        {pending ? `Loading page ${current}…` : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()} · Page ${current} of ${pages}`}
+        {pending ? `Loading page ${page}…` : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()} · Page ${page} of ${pages}`}
       </span>
-      <Button variant="outline" size="sm" disabled={pending || current >= pages} onClick={() => goTo(current + 1)}>
+      <Button variant="outline" size="sm" disabled={disabled || pending || page >= pages} onClick={() => onNavigatePage(page + 1)}>
         Next <ChevronRight size={16} aria-hidden="true" />
       </Button>
     </nav>

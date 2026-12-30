@@ -10,9 +10,12 @@ import { currentProgress } from '../workers/progress.js'
 import { parseRouting, externalMayClaim, resolveRouting } from './routing.js'
 
 const PAGE_SIZE = 50
+// WHY: Numbered pages use the shared frontend pager size; cursor pages keep PAGE_SIZE.
+const NUMBERED_PAGE_SIZE = 40
 const NO_SAVINGS_BYTES = 0n
-const CURSOR_VERSION = 1
-const CURSOR_KEYS = { version: 'v', createdAt: 'c', id: 'i' } as const
+// WHY: Cursor v2 keys on updatedAt so recently changed jobs sort first; v1 cursors are rejected and clients refetch.
+const CURSOR_VERSION = 2
+const CURSOR_KEYS = { version: 'v', updatedAt: 'u', id: 'i' } as const
 
 const jobSelect = {
   id: true,
@@ -28,6 +31,7 @@ const jobSelect = {
   expiresAt: true,
   errorCode: true,
   createdAt: true,
+  updatedAt: true,
   queuedAt: true,
   startedAt: true,
   processingFinishedAt: true,
@@ -40,9 +44,9 @@ const jobSelect = {
 } satisfies Prisma.CompressionJobSelect
 
 type JobRow = Prisma.CompressionJobGetPayload<{ select: typeof jobSelect }>
-type JobCursor = Pick<JobRow, 'createdAt' | 'id'>
+type JobCursor = Pick<JobRow, 'updatedAt' | 'id'>
 type Policy = { workerPlan?: string | null; automatic: boolean; imageMiB: number; videoMiB: number; mode: string }
-type ListQuery = { cursor?: string; status?: string }
+type ListQuery = { cursor?: string; page?: number; status?: string }
 export type WorkerView = {
   profiles?: CompressionProfile[]
   id: string
@@ -110,7 +114,7 @@ function encodeCursor(row: JobCursor): string {
   return Buffer.from(
     JSON.stringify({
       [CURSOR_KEYS.version]: CURSOR_VERSION,
-      [CURSOR_KEYS.createdAt]: row.createdAt.toISOString(),
+      [CURSOR_KEYS.updatedAt]: row.updatedAt.toISOString(),
       [CURSOR_KEYS.id]: row.id,
     }),
     'utf8',
@@ -123,7 +127,7 @@ function decodeCursor(cursor: string): JobCursor {
     if (typeof payload !== 'object' || payload === null) throw new Error('bad cursor')
     const {
       [CURSOR_KEYS.version]: version,
-      [CURSOR_KEYS.createdAt]: timestamp,
+      [CURSOR_KEYS.updatedAt]: timestamp,
       [CURSOR_KEYS.id]: id,
     } = payload as Record<string, unknown>
     if (
@@ -133,9 +137,9 @@ function decodeCursor(cursor: string): JobCursor {
       !id
     )
       throw new Error('bad cursor')
-    const createdAt = new Date(timestamp)
-    if (!Number.isFinite(createdAt.getTime())) throw new Error('bad cursor')
-    return { createdAt, id }
+    const updatedAt = new Date(timestamp)
+    if (!Number.isFinite(updatedAt.getTime())) throw new Error('bad cursor')
+    return { updatedAt, id }
   } catch {
     throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_CURSOR', 'Invalid cursor.')
   }
@@ -143,8 +147,8 @@ function decodeCursor(cursor: string): JobCursor {
 
 function cursorFilter(value: string | undefined): Prisma.CompressionJobWhereInput {
   if (value === undefined || value === '') return {}
-  const { createdAt, id } = decodeCursor(value)
-  return { OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }] }
+  const { updatedAt, id } = decodeCursor(value)
+  return { OR: [{ updatedAt: { lt: updatedAt } }, { updatedAt, id: { lt: id } }] }
 }
 
 function statusFilter(
@@ -164,14 +168,20 @@ function statusFilter(
   return status === undefined || status === '' ? {} : { status }
 }
 
-function readList({ userId, where }: { userId: string; where: Prisma.CompressionJobWhereInput }) {
+function readList({ userId, where, skip, take }: {
+  userId: string
+  where: Prisma.CompressionJobWhereInput
+  skip?: number
+  take?: number
+}) {
   const completed = { userId, status: 'completed', mode: { not: 'derivative' }, outputBytes: { not: null }, file: { userId } }
   return Promise.all([
     prisma.compressionJob.findMany({
       where,
       select: jobSelect,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: PAGE_SIZE + 1,
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      skip,
+      take: take ?? PAGE_SIZE + 1,
     }),
     prisma.compressionJob.groupBy({
       by: ['task'],
@@ -204,13 +214,8 @@ export async function listCompression({
     worker.online && !worker.paused && worker.tasks.includes(task) &&
     externalMayClaim(rule, worker.id),
   )).map(([task]) => task))
-  const [rows, savings, reviewCount] = await readList({
-    userId,
-    where: { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination },
-  })
-  const page = rows.slice(0, PAGE_SIZE)
-  const last = page.at(-1)
-  return {
+  const where = { userId, file: { userId }, ...statusFilter(query.status, available), ...pagination }
+  const overview = {
     policy: publicPolicy(policyRow),
     workers: workers.map((worker) => ({
       id: worker.id,
@@ -220,7 +225,34 @@ export async function listCompression({
       online: Boolean(worker.online),
       paused: Boolean(worker.paused),
     })),
-    jobs: page.map((row) => publicJob(row, available)),
+  }
+  if (query.page !== undefined) {
+    const total = await prisma.compressionJob.count({ where })
+    const page = Math.min(query.page, Math.max(1, Math.ceil(total / NUMBERED_PAGE_SIZE)))
+    const [rows, savings, reviewCount] = await readList({
+      userId,
+      where,
+      skip: (page - 1) * NUMBERED_PAGE_SIZE,
+      take: NUMBERED_PAGE_SIZE,
+    })
+    return {
+      ...overview,
+      jobs: rows.map((row) => publicJob(row, available)),
+      nextCursor: null,
+      total,
+      page,
+      savedBytes: savedBytes(savings),
+      savedImageBytes: savedBytes(savings.filter(group => group.task === 'image.compress')),
+      savedVideoBytes: savedBytes(savings.filter(group => group.task === 'video.compress')),
+      reviewCount,
+    }
+  }
+  const [rows, savings, reviewCount] = await readList({ userId, where })
+  const cursorPage = rows.slice(0, PAGE_SIZE)
+  const last = cursorPage.at(-1)
+  return {
+    ...overview,
+    jobs: cursorPage.map((row) => publicJob(row, available)),
     nextCursor: rows.length > PAGE_SIZE && last ? encodeCursor(last) : null,
     savedBytes: savedBytes(savings),
     savedImageBytes: savedBytes(savings.filter(group => group.task === 'image.compress')),

@@ -61,12 +61,17 @@ export function CompressionSettings() {
 function useOwnerCompression() {
   const tab = compressionTabForHash(useLocation().hash)
   const [list, setList] = useState<'review' | 'history' | null>(null)
-  if (tab !== 'settings' && list !== tab) setList(tab)
+  const [listPage, setListPage] = useState(1)
+  if (tab !== 'settings' && list !== tab) {
+    setList(tab)
+    setListPage(1)
+  }
   const [status, setStatus] = useState<CompressionStatusFilter>('')
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
   const queryStatus = list === 'review' ? 'review' : list === 'history' ? status : ''
   const overview = useCompressionOverview({
     status: queryStatus,
+    page: list ? listPage : undefined,
     failureMessage: 'Could not load compression settings.',
   })
   const { data, reload, setData, revision } = overview
@@ -85,6 +90,7 @@ function useOwnerCompression() {
     if (next === status || bulk.bulkAction) return
     retry.setJobFeedback(null)
     setStatus(next)
+    setListPage(1)
   }
   function setPolicy(policy: CompressionPolicy) {
     setData((previous) => (previous ? { ...previous, policy } : previous))
@@ -98,6 +104,8 @@ function useOwnerCompression() {
   return {
     tab,
     list,
+    listPage,
+    setListPage,
     overview,
     bulk,
     status,
@@ -137,6 +145,8 @@ function CompressionOwnerSections({
         <CompressionHistorySection
           data={data}
           review={state.list === 'review'}
+          page={state.listPage}
+          onPageChange={state.setListPage}
           status={status}
           changeStatus={changeStatus}
           bulk={bulk}
