@@ -75,9 +75,9 @@ function harness(settings = {}) {
   const revoked = []
   let reusable = true
   const cache = createThumbnailCache({
-    schedule({ path: requestPath, priority, readyOnly }) {
+    schedule({ path: requestPath, priority }) {
       const result = Promise.withResolvers()
-      const request = { path: requestPath, priority, readyOnly, result, cancels: 0, promotions: 0 }
+      const request = { path: requestPath, priority, result, cancels: 0, promotions: 0 }
       requests.push(request)
       return {
         ready: result.promise,

@@ -14,7 +14,7 @@ import {
 } from './thumbnail-scheduler-policy.ts'
 
 export type ThumbnailPriority = 'visible' | 'prefetch'
-export type ThumbnailScheduleRequest = { path: string; priority: ThumbnailPriority; readyOnly?: boolean; request?: RequestThumbnail }
+export type ThumbnailScheduleRequest = { path: string; priority: ThumbnailPriority; grantState?: 'resolve'; request?: RequestThumbnail }
 
 export type ThumbnailSchedulerStats = {
   requestsStarted: number
@@ -42,7 +42,6 @@ type Job = {
   firstStartedAt?: number
   lastError?: unknown
   controller?: AbortController
-  readyOnly: boolean
   request?: RequestThumbnail
   cold: boolean
   preempted: boolean
@@ -148,23 +147,13 @@ class ThumbnailScheduler {
     job.attempts++
   }
 
-  private readyMiss(job: Job) {
-    // WHY: A ready-only miss is a handoff to foreground work, not a poll/retry.
-    job.readyOnly = false
-    job.cold = true
-    job.attempts = Math.max(0, job.attempts - 1)
-    job.firstStartedAt = undefined
-    this.enqueueCold(job)
-  }
-
   private receive(job: Job, result: { blob: Blob | null; retryAfter: string | null }) {
     if (result.blob) {
       this.networkBudget.success()
       this.counters.jobsSucceeded = add(this.counters.jobsSucceeded)
       job.state = 'done'
       job.resolve(result.blob)
-    } else if (job.readyOnly) this.readyMiss(job)
-    else this.waitForRetry(job, { reason: new Error('Thumbnail still pending'), retryAfter: result.retryAfter })
+    } else this.waitForRetry(job, { reason: new Error('Thumbnail still pending'), retryAfter: result.retryAfter })
   }
 
   private async start(job: Job) {
@@ -181,7 +170,7 @@ class ThumbnailScheduler {
     })
     try {
       // WHY: Release the slot even when the transport does not settle on abort.
-      const request = job.readyOnly && this.options.requestReady ? this.options.requestReady : job.request ?? this.options.request
+      const request = job.request ?? this.options.request
       const result = await Promise.race([request(job.path, controller.signal), attempt.aborted])
       if (!isInterrupted(job)) this.receive(job, result)
     } catch (error) {
@@ -215,17 +204,11 @@ class ThumbnailScheduler {
     return [...this.active].filter(job => job.cold && job.state === 'active').length
   }
 
-  private takeVisibleReadyProbe() {
-    const index = this.queues.visible.findIndex(job => job.readyOnly)
-    return index < 0 ? undefined : this.queues.visible.splice(index, 1)[0]
-  }
-
   private takePrefetch(prefetchLimit: number): Job | undefined {
     if (prefetchLimit === 0) return undefined
     const activePrefetch = [...this.active].filter(item => item.priority === 'prefetch').length
     if (activePrefetch >= prefetchLimit) return undefined
-    const index = this.queues.prefetch.findIndex(item => item.readyOnly)
-    return index < 0 ? this.queues.prefetch.shift() : this.queues.prefetch.splice(index, 1)[0]
+    return this.queues.prefetch.shift()
   }
 
   private takeVisibleCold(): Job | undefined {
@@ -243,7 +226,7 @@ class ThumbnailScheduler {
 
   private takeNext(prefetchLimit: number): Job | undefined {
     const { visible } = this.queues
-    const visibleJob = this.takeVisibleReadyProbe() ?? visible.shift()
+    const visibleJob = visible.shift()
     if (visibleJob) return visibleJob
     if (this.activeColdCount() === 0) {
       const visibleCold = this.takeVisibleCold()
@@ -297,17 +280,17 @@ class ThumbnailScheduler {
     }
   }
 
-  readonly schedule = ({ path, priority, readyOnly = false, request }: ThumbnailScheduleRequest) => {
+  readonly schedule = ({ path, priority, grantState, request }: ThumbnailScheduleRequest) => {
     const { now } = this.config
     let resolve!: (blob: Blob) => void
     let reject!: (reason: unknown) => void
     const ready = new Promise<Blob>((accept, decline) => { resolve = accept; reject = decline })
     const job: Job = {
       path, priority, request, state: 'queued', queuedAt: now(), attempts: 0,
-      readyOnly: readyOnly && this.options.requestReady !== undefined,
-      cold: false, preempted: false, resolve, reject,
+      cold: grantState === 'resolve', preempted: false, resolve, reject,
     }
-    this.enqueue(job)
+    if (job.cold) this.enqueueCold(job)
+    else this.enqueue(job)
     this.pump()
     return {
       ready,

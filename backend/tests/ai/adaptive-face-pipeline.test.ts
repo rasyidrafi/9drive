@@ -264,10 +264,87 @@ describe.skipIf(!testDatabase)('adaptive face completion to People canonical cro
     assert.ok((cropMetadata.width ?? Infinity) <= 256 && (cropMetadata.height ?? Infinity) <= 256)
     assert.deepEqual(engineTasks, ['people.thumbnail'])
     assert.equal(originalReads(), 1, 'crop reads only the verified bounded preview')
-    const cached = await thumbnails.peopleThumbnailCache.getReadyForFace({ userId: user.id, faceId: face.id })
+    const cached = await thumbnails.peopleThumbnailCache.getForFace({ userId: user.id, faceId: face.id })
     assert.ok(cached)
-    assert.deepEqual(await readDirectArtifact(cached), cropBytes)
+    const cachedCropBytes = await readDirectArtifact(cached)
+    assert.deepEqual(cachedCropBytes, cropBytes)
     assert.deepEqual(engineTasks, ['people.thumbnail'])
+
+    const { resolvePeopleCovers } = await import('../../src/modules/ai/people-thumbnail-batch.js')
+    const { ReplicaDisk } = await import('../../src/modules/thumbnail-replicas/disk.js')
+    const { installReplicaDisk } = await import('../../src/modules/thumbnail-replicas/service.js')
+    const { peopleRouter } = await import('../../src/modules/ai/people.routes.js')
+    const { errorMiddleware } = await import('../../src/middleware/error.middleware.js')
+    const { signAccessToken } = await import('../../src/utils/jwt.js')
+    const { default: express } = await import('express')
+    const browserSession = await prisma.userSession.create({ data: {
+      userId: user.id, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    } })
+    const scope = { userId: user.id, sessionId: browserSession.id }
+    const target = { userId: user.id, kind: 'people' as const, id: face.id, ignored: false }
+    const resolveCovers = () => prisma.$transaction(tx => resolvePeopleCovers({ db: tx, scope, targets: [target] }),
+      { isolationLevel: 'RepeatableRead' })
+    const [cover] = await resolveCovers()
+    assert.ok(cover, 'published face crop resolves with its private proof')
+    assert.equal(cover.task, 'people.thumbnail')
+    assert.notEqual(cover.artifact.receipt.key, file.providerFileId)
+    assert.match(cover.artifact.receipt.key, /^\.9drive-private\/processing\/[^/]+\/thumbnail\.webp\//)
+    assert.equal(cover.artifact.receipt.bytes, cachedCropBytes.length)
+    assert.deepEqual(storage.objects.get(cover.artifact.receipt.key)?.body, cachedCropBytes)
+    const replicaRoot = await mkdtemp(join(tmpdir(), 'adaptive-people-replica-'))
+    onTestFinished(() => rm(replicaRoot, { recursive: true, force: true }))
+    const disk = await ReplicaDisk.create({ root: replicaRoot, kind: 'people', budget: { bytes: 1024 * 1024, floor: 0 } })
+    assert.equal(await disk.put({ cover, bytes: cachedCropBytes, current: async () => (await resolveCovers())[0]?.revision === cover.revision }), true)
+    const uninstallReplica = installReplicaDisk(disk, { read: true, write: false })
+    onTestFinished(uninstallReplica)
+
+    const app = express().use(express.json()).use('/system/ai/people', peopleRouter({} as never)).use(errorMiddleware)
+    const browserServer = app.listen(0, '127.0.0.1')
+    onTestFinished(async () => {
+      browserServer.closeAllConnections()
+      await new Promise<void>((resolve, reject) => browserServer.close(error => error ? reject(error) : resolve()))
+    })
+    await new Promise<void>(resolve => browserServer.once('listening', resolve))
+    const address = browserServer.address()
+    assert.ok(address && typeof address !== 'string')
+    const base = `http://127.0.0.1:${address.port}/system/ai/people`
+    const headers = { Authorization: 'Bearer ' + signAccessToken({ sub: user.id, sid: browserSession.id }), 'Content-Type': 'application/json' }
+    const post = (path: string, items: unknown[]) => fetch(base + path, { method: 'POST', headers, body: JSON.stringify({ items }) })
+    const providerOperations = storage.operations.length
+    const tasksBeforeLocal = [...engineTasks]
+    const item = { id: face.id, ignored: false }
+    const grantResponse = await post('/faces/thumbnails', [item])
+    assert.equal(grantResponse.status, 200)
+    const grants = await grantResponse.json() as { items: { state: string; local?: boolean; revision?: string; bytes?: number; digest?: string }[] }
+    assert.deepEqual(grants.items, [{ ...item, state: 'ready', local: true, revision: cover.revision,
+      bytes: cover.artifact.receipt.bytes, digest: cover.artifact.receipt.digest }])
+    const byteRequest = { ...item, revision: cover.revision }
+    const byteResponse = await post('/faces/thumbnail-bytes', [byteRequest])
+    assert.equal(byteResponse.status, 200)
+    const replicaBytes = Buffer.from(await byteResponse.arrayBuffer())
+    assert.equal(replicaBytes.readUInt32BE(0), cachedCropBytes.length)
+    assert.deepEqual(replicaBytes.subarray(4), cachedCropBytes)
+    const individual = await fetch(`${base}/faces/${face.id}/thumbnail`, { headers })
+    assert.equal(individual.status, 200)
+    assert.deepEqual(Buffer.from(await individual.arrayBuffer()), cachedCropBytes)
+    assert.equal(storage.operations.length, providerOperations, 'local reads perform no provider operations')
+    assert.equal(originalReads(), 1, 'local reads never access the original')
+    assert.deepEqual(engineTasks, tasksBeforeLocal, 'local reads dispatch no processing')
+
+    await prisma.aiPeopleState.update({ where: { userId: user.id }, data: { enabled: false } })
+    assert.equal((await resolveCovers())[0], undefined)
+    const deniedResponse = await post('/faces/thumbnails', [item])
+    assert.equal(deniedResponse.status, 200)
+    assert.deepEqual(await deniedResponse.json(), { items: [{ ...item, state: 'denied' }] })
+    const deniedBytesResponse = await post('/faces/thumbnail-bytes', [byteRequest])
+    assert.equal(deniedBytesResponse.status, 200)
+    const deniedBytes = Buffer.from(await deniedBytesResponse.arrayBuffer())
+    assert.equal(deniedBytes.length, 4)
+    assert.equal(deniedBytes.readUInt32BE(0), 0)
+    assert.equal((await fetch(`${base}/faces/${face.id}/thumbnail`, { headers })).status, 404)
+    assert.equal(storage.operations.length, providerOperations, 'disabled People never contacts the provider')
+    assert.deepEqual(engineTasks, tasksBeforeLocal, 'disabled People never dispatches processing')
+    await prisma.aiPeopleState.update({ where: { userId: user.id }, data: { enabled: true } })
 
     const foreignUserId = randomUUID()
     await prisma.user.create({ data: {

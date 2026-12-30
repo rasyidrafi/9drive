@@ -1,6 +1,8 @@
 import { apiFetch } from '@/lib/api'
 import type { GalleryFile } from '@/lib/gallery'
-import { facesPath, peoplePath, root, type FacesPathOptions, type GroupingScope, type PeoplePathOptions } from './people-paths'
+import { acceptPeopleThumbnailListing, beginPeopleThumbnailListing } from '@/lib/people-thumbnail-listing'
+import { acceptThumbnailListing, beginThumbnailListing } from '@/lib/thumbnail-listing-grants'
+import { facesPath, peoplePath, root, type FacesPathOptions, type FaceView, type GroupingScope, type PeoplePathOptions } from './people-paths'
 import { isCount, isId, isRecord, validPerson, validStatus, type Person, type Status } from './people-status-contract'
 
 export { PEOPLE_PAGE_SIZE, clampOffset, faceThumbnailPath, facesPath, peoplePath, root, type FaceView, type PeopleMode } from './people-paths'
@@ -141,7 +143,7 @@ function validAlbumFiles(files: unknown, items: Face[]): boolean {
   if (files === undefined) return true
   if (!Array.isArray(files) || !files.every(validGalleryFile)) return false
   const ids = [...new Set(items.map((face) => face.fileId))]
-  return files.length === ids.length && files.every((file, index) => file.id === ids[index])
+  return files.length === ids.length && files.every((file, index) => file.id === ids.at(index))
 }
 
 function validFaceList(value: unknown): value is FaceList {
@@ -256,6 +258,20 @@ async function writeRevision(
   return { revision: data.revision }
 }
 
+function personThumbnailIdentity(person: Person | null) {
+  return person?.coverId == null ? [] : [{ id: person.coverId, ignored: false }]
+}
+
+function faceListingIdentities(data: FaceList, view: FaceView) {
+  return [
+    ...personThumbnailIdentity(data.person),
+    ...data.items.flatMap(face => [
+      { id: face.id, ignored: face.ignored ?? view === 'ignored' },
+      ...personThumbnailIdentity(face.suggestion), ...personThumbnailIdentity(face.alternative),
+    ]),
+  ]
+}
+
 export function createPeopleApi({ fetchJson = apiFetch }: { fetchJson?: FetchJson } = {}) {
   return {
     async previewLink({ signal, ...selection }: Revision & ReadOptions & { clusterId: string; identityId: string }): Promise<LinkPreview> {
@@ -306,18 +322,30 @@ export function createPeopleApi({ fetchJson = apiFetch }: { fetchJson?: FetchJso
     },
     async listPeople({ query, signal, ...options }: PeopleListOptions): Promise<PeopleList> {
       const search = query.trim()
+      const ticket = beginPeopleThumbnailListing()
       const data = await fetchJson<unknown>(peoplePath({ ...options, query: search }), {
         signal,
         cache: 'no-store',
         ...(search ? { method: 'POST', body: JSON.stringify({ 'q': search }) } : {}),
       })
       if (!validPeopleList(data)) throw new Error('Invalid people list')
+      if (!signal?.aborted) acceptPeopleThumbnailListing(ticket, { values: (data as PeopleList & { thumbnailGrants?: unknown }).thumbnailGrants,
+        allowed: data.items.flatMap(personThumbnailIdentity) })
       return data
     },
     async listFaces({ signal, ...options }: FaceListOptions): Promise<FaceList> {
       const path = facesPath(options)
+      const ticket = beginPeopleThumbnailListing()
+      // WHY: Album file covers share the Gallery authorization and cache namespace.
+      const fileTicket = options.view === 'person' || options.view === 'identity' ? beginThumbnailListing('/gallery') : undefined
       const data = await fetchJson<unknown>(path, { signal, cache: 'no-store' })
       if (!validFaceList(data)) throw new Error('Invalid face list')
+      if (!signal?.aborted) {
+        acceptPeopleThumbnailListing(ticket, { values: (data as FaceList & { thumbnailGrants?: unknown }).thumbnailGrants,
+          allowed: faceListingIdentities(data, options.view) })
+        acceptThumbnailListing(fileTicket, { files: data.files,
+          thumbnailGrants: (data as FaceList & { fileThumbnailGrants?: unknown }).fileThumbnailGrants })
+      }
       return data
     },
   }

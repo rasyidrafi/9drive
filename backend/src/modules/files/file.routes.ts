@@ -24,7 +24,8 @@ import {
   makeFilePublic,
   revokeShareLink,
 } from './file-route-sharing.js'
-import { authorizeThumbnails, thumbnailBatchSchema } from '../media/thumbnail-batch.js'
+import { authorizeThumbnails, resolveRequestedGallery, thumbnailBatchSchema, thumbnailBytesSchema } from '../media/thumbnail-batch.js'
+import { readBatch, sendBinary } from '../thumbnail-replicas/service.js'
 import { getFileThumbnail } from './file-route-thumbnail.js'
 import { listTrash, restoreBatchFiles, trashFile } from './file-route-trash.js'
 import { thumbnailSettingsRouter } from './thumbnail-settings.routes.js'
@@ -40,6 +41,7 @@ fileRouter.get('/preview/:token/recovery/:artifactKey', deliverRecovery)
 fileRouter.get('/preview/:token/*asset', deliverPreviewAsset)
 fileRouter.use('/:id/thumbnail', cacheGuard)
 fileRouter.use('/batch/thumbnails', cacheGuard)
+fileRouter.use('/batch/thumbnail-bytes', cacheGuard)
 fileRouter.use('/:id/availability', cacheGuard)
 
 fileRouter.use(requireAuth)
@@ -55,6 +57,14 @@ fileRouter.post('/batch/thumbnails', async (req, res) => {
   const { items } = thumbnailBatchSchema.parse(req.body)
   const results = await authorizeThumbnails(authenticatedUser(req), items)
   if (!res.destroyed) res.set('Referrer-Policy', 'no-referrer').json({ items: results })
+})
+fileRouter.post('/batch/thumbnail-bytes', async (req, res) => {
+  const { items } = thumbnailBytesSchema.parse(req.body)
+  const user = authenticatedUser(req)
+  const scope = { userId: user.id, sessionId: user.sessionId }
+  const recheck = () => resolveRequestedGallery(scope, items)
+  const bodies = await readBatch(await recheck(), recheck)
+  if (!res.destroyed) sendBinary(res, bodies)
 })
 fileRouter.post('/batch/restore', restoreBatchFiles)
 fileRouter.delete('/batch/permanent', deleteBatchFilesPermanently)

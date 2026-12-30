@@ -191,6 +191,7 @@ function call(method: string, url: string, opts: { body?: any; authenticated?: b
     const res: any = {
       statusCode: 200, headersSent: false,
       status(code: number) { this.statusCode = code; return this },
+      set() { return this },
       json(payload: any) { resolve({ status: this.statusCode, body: payload }); return this },
     }
     const next = (error?: any) => {
@@ -268,6 +269,7 @@ test('GET /albums lists only owned albums with active-media counts', async () =>
   assert.deepEqual(result, {
     status: 200,
     body: {
+      thumbnailGrants: [],
       albums: [
         { id: 'trip', name: 'Trip', count: 2, coverFileId: 'photo', coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: thumbnailVersion(db.files.get('photo')) },
         { id: 'empty', name: 'Empty', count: 0, coverFileId: null, coverThumbnailPositionX: null, coverThumbnailPositionY: null, coverThumbnailVersion: null },

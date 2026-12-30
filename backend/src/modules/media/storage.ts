@@ -11,6 +11,7 @@ import { maxResultBytes, profileVersion } from './profile.js'
 import { checkLease, resetFailures } from './scheduler.js'
 import { leaseDigest, type WorkerIdentity } from './types.js'
 import { verifyMediaSource } from './input.js'
+import { hintReplica } from '../thumbnail-replicas/service.js'
 
 const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, maxWait: 10_000, timeout: 30_000 }
 type Lease = { worker: WorkerIdentity; id: string; lease: string }
@@ -70,6 +71,7 @@ export async function publish({ worker, id, lease, action, bytes, digest, verifi
     if (updated !== 1) throw staleLease()
     await resetFailures(tx, worker)
   }, TX_OPTIONS)
+  hintReplica({ userId: initial.userId, kind: 'gallery', id: initial.fileId })
   if (capture) await recordCaptureMetadata(initial.file, capture)
   if (dimensions) await recordMediaDimensions(initial.file, dimensions)
 }

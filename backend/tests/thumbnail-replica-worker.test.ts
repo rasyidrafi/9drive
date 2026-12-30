@@ -1,0 +1,121 @@
+import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { copyReplicaOnce, replicaEndpoint, runReplicaWorker } from '../src/modules/thumbnail-replicas/worker-client.js'
+
+const data = Buffer.from('webp bytes')
+const digest = createHash('sha256').update(data).digest('hex')
+const lease = 'a'.repeat(64)
+const id = '12345678-1234-1234-1234-123456789abc'
+const url = `https://s3.example/bucket/.9drive-private/thumb/${id}/${'b'.repeat(64)}/${digest}.webp?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=test&X-Amz-Date=20250101&X-Amz-Expires=45&X-Amz-SignedHeaders=host%3Bif-match&X-Amz-Signature=test`
+const job = { lease, bytes: data.length, digest, url, ifMatch: '"etag"' }
+const endpoint = 'http://127.0.0.1:1234'
+
+describe('replica worker', () => {
+  test('requires an isolated endpoint and does nothing when unset', async () => {
+    expect(replicaEndpoint(undefined)).toBeUndefined()
+    for (const value of ['https://127.0.0.1:1234', 'http://localhost:1234', 'http://127.1:1234', 'http://127.0.0.1:1234/path']) {
+      expect(() => replicaEndpoint(value)).toThrow()
+    }
+    await runReplicaWorker({ endpoint: undefined, token: 'secret', signal: new AbortController().signal })
+  })
+  test('copies validated bytes without sending bearer to storage', async () => {
+    const calls: { url: string; init: RequestInit }[] = []
+    const mock = (async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} })
+      if (calls.length === 1) return Response.json({ job })
+      if (calls.length === 2) return new Response(data, { headers: { 'content-type': 'image/webp', 'content-length': String(data.length) } })
+      return new Response(null, { status: 204 })
+    }) as typeof fetch
+    expect(await copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).toBe(true)
+    expect(calls.map(call => call.url)).toEqual([`${endpoint}/claim`, url, `${endpoint}/copy`])
+    expect(calls[0].init.headers).toEqual({ Authorization: 'Bearer secret', 'Content-Length': '0' })
+    expect(calls[1].init.headers).toEqual({ 'If-Match': '"etag"' })
+    expect(calls[1].init.redirect).toBe('error')
+    expect(calls[2].init.headers).toEqual({ Authorization: 'Bearer secret', 'X-Worker-Lease': lease, 'Content-Type': 'image/webp', 'Content-Length': String(data.length) })
+    expect(Buffer.from(calls[2].init.body as Uint8Array).equals(data)).toBe(true)
+  })
+  test('rejects mismatched bytes and unsigned validators before copy', async () => {
+    for (const badJob of [{ ...job, digest: 'c'.repeat(64) }, { ...job, url: url.replace('host%3Bif-match', 'host') }]) {
+      let count = 0
+      const mock = (async () => { count++; return count === 1 ? Response.json({ job: badJob }) : new Response(data, { headers: { 'content-type': 'image/webp' } }) }) as unknown as typeof fetch
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).rejects.toThrow()
+      expect(count).toBeLessThan(3)
+    }
+  })
+  test('rejects invalid keys, digest pins, and ambiguous version pins before storage', async () => {
+    const processing = url.replace(`/thumb/${id}/${'b'.repeat(64)}/${digest}.webp`, `/processing/${id}/thumbnail.webp/${digest}`)
+    const invalid = [
+      processing.replace('thumbnail.webp', 'poster.webp'),
+      url.replace(`/${digest}.webp`, `/${'c'.repeat(64)}.webp`),
+      url.replace('/bucket/', '/bucket/extra/'),
+      url.replace(`/thumb/${id}/`, '/thumb/not-a-uuid/'),
+      `${url}&versionId=v1&versionId=v2`,
+      `${url}&versionId=null`,
+      `${url}&versionId=v1&VersionId=v2`,
+    ]
+    for (const badUrl of invalid) {
+      let count = 0
+      const mock = (async () => { count++; return Response.json({ job: { ...job, url: badUrl } }) }) as unknown as typeof fetch
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).rejects.toThrow()
+      expect(count).toBe(1)
+    }
+  })
+  test('supports signed version pins and rejects weak or unsigned etags', async () => {
+    const versioned = `${url.replace('host%3Bif-match', 'host')}&versionId=version1`
+    for (const badJob of [{ ...job, ifMatch: 'W/"etag"' }, { ...job, ifMatch: '"etag"', url: versioned }]) {
+      let count = 0
+      const mock = (async () => { count++; return Response.json({ job: badJob }) }) as unknown as typeof fetch
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).rejects.toThrow()
+      expect(count).toBe(1)
+    }
+    let count = 0
+    const mock = (async () => {
+      count++
+      if (count === 1) return Response.json({ job: { ...job, url: versioned, ifMatch: undefined } })
+      if (count === 2) return new Response(data, { headers: { 'content-type': 'image/webp' } })
+      return new Response(null, { status: 204 })
+    }) as unknown as typeof fetch
+    expect(await copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).toBe(true)
+  })
+  test('cancels rejected bodies and refuses a mismatching storage etag', async () => {
+    for (const stage of ['claim', 'source', 'copy']) {
+      let cancelled = false
+      let count = 0
+      const invalid = () => new Response(new ReadableStream({ cancel() { cancelled = true } }), {
+        status: stage === 'source' ? 200 : 500,
+        headers: { 'content-type': 'image/webp', etag: '"wrong"' },
+      })
+      const mock = (async () => {
+        count++
+        if (count === 1) return stage === 'claim' ? invalid() : Response.json({ job })
+        if (count === 2) return stage === 'source' ? invalid() : new Response(data, { headers: { 'content-type': 'image/webp' } })
+        return invalid()
+      }) as unknown as typeof fetch
+      await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock })).rejects.toThrow()
+      expect(cancelled).toBe(true)
+    }
+  })
+  test('aborts a stalled response stream and cancels it without copying', async () => {
+    const controller = new AbortController()
+    let cancelled = false
+    let count = 0
+    const mock = (async () => {
+      count++
+      if (count === 1) return Response.json({ job })
+      return new Response(new ReadableStream({ start() { queueMicrotask(() => controller.abort()) }, cancel() { cancelled = true } }), {
+        headers: { 'content-type': 'image/webp' },
+      })
+    }) as unknown as typeof fetch
+    await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: controller.signal, fetcher: mock })).rejects.toThrow()
+    expect(cancelled).toBe(true)
+    expect(count).toBe(2)
+  })
+  test('aborts in-flight work', async () => {
+    const controller = new AbortController()
+    const mock = ((_input: unknown, init: RequestInit) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      controller.abort()
+    })) as typeof fetch
+    await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: controller.signal, fetcher: mock })).rejects.toThrow()
+  })
+})

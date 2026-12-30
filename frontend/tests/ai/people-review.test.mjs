@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, mock, onTestFinished, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter, useLocation } from 'react-router'
 import { createServer } from 'vite'
 
-let vite, createRoot
+let vite, createRoot, peopleAccess
 beforeAll(async () => {
   const { window } = new JSDOM()
   const previous = { window: globalThis.window, document: globalThis.document }
@@ -30,7 +30,9 @@ beforeAll(async () => {
     server: { middlewareMode: true, hmr: false, watch: null },
     optimizeDeps: { noDiscovery: true },
   })
+  peopleAccess = await vite.ssrLoadModule('/src/modules/ai/people/access.ts')
 })
+beforeEach(() => spyOn(peopleAccess, 'getPeopleAccess').mockResolvedValue({ enabled: true, indexing: true }))
 afterAll(() => vite?.close())
 
 const person = (id, name, provisional = false) => ({
@@ -71,23 +73,78 @@ function reviewDom() {
   return { window, root }
 }
 
-test('assigning a frame reloads mounted crops and the album cover without reloading on access withdrawal', async () => {
+async function fakePeopleCrops() {
+  const cache = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  const active = new Set()
+  let generation = 0
+  let requests = 0
+  const urls = new Map()
+  spyOn(cache, 'acquirePeopleThumbnail').mockImplementation(path => {
+    let url = urls.get(path)
+    if (!url) { url = `blob:fixture-${generation}-${++requests}`; urls.set(path, url) }
+    const deferred = Promise.withResolvers()
+    const lease = { path, deferred }
+    active.add(lease)
+    return { url, ready: Promise.resolve(url), invalidated: deferred.promise,
+      release() { active.delete(lease) }, promote() {} }
+  })
+  spyOn(cache, 'clearPeopleThumbnails').mockImplementation(() => {
+    generation++
+    urls.clear()
+    for (const lease of active) lease.deferred.resolve()
+    active.clear()
+  })
+  const invalidations = []
+  spyOn(cache, 'invalidatePeopleThumbnail').mockImplementation(id => {
+    invalidations.push(id)
+    const base = `/faces/${encodeURIComponent(id)}/thumbnail`
+    for (const path of urls.keys()) if (path.includes(base)) urls.delete(path)
+    for (const lease of active) if (lease.path.includes(base)) { lease.deferred.resolve(); active.delete(lease) }
+  })
+  return { requests: () => requests, invalidations, clear: () => cache.clearPeopleThumbnails() }
+}
+
+async function fakeFileCovers() {
+  const cache = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  spyOn(cache, 'acquireThumbnail').mockImplementation(() => {
+    const url = 'blob:fixture-file-cover'
+    return { url, ready: Promise.resolve(url), invalidated: new Promise(() => {}), release() {}, promote() {} }
+  })
+}
+
+test('frame edits reload only that face’s crops while unrelated mounted faces stay intact', async () => {
   const { default: Thumbnail } = await vite.ssrLoadModule('/src/modules/ai/people/thumbnail.tsx')
   const { saveFrameEdit } = await vite.ssrLoadModule('/src/modules/ai/file-frame-actions.tsx')
-  const { clearPeopleThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
+  const crops = await fakePeopleCrops()
   const { window, root } = reviewDom()
   window.HTMLImageElement.prototype.decode = async () => {}
-  globalThis.fetch = async url => String(url).endsWith('/frame-action') ? Response.json({ revision: 2 }) :
+  let fail = true
+  globalThis.fetch = async url => String(url).endsWith('/frame-action') ?
+    (fail ? Response.json({ code: 'PEOPLE_STALE', message: 'Changed' }, { status: 409 }) : Response.json({ revision: 2 })) :
     new Response(new Blob(['crop'], { type: 'image/webp' }))
-  const sources = () => [...window.document.querySelectorAll('.private-thumbnail[data-ready="true"] img')].map(img => img.src)
-  await act(async () => root.render([undefined, 0, 1].map((frameIndex, key) => createElement(Thumbnail, { id: 'track', key, frameIndex, alt: '' }))))
+  const sources = () => [...window.document.querySelectorAll('.private-thumbnail[data-ready="true"] img')]
+  const tiles = [undefined, 0, 1].map((frameIndex, key) => createElement(Thumbnail, { id: 'track', key, frameIndex, alt: '' }))
+  tiles.push(createElement(Thumbnail, { id: 'other', key: 'other', alt: '' }))
+  await act(async () => root.render(tiles))
   const before = sources()
-  assert.equal(before.length, 3)
-  await act(async () => saveFrameEdit({ id: 'track', frameIndex: 1, revision: 1 }, { type: 'move', personId: main.id }))
-  assert.equal(sources().length, 3)
-  assert.ok(sources().every(src => !before.includes(src)))
-  await act(async () => clearPeopleThumbnails())
-  assert.equal(sources().length, 0)
+  assert.equal(before.length, 4)
+  const previousUrls = before.map(image => image.src)
+  const unrelated = before[3]
+  const edit = () => saveFrameEdit({ id: 'track', frameIndex: 1, revision: 1 }, { type: 'move', personId: main.id })
+  await act(async () => assert.rejects(edit()))
+  assert.deepEqual(crops.invalidations, [])
+  assert.ok(sources()[3] === unrelated)
+  fail = false
+  await act(async () => edit())
+  const after = sources()
+  assert.equal(after.length, 4)
+  assert.deepEqual(crops.invalidations, ['track'])
+  assert.ok(after.slice(0, 3).every(image => !previousUrls.includes(image.src)))
+  assert.ok(after[3] === unrelated, 'unrelated face remains mounted')
+  assert.equal(after[3].src, previousUrls[3])
+  assert.equal(crops.requests(), 7, 'only the three affected crops are reacquired')
+  await act(async () => crops.clear())
+  assert.equal(sources().length, 0, 'broad access withdrawal still invalidates all mounted crops')
 })
 
 test('frame assignment and split pin the current cluster and disable moving back to it', async () => {
@@ -277,7 +334,7 @@ test('named album review confirms either direction and saves using the status re
   statusError = 503
   await refresh()
   assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
-  assert.match(window.document.body.textContent, /Couldn’t load People/)
+  assert.match(window.document.body.textContent, /Couldn’t refresh People status/)
   statusError = 403
   await click('Try again')
   assert.ok(window.document.querySelector('button[aria-label="Keep separate: Ada and Grace"]') === null)
@@ -386,6 +443,7 @@ test('album tabs keep separate pages without refetching until refresh or a scope
 })
 
 test('saving a viewer thumbnail updates cached People media without a reload, even if its previous settings differ', async () => {
+  await fakeFileCovers()
   const { root, window } = reviewDom()
   window.HTMLImageElement.prototype.decode = async () => {}
   const { useFaceList } = await vite.ssrLoadModule('/src/modules/ai/people/people-list-hooks.ts')
@@ -650,7 +708,8 @@ test('album header renames and hides or shows through the person action menu', a
   assert.deepEqual(writes[2], { type: 'hide', personId: 'cluster-a', hidden: false })
 })
 
-test('renaming keeps the album open and reloads the same cover after its lease is cleared', async () => {
+test('renaming keeps the album open without invalidating its cover', async () => {
+  const crops = await fakePeopleCrops()
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const { window, root } = reviewDom()
@@ -663,19 +722,11 @@ test('renaming keeps the album open and reloads the same cover after its lease i
   spyOn(peopleApi, 'listProfiles').mockResolvedValue([])
   spyOn(peopleApi, 'listFaces').mockImplementation(async () => writes.length > 0 ? nextAlbum.promise : { items: [], total: 0, revision: 7, person: album })
   spyOn(peopleApi, 'postAction').mockImplementation(async ({ action }) => { writes.push(action); return { revision: 8 } })
-  let coverRequests = 0
-  globalThis.fetch = async url => {
-    if (String(url).endsWith(`/faces/${coverId}/thumbnail`)) {
-      coverRequests++
-      return new Response(new Blob(['cover'], { type: 'image/webp' }))
-    }
-    return new Response('', { status: 404 })
-  }
   const coverSrc = () => window.document.querySelector('header .private-thumbnail[data-ready="true"] img')?.getAttribute('src')
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: ['/?identityId=identity'] }, createElement(PeoplePage))))
   const firstSrc = coverSrc()
   assert.ok(firstSrc?.startsWith('blob:'))
-  assert.equal(coverRequests, 1)
+  assert.equal(crops.requests(), 1)
   await act(async () => window.document.querySelector('button[aria-label="Rename person"]').click())
   const input = window.document.querySelector('dialog input[data-rename]')
   await act(async () => {
@@ -687,14 +738,14 @@ test('renaming keeps the album open and reloads the same cover after its lease i
   assert.equal(window.document.querySelector('h1').textContent, 'Ada')
   assert.ok(window.document.querySelector('header .skeleton-bone'))
   assert.equal(coverSrc(), undefined)
-  assert.equal(coverRequests, 1)
+  assert.equal(crops.requests(), 1)
 
   await act(async () => nextAlbum.resolve({ items: [], total: 0, revision: 8, person: { ...album, name: 'Clara' } }))
   assert.equal(window.document.querySelector('h1').textContent, 'Clara')
   assert.doesNotMatch(window.document.body.textContent, /Face unavailable/)
   assert.ok(coverSrc()?.startsWith('blob:'))
-  assert.notEqual(coverSrc(), firstSrc)
-  assert.equal(coverRequests, 2)
+  assert.equal(coverSrc(), firstSrc)
+  assert.equal(crops.requests(), 1)
 })
 
 test('cover chooser writes the selected crop against its owning cluster', async () => {
@@ -793,6 +844,7 @@ test('person album deduplicates files across model groups and checks availabilit
 })
 
 test('ignoring and restoring a face in the People inspector does not restart the open video', async () => {
+  await fakeFileCovers()
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const { watchThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
@@ -984,6 +1036,7 @@ test('frame tab opens the source even when selected and uses the exact crop for 
 })
 
 test('People checks originals only in the photo viewer and recovers from a missing file', async () => {
+  await fakeFileCovers()
   const { default: PeoplePage } = await vite.ssrLoadModule('/src/modules/ai/people/page.tsx')
   const { peopleApi } = await vite.ssrLoadModule('/src/modules/ai/people/api.ts')
   const { window, root } = reviewDom()

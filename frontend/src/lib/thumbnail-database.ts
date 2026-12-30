@@ -14,6 +14,8 @@ const compactBytes = 67_108_864
 const lowMemoryGB = 4
 const maxReadMs = 250
 const maxOpenMs = 500
+const touchDelayMs = 1000
+const maxTouchGroups = 4
 
 type Metadata = { id: string; revision: string; bytes: number; touched: number }
 type Budget = { scope: string; epoch: string; bytes: number; count: number }
@@ -85,13 +87,13 @@ async function readKey<T>(store: IDBObjectStore, key: string) {
   return value as T | undefined
 }
 
-async function transaction<T>(work: (tables: Stores) => Promise<T>) {
+async function transaction<T>(work: (tables: Stores) => Promise<T>, mode: IDBTransactionMode = 'readwrite') {
   pending ??= openDatabase().catch((error: unknown) => {
     pending = undefined
     throw error
   })
   const db = await pending
-  const tx = db.transaction(stores, 'readwrite')
+  const tx = db.transaction(stores, mode)
   const completed = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error ?? new Error('Cover storage interrupted'))
@@ -130,12 +132,12 @@ async function readBudget(tables: Stores): Promise<Budget | undefined> {
   return budget
 }
 
-async function indexFor(ids: string[], binding: string) {
-  const scope = await scopeFor(binding)
+async function indexInTransaction({ ids, binding, scope, initialize }: { ids: string[]; binding: string; scope: string; initialize: boolean }) {
   return await transaction(async tables => {
     let budget = await readBudget(tables)
     if (binding !== thumbnailBinding()) return
     if (budget?.scope !== scope) {
+      if (!initialize) return
       clear(tables)
       budget = { scope, epoch: crypto.randomUUID(), bytes: 0, count: 0 }
       tables.state.put(budget, currentKey)
@@ -146,7 +148,14 @@ async function indexFor(ids: string[], binding: string) {
       if (entry && /^[0-9a-f]{64}$/.test(entry.revision)) revisions.set(id, entry.revision)
     }))
     return { scope, binding, epoch: budget.epoch, revisions }
-  })
+  }, initialize ? 'readwrite' : 'readonly')
+}
+
+async function indexFor(ids: string[], binding: string) {
+  const scope = await scopeFor(binding)
+  const existing = await indexInTransaction({ ids, binding, scope, initialize: false })
+  if (existing || binding !== thumbnailBinding()) return existing
+  return await indexInTransaction({ ids, binding, scope, initialize: true })
 }
 
 export async function thumbnailIndex(ids: string[], binding: string) {
@@ -162,16 +171,74 @@ async function activeBudget(tables: Stores, snapshot: ThumbnailIndex) {
 
 type Cover = { id: string; revision: string; bytes: number }
 
-export async function storedThumbnail(snapshot: ThumbnailIndex, cover: Cover) {
-  return await optionalRead(transaction(async tables => {
-    if (!await activeBudget(tables, snapshot)) return
-    const entry = await readKey<Metadata>(tables.index, cover.id)
-    if (entry?.revision !== cover.revision || entry.bytes !== cover.bytes) return
-    const blob = await result<unknown>(tables.data.get(cover.id))
-    if (!(blob instanceof Blob) || blob.size !== cover.bytes || blob.type !== 'image/webp') return
-    tables.index.put({ ...entry, touched: Date.now() })
-    return blob
-  }))
+const touches = new Map<string, { snapshot: ThumbnailIndex; covers: Map<string, Cover> }>()
+let touchTimer: ReturnType<typeof setTimeout> | undefined
+
+function queueTouch(snapshot: ThumbnailIndex, cover: Cover) {
+  const key = JSON.stringify([snapshot.binding, snapshot.epoch])
+  let group = touches.get(key)
+  if (!group) {
+    if (touches.size >= maxTouchGroups) return
+    group = { snapshot, covers: new Map() }
+    touches.set(key, group)
+  }
+  if (group.covers.size < maxEntries || group.covers.has(cover.id)) group.covers.set(cover.id, cover)
+  if (touchTimer !== undefined) return
+  touchTimer = setTimeout(() => {
+    touchTimer = undefined
+    const pendingTouches = [...touches.values()]
+    touches.clear()
+    for (const pendingTouch of pendingTouches) {
+      void transaction(async tables => {
+        if (!await activeBudget(tables, pendingTouch.snapshot)) return
+        const now = Date.now()
+        await Promise.all([...pendingTouch.covers.values()].map(async item => {
+          const entry = await readKey<Metadata>(tables.index, item.id)
+          if (entry?.revision === item.revision && entry.bytes === item.bytes) tables.index.put({ ...entry, touched: now })
+        }))
+      }).catch(() => undefined)
+    }
+  }, touchDelayMs)
+}
+
+const maxReadGroup = 40
+type ReadEntry = { cover: Cover; resolve: (blob: Blob | undefined) => void }
+type ReadGroup = { snapshot: ThumbnailIndex; entries: ReadEntry[] }
+const pendingReads = new Map<string, ReadGroup>()
+
+async function readGroup(group: ReadGroup) {
+  const blobs = await optionalRead(transaction(async tables => {
+    if (!await activeBudget(tables, group.snapshot)) return
+    return await Promise.all(group.entries.map(async ({ cover }) => {
+      const entry = await readKey<Metadata>(tables.index, cover.id)
+      if (entry?.revision !== cover.revision || entry.bytes !== cover.bytes) return
+      const blob = await result<unknown>(tables.data.get(cover.id))
+      if (!(blob instanceof Blob) || blob.size !== cover.bytes || blob.type !== 'image/webp') return
+      return blob
+    }))
+  }, 'readonly'))
+  for (const [index, { cover, resolve }] of group.entries.entries()) {
+    const blob = blobs?.at(index)
+    if (blob && group.snapshot.binding === thumbnailBinding()) {
+      queueTouch(group.snapshot, cover)
+      resolve(blob)
+    } else resolve(undefined)
+  }
+}
+
+export function storedThumbnail(snapshot: ThumbnailIndex, cover: Cover): Promise<Blob | undefined> {
+  const key = JSON.stringify([snapshot.binding, snapshot.scope, snapshot.epoch])
+  let group = pendingReads.get(key)
+  if (!group || group.entries.length >= maxReadGroup) {
+    group = { snapshot, entries: [] }
+    pendingReads.set(key, group)
+    const scheduled = group
+    queueMicrotask(() => {
+      if (pendingReads.get(key) === scheduled) pendingReads.delete(key)
+      void readGroup(scheduled)
+    })
+  }
+  return new Promise(resolve => { group.entries.push({ cover, resolve }) })
 }
 
 function remove(tables: Stores, { budget, entry }: { budget: Budget; entry: Metadata }) {
@@ -218,15 +285,15 @@ export async function saveThumbnail(snapshot: ThumbnailIndex, { cover, blob }: {
 
 // WHY: Only remove the observed revision. A missing tile must not fence the valid
 // WHY: writes for every other file authorized in its batch.
-export async function discardObservedThumbnail(snapshot: ThumbnailIndex, id: string) {
-  await transaction(async tables => {
+export async function discardObservedThumbnail(snapshot: ThumbnailIndex, { id, revision }: { id: string; revision: string }) {
+  await optionalRead(transaction(async tables => {
     const budget = await activeBudget(tables, snapshot)
     if (!budget) return
     const entry = await readKey<Metadata>(tables.index, id)
-    if (!entry || entry.revision !== snapshot.revisions.get(id)) return
+    if (!entry || entry.revision !== revision) return
     remove(tables, { budget, entry })
     tables.state.put(budget, currentKey)
-  }).catch(() => undefined)
+  }))
 }
 
 export function posterKey(id: string) {

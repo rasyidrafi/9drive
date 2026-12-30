@@ -16,7 +16,9 @@ const bundle = await build({
     load: (id) => id === `\0${entry}`
       ? `export { createThumbnailCache } from '@/lib/thumbnail-cache';
          export { scheduleThumbnail, getThumbnailSchedulerStats } from '@/lib/thumbnail-queue';
-         export { setAuthSession } from '@/lib/auth'`
+         export { setAuthSession } from '@/lib/auth';
+         export { bindThumbnailSession } from '@/lib/thumbnail-policy';
+         export { authorizedPeopleThumbnails } from '@/lib/people-thumbnail-authorize'`
       : null,
   }],
   build: {
@@ -112,8 +114,8 @@ test('coalesced promoted leases retry a real 202 then reuse one authenticated de
   assert.deepEqual(revoked, ['blob:test-thumbnail'])
 })
 
-test('People cache probes ready-only then hands a miss to one ordinary foreground request', async () => {
-  const { createThumbnailCache, scheduleThumbnail, getThumbnailSchedulerStats, setAuthSession } = modules
+test('People resolves authorization before scheduling a private foreground request', async () => {
+  const { createThumbnailCache, scheduleThumbnail, getThumbnailSchedulerStats, setAuthSession, bindThumbnailSession, authorizedPeopleThumbnails } = modules
   const storage = new Map()
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -123,7 +125,9 @@ test('People cache probes ready-only then hands a miss to one ordinary foregroun
       removeItem: key => storage.delete(key),
     },
   })
-  setAuthSession({ accessToken: 'access', sessionId: 'refresh', user: { id: 'owner', name: 'Test', email: 'owner@example.test' } })
+  const token = `x.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'refresh', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url')}.x`
+  setAuthSession({ accessToken: token, sessionId: 'refresh', user: { id: 'owner', name: 'Test', email: 'owner@example.test', role: 'admin' } })
+  bindThumbnailSession()
   const id = 'a'.repeat(64)
   const path = `/system/ai/people/faces/${id}/thumbnail`
   const bytes = new Uint8Array(30)
@@ -133,13 +137,19 @@ test('People cache probes ready-only then hands a miss to one ordinary foregroun
   bytes.set(Buffer.from('WEBPVP8X'), 8)
   view.setUint32(16, 10, true)
   bytes[24] = bytes[27] = 7
-  const urls = []
-  spyOn(globalThis, 'fetch').mockImplementation(url => {
+  const requests = []
+  spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
     const requestUrl = new URL(url, 'https://example.test')
-    urls.push(requestUrl.pathname + requestUrl.search)
-    return requestUrl.search === '?ready=1'
-      ? new Response(null, { status: 202, headers: { 'Cache-Control': 'private, no-store' } })
-      : new Response(bytes, { headers: { 'Content-Type': 'image/webp' } })
+    const pathname = requestUrl.pathname + requestUrl.search
+    requests.push(pathname)
+    assert.equal(new Headers(options.headers).get('Authorization'), `Bearer ${token}`)
+    if (pathname.endsWith('/system/ai/people/faces/thumbnails')) {
+      assert.equal(options.method, 'POST')
+      assert.deepEqual(JSON.parse(options.body), { items: [{ id, ignored: false }] })
+      return Response.json({ items: [{ id, ignored: false, state: 'resolve' }] })
+    }
+    assert.ok(pathname.endsWith(path))
+    return new Response(bytes, { headers: { 'Content-Type': 'image/webp' } })
   })
   const cache = createThumbnailCache({
     schedule: scheduleThumbnail, endpoint: 'face', reuse: false, canReuse: () => false,
@@ -147,12 +157,15 @@ test('People cache probes ready-only then hands a miss to one ordinary foregroun
     createImage: () => ({ naturalWidth: 8, naturalHeight: 8, decode: async () => {}, removeAttribute() {} }),
   })
   const retriesBefore = getThumbnailSchedulerStats().retriesScheduled
-  const lease = cache.acquire(path, 'visible')
+  const authorized = authorizedPeopleThumbnails(cache)
+  const lease = authorized.acquire(path, 'visible')
   assert.equal(await lease.ready, 'blob:people-cold')
-  assert.deepEqual(urls, [`${path}?ready=1`, path])
-  assert.equal(getThumbnailSchedulerStats().retriesScheduled, retriesBefore, 'ready misses do not enter the retry timer')
+  assert.equal(requests.length, 2)
+  assert.ok(requests[0].endsWith('/system/ai/people/faces/thumbnails'))
+  assert.ok(requests[1].endsWith(path))
+  assert.equal(getThumbnailSchedulerStats().retriesScheduled, retriesBefore)
   lease.release()
-  cache.clear()
+  authorized.clear()
 })
 
 afterEach(() => mock.restore())

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { replicaEndpoint, runReplicaWorker } from '../modules/thumbnail-replicas/worker-client.js'
 import { ProcessingWorkerClient } from '../modules/processing-worker/client.js'
 import {
   isProcessingConcurrency,
@@ -68,11 +69,13 @@ export async function loadConfiguration(
 
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const config = await loadConfiguration(env)
+  const endpoint = replicaEndpoint(env.THUMBNAIL_REPLICA_URL)
   const client = new ProcessingWorkerClient(config.apiUrl, config.token)
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
+  const replica = runReplicaWorker({ endpoint, token: config.token, signal: controller.signal })
   try {
     await runProcessingWorker(client, {
       signal: controller.signal,
@@ -80,6 +83,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       concurrency: config.concurrency,
     })
   } finally {
+    controller.abort()
+    await replica
     process.removeListener('SIGINT', stop)
     process.removeListener('SIGTERM', stop)
   }

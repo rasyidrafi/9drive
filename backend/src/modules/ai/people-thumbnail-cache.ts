@@ -6,7 +6,6 @@ import { sourceVersion } from '../media/version.js'
 import { artifactNeedsRepair, signArtifactGet, verifyArtifactHead } from '../s3/direct-artifact.js'
 import { dispatch } from '../workers/dispatch.js'
 import { coalesceFlight, type Flight } from './canvas-flight.js'
-import { hintVisibleCovers } from './people-thumbnail-hints.js'
 import { digest as fingerprint } from './people-repository.js'
 import { mediaAllowsTask } from './media-task-policy.js'
 import { cropIdentityKey } from './people-crop-identity.js'
@@ -18,6 +17,8 @@ import { webpReceipt, type WebpReceipt } from './still-preview-remote.js'
 import { unavailable } from './preview-policy.js'
 import { resultSourceVersion } from './result-source.js'
 import { loadThumbnailSource, loadThumbnailSourceTx, sameThumbnailSource, type ThumbnailSource } from './people-thumbnail-access.js'
+import { forgetTransientReceipt, rememberTransientReceipt, transientReceipt } from './people-thumbnail-transient.js'
+import { hintReplica } from '../thumbnail-replicas/service.js'
 
 const MAX_SINGLE_CROP_BYTES = 262_144
 const DEFAULT_MAX_FLIGHTS = 32
@@ -90,7 +91,7 @@ function cropReceipt({ objectKey: key, sizeBytes: bytes, digest }: { objectKey: 
 }
 
 async function lookup(item: CropIdentity) {
-  if (item.source.transient) return { receipt: null, previous: null }
+  if (item.source.transient) return { receipt: transientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey }) ?? null, previous: null }
   const row = await prisma.aiPeopleThumbnail.findUnique({ where: { userId_profileId_faceId: rowKey(item) } })
   if (row?.identity !== item.cropKey || row.proof !== fingerprint(item.source.digest)) {
     return { receipt: null, previous: row?.identity ?? null }
@@ -132,7 +133,11 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
         if (!item.source.transient) {
           beginCommit()
           await saveCrop(item, { receipt: rendered.receipt, previous, signal: workSignal })
-        }
+        } else rememberTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey }, rendered.receipt)
+        try {
+          hintReplica({ userId: item.key.userId, kind: 'people', id: item.key.faceId,
+            ...(item.source.requestedFrameIndex === undefined ? {} : { frame: item.source.requestedFrameIndex }), ignored: item.source.ignored })
+        } catch { /* WHY: Replica warming must not block publication. */ }
         return rendered
       },
     })
@@ -147,7 +152,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
     return url
   }
 
-  async function resolve(request: FaceRequest, ready: boolean) {
+  async function resolve(request: FaceRequest) {
     const signal = sourceFrameTimeout(request.signal)
     signal.throwIfAborted()
     const item = await identity(request)
@@ -157,14 +162,10 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
         return await deliverStored(item, { receipt: stored.receipt, background: request.background, signal })
       } catch (error) {
         if (!artifactNeedsRepair(error)) throw error
-        await prisma.aiPeopleThumbnail.deleteMany({ where: { ...rowKey(item), identity: item.cropKey, objectKey: stored.receipt.key } })
+        if (!item.source.transient) await prisma.aiPeopleThumbnail.deleteMany({ where: { ...rowKey(item), identity: item.cropKey, objectKey: stored.receipt.key } })
+        else forgetTransientReceipt({ userId: item.key.userId, faceId: item.key.faceId, source: item.source, cropKey: item.cropKey })
         stored = { receipt: null, previous: null }
       }
-    }
-    if (ready) {
-      await checkCurrent(item, signal)
-      hintVisibleCovers(request.userId, [request.faceId])
-      return null
     }
     const { receipt, verified } = await generate(item, { previous: stored.previous, signal })
     await checkCurrent(item, signal)
@@ -180,8 +181,7 @@ export function createPeopleThumbnailCache({ maxFlights = DEFAULT_MAX_FLIGHTS } 
   }
 
   return {
-    getForFace: (request: FaceRequest) => resolve(request, false),
-    getReadyForFace: (request: Pick<FaceRequest, 'userId' | 'faceId' | 'signal'>) => resolve(request, true),
+    getForFace: (request: FaceRequest) => resolve(request),
     clear,
   }
 }

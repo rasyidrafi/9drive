@@ -16,6 +16,7 @@ const { errorMiddleware } = await import('../src/middleware/error.middleware.js'
 const { thumbnailVersion, sourceVersion } = await import('../src/modules/media/version.js')
 const { processingObjectKey } = await import('../src/modules/workers/processing-object.js')
 const { thumbnailKey } = await import('../src/modules/media/artifact.js')
+const { resolveGalleryCovers } = await import('../src/modules/media/thumbnail-batch.js')
 const digest = 'b'.repeat(64)
 const key = thumbnailKey({ id: 'job', lease: 'worker', digest })
 async function setup() {
@@ -44,8 +45,10 @@ async function setup() {
       assert.equal(where.status, 'active')
       assert.equal(where.userId, file.userId)
       assert.equal(where.user.status, 'active')
-      assert.equal(where.user.sessions.some.id, 'session')
-      assert.equal(where.user.sessions.some.revokedAt, null)
+      if (where.user.sessions) {
+        assert.equal(where.user.sessions.some.id, 'session')
+        assert.equal(where.user.sessions.some.revokedAt, null)
+      }
       assert.equal(where.connectedAccount.status, 'connected')
       assert.equal(where.connectedAccount.s3StorageConfig.status, 'active')
       assert.equal(where.deletedAt, null)
@@ -103,11 +106,28 @@ test('one authorized batch signs pinned reads and validates warm revisions witho
   state.proof.verifiedVersion = 'null'
   assert.equal((await lookup()).ifMatch, '"current"')
   state.proof.objectKey = state.job.outputKey = thumbnailKey({ id: 'job', lease: 'new-worker', digest })
-  assert.notEqual((await lookup(first.revision)).revision, first.revision)
+  assert.equal((await lookup(first.revision)).revision, first.revision)
   state.authorized = false
   assert.equal((await lookup(first.revision)).state, 'denied')
   state.revoked = true
   await request([{ id: 'photo' }], 401)
+})
+
+test('background cover resolution requires current proof and preserves target order', async () => {
+  const { state } = await setup()
+  const targets = [{ userId: 'owner', kind: 'gallery' as const, id: 'missing' },
+    { userId: 'owner', kind: 'gallery' as const, id: 'photo' },
+    { userId: 'other', kind: 'gallery' as const, id: 'photo' }]
+  const resolve = () => prisma.$transaction(db => resolveGalleryCovers({ db, scope: { userId: 'owner' }, targets }))
+  const result = await resolve()
+  assert.equal(result[0], undefined)
+  assert.equal(result[1]?.task, 'image.thumbnail')
+  assert.equal(result[2], undefined)
+  state.proof.verifyAfter = new Date()
+  assert.equal((await resolve())[1], undefined)
+  state.proof.verifyAfter = null
+  state.authorized = false
+  assert.equal((await resolve())[1], undefined)
 })
 
 test('unverified, foreign and deleting receipts never grant cache access or skip individual repair', async () => {

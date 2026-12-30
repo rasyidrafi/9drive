@@ -120,13 +120,13 @@ for (const frameIndex of [0, 1]) {
       async $queryRaw() { return [{ id: file.id }] },
       async $executeRaw(strings: TemplateStringsArray) { executedSql.push([...strings].join('')); return 0 },
       user: { async findFirst() { return { aiVectorPolicy: { face: true }, aiPeopleState: { enabled: true, revision } } } },
-      aiOwnerProfile: { async findUnique() { return { disposition: 'available', scopeEpoch: 0 } } },
-      aiResult: { async findFirst() { return result } },
+      aiOwnerProfile: { async findMany() { return [{ profileId, disposition: 'available', scopeEpoch: 0 }] } },
+      aiResult: { async findMany() { return [result] } },
       aiPeopleFace: {
-        async findMany({ where }: { where: { userId: string; profileId: string; id: { in: string[] } } }) {
+        async findMany({ where }: { where: { userId: string; profileId?: string; id: { in: string[] } } }) {
           return where.id.in.flatMap(id => {
             const row = rows.get(id)
-            return row && row.userId === where.userId && row.profileId === where.profileId
+            return row && row.userId === where.userId && (where.profileId === undefined || row.profileId === where.profileId)
               ? [{ ...row, rejections: [] }]
               : []
           })

@@ -97,9 +97,10 @@ test('quarantine is visible only to the owner and never exposes private digests'
   assert.equal('contentSha256' in body.files[0], false)
 })
 
-test('legacy listing retains its shape and default query', async () => {
+test('unpaginated listing includes thumbnail grants and retains its default query', async () => {
   const { body } = await list()
-  assert.deepEqual(Object.keys(body), ['files'])
+  assert.deepEqual(Object.keys(body), ['files', 'thumbnailGrants'])
+  assert.deepEqual(body.thumbnailGrants, [])
   assert.deepEqual(ids(body), ['c', 'a', 'f', 'b'])
   assert.deepEqual(reads[0].orderBy, { createdAt: 'desc' })
   assert.equal(reads[0].take, undefined)

@@ -1,4 +1,7 @@
 import { authorizedThumbnails } from './thumbnail-batch'
+import { pendingThumbnail } from './thumbnail-pending'
+import { authorizedPeopleThumbnails } from './people-thumbnail-authorize'
+import { faceKey, parseFacePath, type FaceIdentity } from './people-thumbnail-contract'
 import { canReuseSession, thumbnailReuse } from './thumbnail-policy'
 import { getSessionId } from './auth'
 import { scheduleThumbnail } from './thumbnail-queue'
@@ -62,16 +65,11 @@ function currentSessionId(): string | null {
 }
 
 function faceIdentity(path: string): EntryIdentity | null {
-  // WHY: Observation IDs include the result fingerprint, source revision and detection slot.
-  const face = faceThumbnailVariant(path)
-  if (face === null || !/^[a-f0-9]{64}$/.test(face.id)) return null
-  return { fileId: face.id, version: face.ignored ? `${face.id}:ignored` : face.id }
+  const face = parseFacePath(path, true)
+  if (!face) return null
+  return { fileId: face.id, version: face.revision === undefined ? null : `${faceKey(face)}:${face.revision}` }
 }
 
-function isCanonicalFaceThumbnailPath(path: string): boolean {
-  const face = faceThumbnailVariant(path)
-  return face !== null && !face.ignored && /^[a-f0-9]{64}$/.test(face.id)
-}
 
 function identity(path: string, endpoint: 'thumbnail' | 'medium'): EntryIdentity | null {
   const prefix = '/files/'
@@ -219,8 +217,7 @@ class ThumbnailCache {
     const priority = target.priority
     try {
       this.lifecycle.counts.requestsStarted++
-      const readyOnly = this.options.endpoint === 'face' && isCanonicalFaceThumbnailPath(target.path)
-      const job = schedule({ path: target.path, priority, readyOnly })
+      const job = schedule({ path: target.path, priority })
       void job.ready.then(
         blob => this.receiveIfCurrentSession(target, blob),
         error => this.lifecycle.fail(target, error),
@@ -249,6 +246,16 @@ class ThumbnailCache {
     this.lifecycle.invalidate(fileId)
   }
 
+  invalidateFaceVariant(face: FaceIdentity): void {
+    const prefix = `${faceKey(face)}:`
+    for (const entry of this.lifecycle.entries) {
+      if (entry.identity?.fileId === face.id && entry.identity.version?.startsWith(prefix)) {
+        this.lifecycle.counts.invalidatedEntries++
+        this.lifecycle.dispose(entry)
+      }
+    }
+  }
+
   stats(): ThumbnailCacheStats {
     return this.lifecycle.stats()
   }
@@ -274,6 +281,7 @@ export function createThumbnailCache(options: CacheOptions) {
     hasReady: (path: string) => cache.hasReady(path),
     clear: () => cache.clear(),
     invalidate: (fileId: string) => cache.invalidate(fileId),
+    invalidateFaceVariant: (face: FaceIdentity) => cache.invalidateFaceVariant(face),
     stats: () => cache.stats(),
     resetStats: () => cache.resetStats(),
   }
@@ -284,39 +292,15 @@ const cache = createThumbnailCache({ schedule: scheduleThumbnail, reuse: thumbna
 const authorized = authorizedThumbnails(cache)
 export const acquireThumbnail = authorized.acquire
 export function hasReadyThumbnail(path: string) {
-  return isFaceThumbnailPath(path) ? peopleCache.hasReady(path) : authorized.hasReady(path)
+  return isFaceThumbnailPath(path) ? authorizedPeople?.hasReady(path) === true : authorized.hasReady(path)
 }
 export const clearThumbnails = () => authorized.clear()
 export const invalidateThumbnail = (id: string) => authorized.invalidate(id)
 export const getThumbnailCacheStats = cache.stats
 export const resetThumbnailCacheStats = cache.resetStats
 
-const FACE_PREFIX = import.meta.env.MODE === 'ai' ? '/system/ai/people/faces/' : ''
-const THUMBNAIL_SUFFIX = '/thumbnail'
-
 export function isFaceThumbnailPath(path: string): boolean {
-  return faceThumbnailVariant(path) !== null
-}
-
-function faceThumbnailVariant(path: string): { id: string; ignored: boolean } | null {
-  if (!FACE_PREFIX || path.includes('#')) return null
-  const queryStart = path.indexOf('?')
-  const pathname = queryStart === -1 ? path : path.slice(0, queryStart)
-  const id = faceThumbnailId(pathname)
-  if (id === null) return null
-  const query = queryStart === -1 ? null : path.slice(queryStart + 1)
-  if (!isSupportedFaceThumbnailQuery(query)) return null
-  return { id, ignored: query === 'ignored=1' }
-}
-
-function faceThumbnailId(pathname: string): string | null {
-  if (!pathname.startsWith(FACE_PREFIX) || !pathname.endsWith(THUMBNAIL_SUFFIX)) return null
-  const id = pathname.slice(FACE_PREFIX.length, -THUMBNAIL_SUFFIX.length)
-  return id !== '' && !id.includes('/') ? id : null
-}
-
-function isSupportedFaceThumbnailQuery(query: string | null): boolean {
-  return query === null || query === 'ignored=1'
+  return parseFacePath(path) !== undefined
 }
 
 const FACE_CACHE_MIB = 16
@@ -331,5 +315,18 @@ const peopleCache = createThumbnailCache({
   maxEntries: 100,
 })
 
-export const acquirePeopleThumbnail = peopleCache.acquire
-export const clearPeopleThumbnails = peopleCache.clear
+const authorizedPeople = import.meta.env.MODE === 'ai' ? authorizedPeopleThumbnails(peopleCache) : undefined
+export function acquirePeopleThumbnail(path: string, priority: Priority): ThumbnailLease {
+  if (authorizedPeople) return authorizedPeople.acquire(path, priority)
+  const pending = pendingThumbnail(priority)
+  queueMicrotask(() => pending.fail(aborted()))
+  return pending.lease
+}
+export function clearPeopleThumbnails() {
+  if (authorizedPeople) authorizedPeople.clear()
+  else peopleCache.clear()
+}
+export function invalidatePeopleThumbnail(id: string) {
+  if (authorizedPeople) authorizedPeople.invalidate(id)
+  else peopleCache.invalidate(id)
+}

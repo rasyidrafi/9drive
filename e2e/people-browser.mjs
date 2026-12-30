@@ -34,6 +34,58 @@ function waitForFileResults(page) {
     response.request().method() === 'GET')
 }
 
+function matchesFaceVariant(item, id, ignored) {
+  return item?.id === id && item.ignored === ignored && item.frame === undefined
+}
+
+function faceBatchResponse(response, id, ignored) {
+  const request = response.request()
+  if (new URL(response.url()).pathname !== '/api/system/ai/people/faces/thumbnails' || request.method() !== 'POST') return false
+  const body = request.postDataJSON()
+  return Array.isArray(body?.items) && body.items.some(item => matchesFaceVariant(item, id, ignored))
+}
+
+async function openFaceVariant(page, { face, view, label, ignored }) {
+  const batches = []
+  const capture = response => { if (faceBatchResponse(response, face.id, ignored)) batches.push(response) }
+  page.on('response', capture)
+  try {
+    const listing = page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/system/ai/people/faces' && url.searchParams.get('view') === view &&
+        url.searchParams.get('profileId') === face.profileId && response.request().method() === 'GET'
+    })
+    await page.getByRole('button', { name: label, exact: true }).click()
+    const body = await readJson(await listing, `${label} face list`)
+    const row = body.items.find(item => item.id === face.id)
+    assert.ok(row, `${label} listing contains the requested face`)
+    assert.equal(row.ignored === true, ignored, `${label} listing has the current disposition`)
+    const card = page.locator(`button[data-face="${face.id}"]`).locator('xpath=ancestor::article[1]')
+    await card.waitFor()
+    await card.scrollIntoViewIfNeeded()
+
+    const listed = (body.thumbnailGrants ?? []).find(item => matchesFaceVariant(item, face.id, ignored))
+    if (listed) {
+      assert.equal(listed.state, 'ready', `${label} listing grants a ready crop`)
+      assert.equal(listed.local, true, `${label} listing uses a local receipt`)
+    } else {
+      const response = batches.find(item => faceBatchResponse(item, face.id, ignored)) ??
+        await page.waitForResponse(item => faceBatchResponse(item, face.id, ignored))
+      const grants = await readJson(response, `${label} face authorization`)
+      const grant = grants.items.find(item => matchesFaceVariant(item, face.id, ignored))
+      assert.ok(grant, `${label} batch returns the exact face variant`)
+      assert.ok(grant.state === 'ready' || grant.state === 'resolve', `${label} face is authorized`)
+    }
+    const image = card.locator(`button[data-face="${face.id}"] .private-thumbnail[data-ready="true"] img`)
+    await image.waitFor({ state: 'visible' })
+    assert.ok(await image.evaluate(element => element.complete && element.naturalWidth > 0 && element.naturalHeight > 0),
+      `${label} authorized face crop renders successfully`)
+    return card
+  } finally {
+    page.off('response', capture)
+  }
+}
+
 async function verifyIgnoreRestore(page) {
   const name = 'people-ignore-roundtrip.png'
   await page.goto(`${origin}/search?q=${encodeURIComponent(name)}`)
@@ -103,15 +155,7 @@ async function verifyIgnoreRestore(page) {
   await confirmAction(page, ignoreFacesDialog, 'Ignore faces', { type: 'ignore', ids: [face.id] })
   await faceCard.waitFor({ state: 'detached' })
 
-  const ignoredThumbnail = page.waitForResponse(response => {
-    const url = new URL(response.url())
-    return url.pathname === `/api/system/ai/people/faces/${face.id}/thumbnail` &&
-      url.searchParams.get('ignored') === '1' && response.request().method() === 'GET'
-  })
-  await page.getByRole('button', { name: 'Ignored', exact: true }).click()
-  assert.equal((await ignoredThumbnail).status(), 200, 'Ignored tab loads the ignored thumbnail variant')
-  const ignoredCard = page.locator(`button[data-face="${face.id}"]`).locator('xpath=ancestor::article[1]')
-  await ignoredCard.waitFor()
+  const ignoredCard = await openFaceVariant(page, { face, view: 'ignored', label: 'Ignored', ignored: true })
   await ignoredCard.getByRole('checkbox').check()
   const restoreDialog = page.getByRole('dialog', { name: 'Restore faces?', exact: true })
   await page.getByRole('button', { name: 'Restore faces', exact: true }).click()
@@ -120,14 +164,7 @@ async function verifyIgnoreRestore(page) {
   await confirmAction(page, restoreDialog, 'Restore faces', { type: 'restore', ids: [face.id] })
   await ignoredCard.waitFor({ state: 'detached' })
 
-  const restoredThumbnail = page.waitForResponse(response => {
-    const url = new URL(response.url())
-    return url.pathname === `/api/system/ai/people/faces/${face.id}/thumbnail` &&
-      url.searchParams.get('ignored') === null && response.request().method() === 'GET'
-  })
-  await page.getByRole('button', { name: 'Unassigned', exact: true }).click()
-  assert.equal((await restoredThumbnail).status(), 200, 'restored face returns to the regular thumbnail path')
-  await page.locator(`button[data-face="${face.id}"]`).waitFor()
+  await openFaceVariant(page, { face, view: 'unassigned', label: 'Unassigned', ignored: false })
 }
 
 async function signIn(page) {

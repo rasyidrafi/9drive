@@ -7,6 +7,8 @@ import type { ConnectedAccount } from '@prisma/client'
 import sharp from 'sharp'
 import type { FileWithAccount } from '../../src/modules/ai/still-preview-source.js'
 import { faceGrant, faceProfileId, faceQuality, faceVector } from './face-fixture.js'
+import { HttpError } from '../../src/utils/http-error.js'
+import { HTTP } from '../../src/utils/http-status.js'
 
 Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4) })
@@ -24,6 +26,7 @@ let heads = 0
 let onDispatch: (() => void | Promise<void>) | undefined
 let onSign: (() => void) | undefined
 let dispatchFail = false
+let staleSign = false
 let receiptOverride: Record<string, unknown> | undefined
 const JOB = '11111111-2222-4333-8444-555555555555'
 const cropDigest = 'e'.repeat(64)
@@ -36,7 +39,7 @@ mock.module('../../src/modules/ai/people-thumbnail.js', () => ({ ...thumbnail,
 }))
 mock.module('../../src/modules/s3/direct-artifact.js', () => ({ ...artifact,
   verifyArtifactHead: async () => { heads++ },
-  signArtifactGet: async () => { signs++; onSign?.(); return 'https://s3.example.test/signed' },
+  signArtifactGet: async () => { signs++; onSign?.(); if (staleSign) { staleSign = false; throw new HttpError(HTTP.CONFLICT, 'ARTIFACT_STALE', 'stale') } return 'https://s3.example.test/signed' },
 }))
 mock.module('../../src/modules/workers/dispatch.js', () => ({ ...worker, dispatch: async (options: any) => {
   dispatches++
@@ -55,8 +58,9 @@ mock.module('../../src/modules/workers/dispatch.js', () => ({ ...worker, dispatc
   } finally { await rm(directory, { recursive: true, force: true }) }
 } }))
 const { createPeopleThumbnailCache } = require('../../src/modules/ai/people-thumbnail-cache.js')
+const { loadThumbnailSourceTx, loadThumbnailSourcesTx } = require('../../src/modules/ai/people-thumbnail-access.js')
 beforeAll(loadProfileCatalog)
-beforeEach(() => { dispatches = 0; signs = 0; heads = 0; onDispatch = undefined; onSign = undefined; dispatchFail = false; receiptOverride = undefined })
+beforeEach(() => { dispatches = 0; signs = 0; heads = 0; onDispatch = undefined; onSign = undefined; dispatchFail = false; staleSign = false; receiptOverride = undefined })
 
 const encrypted = encryptText('fixture')
 const OWNER_ID = '11111111-1111-4111-8111-111111111111'
@@ -102,6 +106,7 @@ type FixtureState = {
   onHead?: () => void
   onRead?: () => void
   onTxFileLookup?: () => void
+  resultSelect?: any
   onUserLookup?: () => void | Promise<void>
 }
 
@@ -307,24 +312,28 @@ function installStubs(state: FixtureState) {
       deleteMany: (args: any) => prisma.aiPeopleThumbnail.deleteMany(args),
     },
     aiPeopleFace: {
-      findFirst: async ({ where }: any) => {
-        const slot = where.id === FACE_ID_A ? 0 : where.id === FACE_ID_B ? 1 : -1
-        if (slot < 0) return null
-        return {
-          id: where.id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
-          ignored: state.ignoredFaces?.has(where.id) ?? state.ignored,
-          sampleIndex: state.sampleIndex ?? -1,
-          frames: state.frameDigests?.map((_, index) => index) ?? [0],
-        }
+      findMany: async ({ where }: any) => {
+        if (where.userId !== OWNER_ID) return []
+        return where.id.in.flatMap((id: string) => {
+          const slot = id === FACE_ID_A ? 0 : id === FACE_ID_B ? 1 : -1
+          if (slot < 0) return []
+          return [{
+            id, userId: OWNER_ID, resultId: state.resultId, fileId: FILE_ID, slot, profileId: faceProfileId,
+            ignored: state.ignoredFaces?.has(id) ?? state.ignored,
+            sampleIndex: state.sampleIndex ?? -1,
+            frames: state.frameDigests?.map((_, index) => index) ?? [0],
+          }]
+        })
       },
     },
     aiOwnerProfile: {
-      findUnique: async () => ({ disposition: state.disposition, scopeEpoch: state.scopeEpoch }),
+      findMany: async () => [{ profileId: faceProfileId, disposition: state.disposition, scopeEpoch: state.scopeEpoch }],
     },
     aiResult: {
-      findFirst: async () =>
-        state.resultAvailable && state.file
-          ? {
+      findMany: async ({ select }: any) => {
+        state.resultSelect = select
+        return state.resultAvailable && state.file
+          ? [{
               result: {
                 faces: (state.faces ?? [
                   { box: GREEN_BOX, frameIndex: 0 },
@@ -354,8 +363,9 @@ function installStubs(state: FixtureState) {
               frameDigests: state.frameDigests ?? [{ digest: stateDigest, timestampMs: 0 }],
               videoFaceConsent: true,
               job: { file: state.file, status: state.jobStatus },
-            }
-          : null,
+            }]
+          : []
+      },
     },
   }
   Reflect.set(prisma, '$transaction', async (run: any) => run(tx))
@@ -435,15 +445,23 @@ test('worker unavailability and invalid receipt defer without signing or caching
   assert.equal(dispatches, 3)
 })
 
-test('ready-only miss does not invoke worker or issue a signed URL', async () => {
+test('direct miss generates and stale verified receipt repairs before delivery', async () => {
   const state = await makeState(await quadrantPng())
   installStubs(state)
   const cache = createPeopleThumbnailCache()
-  assert.equal(await cache.getReadyForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), null)
-  assert.equal(dispatches, 0)
-  assert.equal(signs, 0)
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), 'https://s3.example.test/signed')
+  assert.equal(dispatches, 1)
+  assert.equal(heads, 1)
+  staleSign = true
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A }), 'https://s3.example.test/signed')
+  assert.equal(dispatches, 2)
+  assert.equal(heads, 2)
+  assert.equal(signs, 3)
+  assert.equal(await cache.getForFace({ userId: OWNER_ID, faceId: FACE_ID_A, background: true }), null)
+  assert.equal(heads, 3)
+  assert.equal(dispatches, 2)
+  assert.equal(signs, 3)
 })
-
 
 test('changed scope under the write lock rejects a stale crop and cannot be signed', async () => {
   const state = await makeState(await quadrantPng())
@@ -505,4 +523,32 @@ test('concurrent requests coalesce the same receipt while each request rechecks 
   assert.equal(dispatches, 1)
   assert.equal(signs, 2)
   assert.ok(loads() >= 4)
+})
+
+
+test('single and batch share scope, disposition, frame and current source authorization', async () => {
+  const state = await makeState(await quadrantPng())
+  installStubs(state)
+  await prisma.$transaction(async (tx: any) => {
+    const request = { userId: OWNER_ID, id: FACE_ID_A }
+    const single = await loadThumbnailSourceTx(tx, request)
+    const [same, wrongOwner, badFrame, unavailableFrame] = await loadThumbnailSourcesTx(tx, [request,
+      { ...request, userId: 'foreign' }, { ...request, frameIndex: -1 }, { ...request, frameIndex: 1 }])
+    assert.deepEqual(same, single)
+    assert.equal(wrongOwner, undefined)
+    assert.equal(badFrame, undefined)
+    assert.equal(unavailableFrame, undefined)
+    await assert.rejects(loadThumbnailSourceTx(tx, { ...request, frameIndex: -1 }))
+    assert.equal(state.resultSelect.job.select.file.select.status, true)
+    assert.equal(state.resultSelect.job.select.file.select.deletedAt, true)
+    assert.equal(state.resultSelect.job.select.file.select.name, undefined)
+    state.ignored = true
+    assert.equal((await loadThumbnailSourcesTx(tx, [{ ...request, allowIgnored: true }]))[0], undefined)
+    assert.equal((await loadThumbnailSourceTx(tx, { ...request, allowIgnored: true })).ignored, true)
+    assert.equal((await loadThumbnailSourcesTx(tx, [{ ...request, ignored: true }]))[0]?.ignored, true)
+    state.ignored = false
+    state.peopleSourceVersion = new Date(state.jobUpdatedAt.getTime() + 1)
+    assert.equal((await loadThumbnailSourcesTx(tx, [request]))[0], undefined)
+    await assert.rejects(loadThumbnailSourceTx(tx, request))
+  })
 })

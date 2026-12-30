@@ -46,12 +46,16 @@ function actionRevision({ type, questionRevision, statusRevision, listRevision }
   return listRevision
 }
 
+function currentHealthRevision(status: PeopleCollections['status'], ready: boolean) {
+  return ready && !status.error && !status.loading ? status.status?.revision ?? null : null
+}
+
 function peopleActionState({ allowed, status, people, faces, faceView }: PeopleCollections) {
-  const statusReady = allowed && !status.error && !status.loading
+  const statusReady = allowed && !people.refreshing && !faces.refreshing
   const currentPage = faceView === null ? people.data : faces.data
   return {
     statusReady,
-    statusRevision: statusReady ? status.status?.revision ?? null : null,
+    statusRevision: currentHealthRevision(status, statusReady),
     listRevision: currentPage?.revision ?? null,
   }
 }
@@ -72,9 +76,8 @@ async function savePeopleEdit({ revision, action, signal, data, actions, notify 
       return false
     }
     const failure = actionFailureNotice(error)
-    if (failure.clearSelection) data.selection.clearSelection()
+    if (failure.clearSelection) { data.selection.clearSelection(); actions.refreshAll() }
     data.nav.setNotice({ text: failure.text, error: true })
-    actions.refreshAll()
     return false
   }
 }
@@ -123,9 +126,9 @@ function PeopleSearchField({ query, onChange }: { query: string; onChange: (valu
 function RefreshPeopleButton({ data, actions, action }: {
   data: PeopleCollections; actions: PeopleInteractions; action: PeopleActionState
 }) {
-  const { nav, status, people, faces } = data
-  const spinning = status.loading || people.loading || faces.loading
-  return <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} loading={spinning} onClick={() => { nav.setNotice(null); actions.refreshAll() }}>
+  const { nav, people, faces } = data
+  const spinning = people.loading || faces.loading || people.refreshing || faces.refreshing
+  return <Button type="button" variant="ghost" size="icon" aria-label="Refresh people" title="Refresh people" disabled={action.busy} loading={spinning} onClick={() => { nav.setNotice(null); actions.refreshGlobally() }}>
     <RefreshCw size={18} aria-hidden="true" />
   </Button>
 }
@@ -359,7 +362,7 @@ export default function PeoplePage({ onInitialLoadingChange }: PeoplePageProps) 
 }
 
 function arePeopleControlsBusy({ faces, faceView, status }: PeopleCollections, saving: boolean) {
-  return saving || faces.loading || (faceView !== null && faces.error) || status.loading || status.error
+  return saving || faces.loading || faces.refreshing || (faceView !== null && faces.error) || !status.access
 }
 
 function ActivePeoplePhoto({ data }: { data: PeopleCollections }) {
@@ -390,7 +393,7 @@ function PersonDetailBar({ data, actions, action }: {
 }
 
 function isPeopleStarting({ status, allowed, profiles, people, faces, faceView }: PeopleCollections) {
-  if (status.status === null && !status.unavailable && !status.error) return true
+  if (status.access === null && !status.unavailable && !status.accessError) return true
   return allowed && (profiles.loading || (faceView === null ? people.loading : faces.loading))
 }
 
@@ -423,7 +426,7 @@ function PeopleWorkspace({ onInitialLoadingChange }: PeoplePageProps) {
       <ModelGroupingSummary data={data} />
       <PeopleStatusBanners state={status} allowed={allowed} busy={action.busy} showFailures={!isDetail && nav.view === 'people'} />
       <PeopleNotice notice={nav.notice} onDismiss={() => nav.setNotice(null)} />
-      {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshAll}>Reload from the first page</Button></div>}
+      {(data.people.stale || data.faces.stale) && <div role="status" className="my-3 text-sm text-dim">People changed while paging. <Button type="button" size="sm" variant="outline" onClick={actions.refreshGlobally}>Reload from the first page</Button></div>}
       {action.toast}
       {isDetail ? (
         <PersonDetail data={data} actions={actions} action={action} controlsBusy={controlsBusy} />
@@ -442,7 +445,7 @@ function PeopleWorkspace({ onInitialLoadingChange }: PeoplePageProps) {
 
 function ReviewAlbumQuestions({ data, action }: { data: PeopleCollections; action: PeopleActionState }) {
   const { nav, status } = data
-  if (nav.view !== 'review' || status.status === null) return null
+  if (nav.view !== 'review' || status.status === null || status.error) return null
   const questions = status.status.mergeQuestions.filter(({ first, second }) =>
     first.kind === 'cluster' && second.kind === 'cluster' && first.profileIds[0] === second.profileIds[0] &&
     (nav.profileId === undefined || first.profileIds.includes(nav.profileId)))

@@ -5,7 +5,6 @@ export type RequestThumbnail = (path: string, signal: AbortSignal) => Promise<Th
 
 export type SchedulerOptions = {
   request: RequestThumbnail
-  requestReady?: RequestThumbnail
   budget?: () => Budget
   now?: () => number
   random?: () => number

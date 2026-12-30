@@ -8,6 +8,7 @@ import {
   requireAuth,
 } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
+import { galleryResidentGrants } from '../media/thumbnail-batch.js'
 import {
   albumCovers,
   albumNotFound,
@@ -48,15 +49,18 @@ async function updateStars(req: AuthRequest, res: Response) {
 }
 
 async function listAlbums(req: AuthRequest, res: Response) {
+  res.set('Cache-Control', 'private, no-store')
   const userId = authenticatedUser(req).id
   const albums = await prisma.album.findMany({
     where: { userId },
     select: { id: true, name: true },
     orderBy: { createdAt: 'asc' },
   })
-  if (albums.length === 0) return res.json({ albums: [] })
+  if (albums.length === 0) return res.json({ albums: [], thumbnailGrants: [] })
   const covers = await albumCovers(userId)
-  return res.json({ albums: albums.map((album) => serializeAlbum(album, covers.get(album.id))) })
+  const thumbnailGrants = await galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId },
+    albums.flatMap(album => { const cover = covers.get(album.id); return cover ? [cover.id] : [] }))
+  return res.json({ albums: albums.map((album) => serializeAlbum(album, covers.get(album.id))), thumbnailGrants })
 }
 
 async function createAlbum(req: AuthRequest, res: Response) {

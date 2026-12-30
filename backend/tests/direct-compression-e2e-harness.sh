@@ -20,6 +20,7 @@ case "${1:-compression}" in
   compression-http) test_file=tests/compression-integration.test.ts; db=compression_verify; db_env=COMPRESSION_TEST_DATABASE_URL ;;
   media) test_file=tests/media-integration.test.ts; db=media_verify; db_env=MEDIA_TEST_DATABASE_URL ;;
   manual-frame) test_file=tests/thumbnail-settings-mysql.test.ts; db=thumbnail_settings_test; db_env=THUMBNAIL_SETTINGS_TEST_DATABASE_URL ;;
+  thumbnail-replica) test_file=tests/thumbnail-replica-mysql.test.ts; db=thumbnail_replica_test; db_env=THUMBNAIL_REPLICA_TEST_DATABASE_URL ;;
   media-head) test_file=tests/media-storage-recovery-mysql.test.ts; db=media_storage_test; db_env=MEDIA_STORAGE_TEST_DATABASE_URL ;;
   media-storage) test_file=tests/media-storage-mysql.test.ts; db=media_storage_test; db_env=MEDIA_STORAGE_TEST_DATABASE_URL ;;
   media-scheduler) test_file=tests/media-scheduler.test.ts; db=media_scheduler_test; db_env=MEDIA_SCHEDULER_TEST_URL ;;

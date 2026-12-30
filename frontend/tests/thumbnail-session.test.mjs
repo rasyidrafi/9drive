@@ -46,9 +46,11 @@ test('resident thumbnail reuse is bound to owner, refresh session and unexpired 
 test('session boundaries cancel active leases and propagate changes without identifiers', async () => {
   const vite = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
     plugins: [{ name: 'controlled-network', enforce: 'pre',
-      resolveId(id, importer) { if (id === './thumbnail-queue' && importer?.endsWith('thumbnail-cache.ts')) return '\0queue' },
-      load(id) { if (id === '\0queue') return `export function scheduleThumbnail() {
-        return { ready: new Promise(() => {}), cancel() {}, promote() {} }
+      resolveId(id, importer) { if (id === './thumbnail-queue' && (importer?.endsWith('thumbnail-cache.ts') || importer?.endsWith('thumbnail-batch.ts'))) return '\0queue' },
+      load(id) { if (id === '\0queue') return `export function scheduleThumbnail(options) {
+        const job = { path: options.path, cancelled: false }
+        globalThis.__thumbnailSessionJobs.push(job)
+        return { ready: new Promise(() => {}), cancel() { job.cancelled = true }, promote() {} }
       }` },
     }],
   })
@@ -74,24 +76,64 @@ test('session boundaries cancel active leases and propagate changes without iden
   const { acquireThumbnail, getThumbnailCacheStats } = await vite.ssrLoadModule('/src/lib/thumbnail-cache.ts')
   const { acquireMedium, getMediumCacheStats } = await vite.ssrLoadModule('/src/lib/medium-cache.ts')
   const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => new Promise(() => {})
-  onTestFinished(() => { globalThis.fetch = originalFetch })
+  const jobs = [], requests = []
+  const revision = 'a'.repeat(64)
+  globalThis.__thumbnailSessionJobs = jobs
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url: String(url), method: options.method, body: options.body })
+    if (String(url).endsWith('/files/batch/thumbnails')) {
+      const { items } = JSON.parse(options.body)
+      return Response.json({ items: items.map(({ id, version }) => ({ id, version, state: 'resolve' })) })
+    }
+    return await new Promise(() => {})
+  }
+  onTestFinished(() => { globalThis.fetch = originalFetch; delete globalThis.__thumbnailSessionJobs })
+  const path = id => `/files/${id}/thumbnail?v=${revision}`
+  const waitForJobs = async count => {
+    for (let attempt = 0; attempt < 100 && jobs.length < count; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(jobs.length, count, 'authorization completed and started expected active leases')
+  }
+  const rejectPromptly = ready => assert.rejects(Promise.race([ready, new Promise(resolve => setTimeout(() => resolve('unexpected pending request'), 150))]))
   stop = watchThumbnailSession()
+  await rejectPromptly(acquireThumbnail(path('secret'), 'visible').ready)
+  assert.equal(requests.length, 0, 'an unbound session cannot make authorization or direct requests')
+  assert.equal(jobs.length, 0, 'an unbound session cannot schedule a direct thumbnail read')
   auth.setAuthSession({ accessToken: token('owner'), sessionId: 'refresh', user: { id: 'owner' } })
-  const pending = id => acquireThumbnail(`/files/${id}/thumbnail?v=version`, 'visible').ready
-  const a = pending('secret'), b = pending('other')
+  for (const invalid of ['/files/secret/thumbnail?v=version', `/files/secret/thumbnail?v=${revision}&extra=1`, '/files/secret/preview']) {
+    await rejectPromptly(acquireThumbnail(invalid, 'visible').ready)
+  }
+  assert.equal(requests.length, 0, 'malformed paths never trigger network requests')
+  assert.equal(jobs.length, 0, 'malformed paths cannot bypass authorization')
+  const a = acquireThumbnail(path('secret'), 'visible')
+  const b = acquireThumbnail(path('other'), 'visible')
+  await waitForJobs(2)
+  assert.equal(getThumbnailCacheStats().activeReferences, 2)
+  assert.deepEqual(jobs.map(job => job.path).sort(), [path('other'), path('secret')])
+  assert.ok(requests.length > 0, 'active leases require an authorization request')
+  assert.ok(requests.every(request => request.url.endsWith('/files/batch/thumbnails') && request.method === 'POST'))
+  const authorized = requests.flatMap(request => JSON.parse(request.body).items).map(({ id, version }) => ({ id, version }))
+  assert.deepEqual(authorized.sort((a, b) => a.id.localeCompare(b.id)), [{ id: 'other', version: revision }, { id: 'secret', version: revision }])
   const medium = acquireMedium('/files/secret/medium?v=version', 'visible').ready
+  const rejectedA = assert.rejects(a.ready, { name: 'AbortError' })
+  const rejectedMedium = assert.rejects(medium, { name: 'AbortError' })
   discardThumbnails(['secret'])
-  await assert.rejects(a, { name: 'AbortError' })
-  await assert.rejects(medium, { name: 'AbortError' })
+  await rejectedA
+  await rejectedMedium
+  assert.equal(jobs.find(job => job.path === path('secret')).cancelled, true)
+  assert.equal(jobs.find(job => job.path === path('other')).cancelled, false)
   assert.equal(getThumbnailCacheStats().activeReferences, 1)
   assert.deepEqual(messages, ['library-changed'])
+  const rejectedB = assert.rejects(b.ready, { name: 'AbortError' })
   channel.onmessage({ data: 'library-changed' })
-  await assert.rejects(b, { name: 'AbortError' })
+  await rejectedB
   assert.equal(invalidations, 1)
-  const c = pending('secret')
+  const c = acquireThumbnail(path('secret'), 'visible')
+  await waitForJobs(3)
+  assert.equal(getThumbnailCacheStats().activeReferences, 1)
+  const rejectedC = assert.rejects(c.ready, { name: 'AbortError' })
   auth.clearAuthSession()
-  await assert.rejects(c, { name: 'AbortError' })
+  await rejectedC
+  assert.equal(jobs[2].cancelled, true)
   for (const key of ['9drive.user', '9drive.sessionId']) {
     browser.dispatchEvent(Object.assign(new Event('storage'), { storageArea: localStorage, key }))
   }
@@ -100,4 +142,46 @@ test('session boundaries cancel active leases and propagate changes without iden
   assert.equal(reloads, 2)
   assert.equal(getThumbnailCacheStats().activeReferences, 0)
   assert.equal(getMediumCacheStats().activeReferences, 0)
+})
+
+
+test('an expired Gallery listing grant is reauthorized after refreshing the session', async () => {
+  const vite = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
+  onTestFinished(() => vite.close())
+  const store = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
+  } })
+  onTestFinished(() => { if (original) Object.defineProperty(globalThis, 'localStorage', original); else delete globalThis.localStorage })
+  const auth = await vite.ssrLoadModule('/src/lib/auth.ts')
+  const { bindThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-policy.ts')
+  const { beginThumbnailListing, acceptThumbnailListing } = await vite.ssrLoadModule('/src/lib/thumbnail-listing-grants.ts')
+  const { authorizedThumbnails } = await vite.ssrLoadModule('/src/lib/thumbnail-batch.ts')
+  const expired = token('owner', 0), fresh = token('owner')
+  auth.setAuthSession({ accessToken: expired, sessionId: 'session', user: { id: 'owner', role: 'user' } })
+  bindThumbnailSession()
+  const version = 'a'.repeat(64)
+  const ticket = beginThumbnailListing('/gallery')
+  acceptThumbnailListing(ticket, { files: [{ id: 'file' }], thumbnailGrants: [{ id: 'file', version, state: 'ready',
+    revision: 'b'.repeat(64), digest: 'c'.repeat(64), bytes: 1, local: true }] })
+  const calls = []
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname
+    calls.push({ path, authorization: new Headers(options.headers).get('Authorization') })
+    if (path.endsWith('/auth/refresh')) return Response.json({ accessToken: fresh })
+    if (calls.length === 1) return Response.json({ message: 'expired' }, { status: 401 })
+    return Response.json({ items: [{ id: 'file', version, state: 'resolve' }] })
+  }
+  onTestFinished(() => { globalThis.fetch = previousFetch })
+  const inner = () => ({ ready: Promise.resolve('blob:test'), invalidated: new Promise(() => {}), release() {}, promote() {} })
+  const cache = authorizedThumbnails({ hasReady: () => false, acquireFrom: inner, invalidate() {}, clear() {} })
+  const lease = cache.acquire(`/files/file/thumbnail?v=${version}`, 'visible')
+  try {
+    assert.equal(await lease.ready, 'blob:test')
+    assert.deepEqual(calls.map(item => item.path), ['/files/batch/thumbnails', '/auth/refresh', '/files/batch/thumbnails'])
+    assert.equal(calls[0].authorization, `Bearer ${expired}`)
+    assert.equal(calls[2].authorization, `Bearer ${fresh}`)
+  } finally { lease.release(); cache.clear() }
 })

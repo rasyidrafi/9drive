@@ -1,4 +1,5 @@
 import { clearAuthSession, getAccessToken, getSessionId, setAccessToken } from './auth'
+import { acceptThumbnailListing, beginThumbnailListing } from './thumbnail-listing-grants'
 
 const LOCAL_API_URL = 'http://localhost:4000'
 const HTTP_BAD_REQUEST = 400
@@ -218,10 +219,13 @@ async function request(path: string, options: ApiOptions): Promise<Response> {
 }
 
 export async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  const ticket = beginThumbnailListing(path, options.method)
   const response = await request(path, options)
   // WHY: Mutation endpoints can answer with 204 and no JSON body.
   if (response.status === HTTP_NO_CONTENT) return undefined as T
-  return await (response.json() as Promise<T>)
+  const data = await (response.json() as Promise<T>)
+  if (!options.signal?.aborted) acceptThumbnailListing(ticket, data)
+  return data
 }
 
 // WHY: A missing derivative is a queued job, not an image or a permanent error.
@@ -237,18 +241,39 @@ export async function requestThumbnail(
   return { blob, retryAfter: null }
 }
 
-// WHY: Only canonical People covers may opt into the no-work ready probe.
-export async function requestReadyPeopleThumbnail(
-  path: string,
-  signal: AbortSignal,
-): Promise<{ blob: Blob | null; retryAfter: string | null }> {
-  if (!/^\/system\/ai\/people\/faces\/[a-f0-9]{64}\/thumbnail$/.test(path))
-    throw new Error('Ready-only thumbnail probe requires a canonical People cover')
-  return await requestThumbnail(`${path}?ready=1`, signal)
-}
-
 export async function apiBlob(path: string, options: ApiOptions = {}): Promise<Blob> {
   return await (await request(path, options)).blob()
+}
+
+export async function apiBoundedBinary(path: string, { limit, ...options }: ApiOptions & { limit: number }): Promise<Uint8Array> {
+  const response = await request(path, options)
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') {
+    await response.body?.cancel().catch(() => undefined)
+    throw new Error('Invalid binary response')
+  }
+  return await readBoundedBinary(response, limit)
+}
+
+async function readBoundedBinary(response: Response, limit: number) {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('Missing binary response')
+  const chunks: Uint8Array[] = []
+  let length = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      length += chunk.value.byteLength
+      if (length > limit) throw new Error('Binary response exceeds limit')
+      chunks.push(chunk.value)
+    }
+    const result = new Uint8Array(length)
+    let offset = 0
+    for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.byteLength }
+    return result
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
 }
 
 export function formatBytes(input: string | number | bigint | null | undefined) {

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { replicaEndpoint, runReplicaWorker } from '../modules/thumbnail-replicas/worker-client.js'
 import { acquireHostSlot, type HostSlotRelease } from '../modules/workers/host-budget.js'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { mediaCapacity, mediaSlots, imageFormats, videoFormats } from '../modules/media/profile.js'
@@ -172,6 +173,7 @@ async function credential(env: NodeJS.ProcessEnv = process.env): Promise<string>
 
 async function main() {
   const token = await credential()
+  const endpoint = replicaEndpoint(process.env.THUMBNAIL_REPLICA_URL)
   const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? DEFAULT_MEDIA_API, token)
   const { renderThumbnail: render } = await import('../modules/media-renderer/renderer.js')
   const controller = new AbortController()
@@ -179,7 +181,10 @@ async function main() {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   const metrics = setInterval(flushRenderMetrics, METRICS_INTERVAL_MS).unref()
+  const replica = runReplicaWorker({ endpoint, token, signal: controller.signal })
   try { await runMediaWorker(client, { signal: controller.signal, timing: { render } }) } finally {
+    controller.abort()
+    await replica
     clearInterval(metrics)
     flushRenderMetrics()
     process.removeListener('SIGINT', stop)

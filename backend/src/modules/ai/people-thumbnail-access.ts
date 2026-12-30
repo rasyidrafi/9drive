@@ -1,40 +1,39 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
+import { HttpError } from '../../utils/http-error.js'
+import { HTTP } from '../../utils/http-status.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { parseFaceFrame, sameLinkedPeopleSource } from './people-crop-identity.js'
 import { access, missing } from './people-repository.js'
 import type { Face } from './people/types.js'
 import { getProfile } from './profile-catalog.js'
 import { historicalProfile } from './profiles.js'
-import { resultSourceVersion } from './result-source.js'
+import { resultSourceSelect, resultSourceVersion } from './result-source.js'
 
-function thumbnailResult(where: { id: string; userId: string }, tx: Prisma.TransactionClient) {
-  const { userId } = where
-  return tx.aiResult.findFirst({
-    where: {
-      ...where,
-      task: 'face.analysis',
-      job: { file: { userId, status: 'active', deletedAt: null } },
-    },
-    select: {
-      result: true,
-      id: true,
-      userId: true,
-      completedAt: true,
-      profileId: true,
-      sourceVersion: true,
-      fileId: true,
-      modelId: true,
-      modelRevision: true,
-      peopleSource: true,
-      frameDigests: true,
-      videoFaceConsent: true,
-      job: { select: { file: true } },
-    },
+const resultSelect = {
+  result: true,
+  id: true,
+  userId: true,
+  completedAt: true,
+  profileId: true,
+  sourceVersion: true,
+  fileId: true,
+  modelId: true,
+  modelRevision: true,
+  peopleSource: true,
+  frameDigests: true,
+  videoFaceConsent: true,
+  job: { select: { file: { select: { ...resultSourceSelect, status: true, deletedAt: true } } } },
+} as const
+
+async function thumbnailResults(tx: Prisma.TransactionClient, { userId, ids }: { userId: string; ids: string[] }) {
+  return await tx.aiResult.findMany({
+    where: { userId, id: { in: ids }, task: 'face.analysis', job: { file: { userId, status: 'active', deletedAt: null } } },
+    select: resultSelect,
   })
 }
 
-type ThumbnailResult = NonNullable<Awaited<ReturnType<typeof thumbnailResult>>>
+type ThumbnailResult = Awaited<ReturnType<typeof thumbnailResults>>[number]
 
 function hasThumbnailConsent(result: ThumbnailResult, mimeType: string) {
   if (result.profileId === null) return false
@@ -92,20 +91,8 @@ function allowsFaceDisposition(
 }
 
 function containsRequestedFrame(face: { frames: unknown }, frameIndex?: number) {
-  return frameIndex === undefined || (Array.isArray(face.frames) && face.frames.includes(frameIndex))
-}
-
-async function loadCropFace(tx: Prisma.TransactionClient, {
-  id, userId, frameIndex, ignored, allowIgnored = false,
-}: FaceRequest) {
-  const owner = await access(tx, userId)
-  if (!owner.enabled || !owner.indexing) throw missing()
-  const face = await tx.aiPeopleFace.findFirst({
-    where: { userId, id }, select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true, sampleIndex: true, frames: true, ignored: true },
-  })
-  if (!face || !allowsFaceDisposition(face, { ignored, allowIgnored }) || !containsRequestedFrame(face, frameIndex))
-    throw missing()
-  return face
+  return frameIndex === undefined || (Number.isSafeInteger(frameIndex) && frameIndex >= 0 &&
+    Array.isArray(face.frames) && face.frames.includes(frameIndex))
 }
 
 function exactCrop(result: ThumbnailResult, { slot, sampleIndex, frameIndex }: {
@@ -117,22 +104,48 @@ function exactCrop(result: ThumbnailResult, { slot, sampleIndex, frameIndex }: {
   return { box, digest, requestedFrameIndex: frameIndex, transient, split: sampleIndex >= 0 }
 }
 
-export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, request: FaceRequest) {
-  const { userId, frameIndex } = request
-  const face = await loadCropFace(tx, request)
-  const [profile, result] = await Promise.all([
-    tx.aiOwnerProfile.findUnique({
-      where: { userId_profileId: { userId, profileId: face.profileId } },
-      select: { disposition: true, scopeEpoch: true },
-    }),
-    thumbnailResult({ id: face.resultId, userId }, tx),
+function allowsRequestedFace(face: { ignored: boolean; frames: unknown }, request: FaceRequest) {
+  return allowsFaceDisposition(face, request) && containsRequestedFrame(face, request.frameIndex)
+}
+
+async function loadSources(tx: Prisma.TransactionClient, requests: FaceRequest[]) {
+  const first = requests.at(0)
+  if (!first) return []
+  const userId = first.userId
+  const owner = await access(tx, userId)
+  if (!owner.enabled || !owner.indexing) return requests.map(() => undefined)
+  const faces = await tx.aiPeopleFace.findMany({
+    where: { userId, id: { in: requests.map(request => request.id) } },
+    select: { id: true, userId: true, resultId: true, fileId: true, slot: true, profileId: true, sampleIndex: true, frames: true, ignored: true },
+  })
+  const [profiles, results] = await Promise.all([
+    tx.aiOwnerProfile.findMany({ where: { userId, profileId: { in: faces.map(face => face.profileId) } }, select: { profileId: true, disposition: true, scopeEpoch: true } }),
+    thumbnailResults(tx, { userId, ids: faces.map(face => face.resultId) }),
   ])
-  if (!profile || profile.disposition === 'erasing') throw missing()
-  if (!result || !isCurrentResult(result, { userId, face })) throw missing()
-  return {
-    resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch, ignored: face.ignored,
-    sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...exactCrop(result, { ...face, frameIndex }),
-  }
+  return requests.map(request => {
+    const face = faces.find(row => row.id === request.id && row.userId === userId && row.userId === request.userId)
+    if (!face || !allowsRequestedFace(face, request)) return undefined
+    const profile = profiles.find(row => row.profileId === face.profileId)
+    const result = results.find(row => row.id === face.resultId && row.userId === userId)
+    if (!profile || profile.disposition === 'erasing' || !result || !isCurrentResult(result, { userId, face })) return undefined
+    try {
+      return { resultId: face.resultId, profileId: face.profileId, fileId: face.fileId, scopeEpoch: profile.scopeEpoch, ignored: face.ignored,
+        sourceVersion: result.sourceVersion, version: result.completedAt.getTime(), ...exactCrop(result, { ...face, frameIndex: request.frameIndex }) }
+    } catch (error) {
+      if (error instanceof HttpError && error.status === HTTP.NOT_FOUND) return undefined
+      throw error
+    }
+  })
+}
+
+export async function loadThumbnailSourceTx(tx: Prisma.TransactionClient, request: FaceRequest) {
+  const [source] = await loadSources(tx, [request])
+  if (!source) throw missing()
+  return source
+}
+
+export async function loadThumbnailSourcesTx(tx: Prisma.TransactionClient, requests: Omit<FaceRequest, 'allowIgnored'>[]) {
+  return await loadSources(tx, requests.map(({ id, userId, frameIndex, ignored }) => ({ id, userId, frameIndex, ignored })))
 }
 
 export function loadThumbnailSource({ id, userId, frameIndex, ignored, allowIgnored = false }: {

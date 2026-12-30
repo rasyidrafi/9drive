@@ -21,6 +21,8 @@ import { peopleConfig } from './people/config.js'
 import { peopleRouter } from './people.routes.js'
 import { startPeople } from './people-sync.js'
 import { startThumbnailWorker } from './people-thumbnail-worker.js'
+import { registerPeopleReplicas } from '../thumbnail-replicas/runtime.js'
+import { resolvePeopleCovers } from './people-thumbnail-batch.js'
 import { installPeopleThumbnails } from '../media/people-thumbnails.js'
 import { prisma } from '../../config/prisma.js'
 
@@ -64,6 +66,7 @@ export function start() {
 
 export function mount(app: express.Router) {
   const { vectors, people } = configuration()
+  if (people) registerPeopleReplicas(resolvePeopleCovers)
   if (people) installPeopleThumbnails({
     enabled: async userId => !!(await prisma.user.findFirst({
       where: { id: userId, role: 'admin', status: 'active', aiVectorPolicy: { face: true }, aiPeopleState: { enabled: true } },

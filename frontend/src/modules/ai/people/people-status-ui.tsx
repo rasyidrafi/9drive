@@ -94,7 +94,7 @@ function UnavailableError({ unavailable, onRetry }: { unavailable: boolean; onRe
   )
 }
 
-function DisabledContent({ data, busy, statusValue }: { data: PeopleCollections; busy: boolean; statusValue: Status }) {
+function DisabledContent({ data, busy, statusValue }: { data: PeopleCollections; busy: boolean; statusValue: { enabled: boolean; indexing: boolean } }) {
   const { status, allowed } = data
   const needsIndex = !statusValue.indexing
   return (
@@ -112,8 +112,8 @@ function DisabledContent({ data, busy, statusValue }: { data: PeopleCollections;
 
 function UnavailableBody({ data, busy }: { data: PeopleCollections; busy: boolean }) {
   const { status } = data
-  const statusValue = status.status
-  if (status.unavailable || (status.error && statusValue === null)) {
+  const statusValue = status.access
+  if (status.unavailable || status.accessError) {
     return <UnavailableError unavailable={status.unavailable} onRetry={status.retry} />
   }
   if (statusValue === null) return null
@@ -122,7 +122,7 @@ function UnavailableBody({ data, busy }: { data: PeopleCollections; busy: boolea
 
 export function PeopleUnavailableScreen({ data, busy }: { data: PeopleCollections; busy: boolean }) {
   const { status } = data
-  if (status.status === null && !status.unavailable && !status.error) return <PeopleLoading />
+  if (status.access === null && !status.unavailable && !status.accessError) return <PeopleLoading />
   return (
     <div className="people-page">
       <PageHeader title="People" />

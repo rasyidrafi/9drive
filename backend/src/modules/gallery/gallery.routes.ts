@@ -11,6 +11,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { ownerPresentations, type PresentationSource } from '../files/file-route-presentation.js'
 import { galleryEvidence } from '../files/search.js'
 import { isCurrentSourceCompressed, type ThumbnailSource, thumbnailVersion } from '../media/version.js'
+import { galleryResidentGrants } from '../media/thumbnail-batch.js'
 import { decodeAttributeCursor, decodeGalleryCursor, encodeAttributeCursor, encodeGalleryCursor } from './cursor.js'
 
 export { decodeGalleryCursor, encodeGalleryCursor, type GalleryCursor } from './cursor.js'
@@ -264,21 +265,25 @@ galleryRouter.get('/', async (req: AuthRequest, res) => {
   const query = galleryQuerySchema.parse(req.query)
   const userId = authenticatedUser(req).id
 
-  if (query.q !== undefined) res.set('Cache-Control', 'private, no-store')
+  res.set('Cache-Control', 'private, no-store')
   if (query.page !== undefined) {
     if (query.cursor !== undefined) return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_PAGINATION', message: 'Choose a page or a cursor, not both.' })
     const [count] = await prisma.$queryRaw<{ total: bigint }[]>(buildGalleryCountQuery(userId, query))
     const total = Number(count.total)
     const pageNumber = Math.min(query.page, Math.max(1, Math.ceil(total / query.limit)))
     const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page: pageNumber }))
-    return res.json({ files: await galleryFiles(userId, rows), total, page: pageNumber, nextCursor: null })
+    const [files, thumbnailGrants] = await Promise.all([galleryFiles(userId, rows),
+      galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, rows.map(row => row.id))])
+    return res.json({ files, total, page: pageNumber, nextCursor: null, thumbnailGrants })
   }
   const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
   const hasMore = rows.length > query.limit
   const page = hasMore ? rows.slice(0, query.limit) : rows
+  const [files, thumbnailGrants] = await Promise.all([galleryFiles(userId, page),
+    galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, page.map(row => row.id))])
   return res.json({
-    files: await galleryFiles(userId, page),
+    files, thumbnailGrants,
     nextCursor: hasMore ? nextCursor(page[page.length - 1], query.order) : null,
   })
 })

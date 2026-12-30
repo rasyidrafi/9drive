@@ -16,12 +16,49 @@ import { arch, cpus, platform, release, totalmem } from 'node:os'
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const require = createRequire(import.meta.url)
 
-// Small valid WebP image (64x64) used for every mocked thumbnail and preview.
+// Valid 64x64 WebP base for previews and the separate storage fixture.
 const IMAGE_BYTES = Buffer.from('UklGRtwAAABXRUJQVlA4INAAAADQBwCdASpAAEAAPrVQn0s/pKKirAgD8BaJYjOBf/9YMTywgD/WhTgV9QHC/8/zxwpwFz3e///hgNYQ7D//8qngFnj/7QQaoAD+/tAY9vZB2thWG0CfMuaypqdJffYazMrbn9ukV2ls6LbUzGh8sTx0x0N+eIDl8l1+NYfpw36EgaLEOeQfebc8l1UH4zFpmS6Svnfi+CwQgySoEUsf3hz/FekScHbcI/kuqO7Y6ynYZwTUVl+Fj8jolWsDR6+Akp/pU7H+KiSICIQWYoAZ4QAA', 'base64')
 
 const hash = value => createHash('sha256').update(value).digest('hex')
-const imageDigest = hash(IMAGE_BYTES)
-const fixtureOrigin = 'https://storage.invalid'
+// Generate a bounded set of genuine, varied WebPs in an isolated offline browser.
+async function fixtureImages(browser) {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block' })
+  try {
+    const page = await context.newPage()
+    const encoded = await page.evaluate(async () => {
+      const sizes = [192, 256, 320, 384]
+      const images = []
+      for (let seed = 0; seed < 16; seed++) {
+        const canvas = document.createElement('canvas')
+        canvas.width = sizes[seed % sizes.length]
+        canvas.height = sizes[Math.floor(seed / sizes.length)]
+        const context = canvas.getContext('2d')
+        const image = context.createImageData(canvas.width, canvas.height)
+        let state = seed + 1
+        for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+          state ^= state << 13; state ^= state >>> 17; state ^= state << 5
+          const noise = (state >>> 24) & 63
+          const stripe = ((x + seed * 11) >>> 4) % 2 ? 42 : 0
+          const offset = (y * canvas.width + x) * 4
+          image.data[offset] = (x * 2 + noise + stripe + seed * 13) % 256
+          image.data[offset + 1] = (y * 2 + noise + seed * 19) % 256
+          image.data[offset + 2] = (x + y + noise + stripe + seed * 29) % 256
+          image.data[offset + 3] = 255
+        }
+        context.putImageData(image, 0, 0)
+        const data = canvas.toDataURL('image/webp', 0.8)
+        if (!data.startsWith('data:image/webp;base64,')) throw new Error('WebP encoding unavailable')
+        images.push(data.slice('data:image/webp;base64,'.length))
+      }
+      return images
+    })
+    const images = encoded.map(value => Buffer.from(value, 'base64'))
+    if (new Set(images.map(hash)).size !== images.length) throw new Error('Fixture WebPs must be distinct')
+    return images
+  } finally {
+    await context.close()
+  }
+}
 const SETTLE_MS = 100
 const TIMEOUT_MS = 20000
 const SCROLL_AWAY_PX = 1200
@@ -213,6 +250,24 @@ const docs = [
 ]
 const allFiles = [...media, ...docs]
 const nonMediaIds = new Set(docs.map(file => file.id))
+const fixtures = new Map()
+function initializeFixtures(images) {
+  const buckets = images.map(bytes => ({ bytes, digest: hash(bytes) }))
+  for (const [index, file] of media.entries()) {
+    const { bytes, digest } = buckets[index % buckets.length]
+    fixtures.set(file.id, { bytes, grant: { id: file.id, version: file.thumbnailVersion, state: 'ready',
+      revision: hash('receipt-' + file.id), digest, bytes: bytes.length, local: true } })
+  }
+}
+function listingGrants(ctx, files) {
+  return files.flatMap(file => {
+    const grant = fixtures.get(file.id)?.grant
+    if (!grant) return []
+    ctx.authorized.add(file.id)
+    ctx.networkAuthorized.delete(file.id)
+    return [grant]
+  })
+}
 
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const json = (value, status = 200) => ({ status, contentType: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify(value)) })
@@ -221,6 +276,7 @@ const noContent = () => ({ status: 204, body: undefined })
 function slugCategory(path) {
   if (path === '/gallery') return 'gallery'
   if (path === '/files/batch/thumbnails') return 'authorization'
+  if (path === '/files/batch/thumbnail-bytes') return 'thumbnailBytes'
   if (path === '/files/trash') return 'trash'
   if (path === '/files' || path.startsWith('/files/') && !/\/thumbnail$|\/preview$|\/preview-token$/.test(path)) return 'files'
   if (path === '/folders') return 'folders'
@@ -247,16 +303,23 @@ function mockApi(ctx, request, url) {
   if (path === '/folders' && method === 'GET') return json({ folders: [] })
   if (path === '/files/shared-links' && method === 'GET') return json({ shares: [] })
   if (path === '/invites' && method === 'GET') return json({ sent: [], received: [] })
-  if (path === '/files' && method === 'GET') return json({ files: allFiles, total: allFiles.length, page: 1 })
+  if ((path === '/files' || path === '/gallery') && method === 'GET' && request.headers().authorization !== `Bearer ${accessToken}`) {
+    ctx.failures.push(`${ctx.device}: unauthenticated ${path} listing`)
+    return json({ message: 'Unauthorized' }, 401)
+  }
+  if (path === '/files' && method === 'GET') return json({ files: allFiles, total: allFiles.length, page: 1, thumbnailGrants: listingGrants(ctx, allFiles) })
   if (path === '/files/batch/thumbnails' && method === 'POST') {
     const { items } = request.postDataJSON()
-    if (items.length > 40 || request.headers().authorization !== 'Bearer ' + accessToken) throw Error('Invalid authorization batch')
-    return json({ items: items.map(({ id, version, known }) => {
-      if (version !== hash(id)) return { id, state: 'denied' }
-      const revision = hash('receipt-' + id)
-      const delivery = known === revision ? { cached: true } :
-        { url: fixtureOrigin + '/files/' + id + '/thumbnail?versionId=fixture&X-Amz-Signature=synthetic' }
-      return { id, version, revision, state: 'ready', digest: imageDigest, bytes: IMAGE_BYTES.length, ...delivery }
+    if (!Array.isArray(items) || items.length === 0 || items.length > 40 || request.headers().authorization !== 'Bearer ' + accessToken) {
+      ctx.failures.push(`${ctx.device}: invalid authorization batch`)
+      return json({ message: 'Invalid authorization batch' }, 400)
+    }
+    return json({ items: items.map(({ id, version }) => {
+      const grant = fixtures.get(id)?.grant
+      if (!grant || version !== undefined && version !== grant.version) return { id, state: 'denied' }
+      ctx.authorized.add(id)
+      ctx.networkAuthorized.add(id)
+      return grant
     }) })
   }
   if (/^\/files\/[^/]+\/availability$/.test(path)) return json({ available: true })
@@ -274,7 +337,8 @@ function mockApi(ctx, request, url) {
     const limit = Math.max(1, Math.min(240, Number(query.get('limit')) || 60))
     const page = Math.max(1, Number(query.get('page')) || 1)
     const start = (page - 1) * limit
-    return json({ files: list.slice(start, start + limit), total: list.length, page, nextCursor: null })
+    const files = list.slice(start, start + limit)
+    return json({ files, total: list.length, page, nextCursor: null, thumbnailGrants: listingGrants(ctx, files) })
   }
   const tokenMatch = path.match(/^\/files\/([^/]+)\/preview-token$/)
   if (tokenMatch && method === 'POST') {
@@ -365,35 +429,74 @@ async function routeContext(context, ctx) {
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    const direct = url.origin === fixtureOrigin
-    if (direct && (request.headers().authorization || request.headers().cookie)) throw Error('Credentials sent to storage')
-    if (url.origin !== ctx.origin && !direct) {
+    if (url.origin !== ctx.origin) {
       ctx.externalRequests.push(url.origin)
+      if (request.redirectedFrom() || !['https://www.gravatar.com', 'https://api.dicebear.com'].includes(url.origin)) ctx.externalViolations.add(url.origin)
       await route.abort().catch(() => {})
       return
     }
-    if (!direct && !url.pathname.startsWith('/api/')) {
+    if (!url.pathname.startsWith('/api/')) {
       await route.continue().catch(() => {})
       return
     }
     const path = url.pathname.replace(/^\/api/, '')
+    if (path === '/files/batch/thumbnail-bytes' && request.method() === 'POST') {
+      let items
+      try { items = request.postDataJSON()?.items } catch { /* invalid body */ }
+      const valid = Array.isArray(items) && items.length > 0 && items.length <= 12 &&
+        request.headers().authorization === `Bearer ${accessToken}` && items.every(item => {
+          const grant = fixtures.get(item?.id)?.grant
+          return grant && ctx.authorized.has(item.id) && item.version === grant.version && item.revision === grant.revision
+        })
+      if (!valid) {
+        ctx.failures.push(`${ctx.device}: invalid or unauthorized local thumbnail batch`)
+        await route.fulfill({ status: 400, contentType: 'application/json', body: '{}' }).catch(() => {})
+        return
+      }
+      const header = Buffer.alloc(items.length * 4)
+      const bodies = items.map((item, index) => {
+        const bytes = fixtures.get(item.id).bytes
+        header.writeUInt32BE(bytes.length, index * 4)
+        return bytes
+      })
+      const body = Buffer.concat([header, ...bodies])
+      const step = ctx.currentStepName
+      const batch = { step, category: 'thumbnailBytes', fileId: null, fulfilled: false, aborted: false, bytes: 0, itemCount: items.length }
+      const logical = items.map(item => ({ step, category: 'thumbnail', fileId: item.id, versioned: true,
+        fulfilled: false, aborted: false, bytes: 0, logical: true, transport: 'batch', listingAuthorized: !ctx.networkAuthorized.has(item.id) }))
+      ctx.requests.push(batch, ...logical)
+      ctx.inFlightThumbs++
+      try {
+        if (config.thumbLatencyMs) await sleep(config.thumbLatencyMs)
+        await route.fulfill({ status: 200, contentType: 'application/octet-stream',
+          headers: { 'Cache-Control': 'private, no-store', 'Content-Length': String(body.length) }, body })
+        batch.fulfilled = true; batch.bytes = body.length
+        for (const [index, record] of logical.entries()) { record.fulfilled = true; record.bytes = bodies[index].length }
+      } catch {
+        batch.aborted = true
+        for (const record of logical) record.aborted = true
+      } finally { ctx.inFlightThumbs-- }
+      return
+    }
     const thumbMatch = path.match(/^\/files\/([^/]+)\/thumbnail$/)
     if (thumbMatch) {
       const record = {
         step: ctx.currentStepName, category: 'thumbnail', fileId: decodeURIComponent(thumbMatch[1]),
-        versioned: direct || url.searchParams.has('v'), fulfilled: false, aborted: false, bytes: 0,
+        versioned: url.searchParams.has('v'), fulfilled: false, aborted: false, bytes: 0, transport: 'individual',
       }
       ctx.requests.push(record)
+      ctx.failures.push(`${ctx.device}: unexpected individual thumbnail delivery for ${record.fileId}`)
+      const bytes = fixtures.get(record.fileId)?.bytes ?? IMAGE_BYTES
       ctx.inFlightThumbs++
       try {
         if (config.thumbLatencyMs) await sleep(config.thumbLatencyMs)
         await route.fulfill({
           status: 200, contentType: 'image/webp',
-          headers: { 'Access-Control-Allow-Origin': ctx.origin, 'Cache-Control': 'private, no-store', 'Content-Length': String(IMAGE_BYTES.length) },
-          body: IMAGE_BYTES,
+          headers: { 'Access-Control-Allow-Origin': ctx.origin, 'Cache-Control': 'private, no-store', 'Content-Length': String(bytes.length) },
+          body: bytes,
         })
         record.fulfilled = true
-        record.bytes = IMAGE_BYTES.length
+        record.bytes = bytes.length
       } catch {
         record.aborted = true
       } finally {
@@ -465,7 +568,7 @@ async function waitVisible(page, scope, timeoutMs = TIMEOUT_MS) {
         return requestAnimationFrame(check)
       }
       const all = [...root.querySelectorAll('.private-thumbnail')]
-      const visible = all.filter(element => {
+      const isVisible = element => {
         const rect = element.getBoundingClientRect()
         if (!(rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth)) return false
         let left = Math.max(rect.left, 0)
@@ -480,7 +583,9 @@ async function waitVisible(page, scope, timeoutMs = TIMEOUT_MS) {
           if (style.overflowY !== 'visible') { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom) }
         }
         return right - left > 0 && bottom - top > 0
-      })
+      }
+      const visible = all.filter(isVisible)
+      const missing = scope === '.gallery' ? [...root.querySelectorAll('.gallery-item[data-gallery-item]')].filter(item => isVisible(item) && !item.querySelector('.private-thumbnail')).length : 0
       const ready = visible.filter(element => {
         const image = element.querySelector('img')
         return element.dataset.ready === 'true' || Boolean(image?.complete && image.naturalWidth > 0)
@@ -491,11 +596,11 @@ async function waitVisible(page, scope, timeoutMs = TIMEOUT_MS) {
           firstRowMs = Math.round(window.__bench.elapsed())
         }
       }
-      if (visible.length > 0 && ready.length === visible.length) {
-        return done({ ok: true, firstRowMs, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, total: all.length })
+      if (visible.length > 0 && ready.length === visible.length && missing === 0) {
+        return done({ ok: true, firstRowMs, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, missing, total: all.length })
       }
       if (performance.now() > deadline) {
-        return done({ ok: false, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, total: all.length, reason: 'not-ready' })
+        return done({ ok: false, ms: window.__bench.elapsed(), visible: visible.length, ready: ready.length, missing, total: all.length, reason: missing ? 'missing-tiles' : 'not-ready' })
       }
       requestAnimationFrame(check)
     }
@@ -512,9 +617,13 @@ async function snapshot(ctx, page, step, readyCheck) {
   const samples = await page.evaluate(name => window.__bench.takeSamples(name), step.name)
   const urlStats = await page.evaluate(() => window.__bench.urlStats())
   const uniqueIds = new Set(thumbs.map(request => request.fileId))
+  const delivered = thumbs.filter(request => request.fulfilled)
+  const repeatDeliveries = delivered.filter(request => step.seenBefore.has(request.fileId)).length
+  const duplicateDeliveries = delivered.length - new Set(delivered.map(request => request.fileId)).size
+  const batches = requests.filter(request => request.category === 'thumbnailBytes')
   const repeatRequests = thumbs.filter(request => step.seenBefore.has(request.fileId)).length
   const categories = {}
-  for (const request of requests) categories[request.category] = (categories[request.category] ?? 0) + 1
+  for (const request of requests.filter(request => !request.logical)) categories[request.category] = (categories[request.category] ?? 0) + 1
   return {
     name: step.name,
     visibleReadyMs: readyCheck ? round(readyCheck.ms) : null,
@@ -529,12 +638,15 @@ async function snapshot(ctx, page, step, readyCheck) {
       repeatRequests,
       newRequests: thumbs.length - repeatRequests,
       withinStepDuplicates: thumbs.length - uniqueIds.size,
+      repeatDeliveries, duplicateDeliveries, listingGrantDeliveries: delivered.filter(request => request.listingAuthorized).length,
+      batchRequests: batches.length, batchBytes: batches.reduce((sum, request) => sum + (request.fulfilled ? request.bytes : 0), 0),
+      individualRequests: thumbs.filter(request => request.transport === 'individual').length,
       versionedRequests: thumbs.filter(request => request.versioned).length,
       unversionedRequests: thumbs.filter(request => !request.versioned).length,
       nonMediaRequests: thumbs.filter(request => nonMediaIds.has(request.fileId)).length,
     },
     apiRequests: {
-      total: requests.length,
+      total: requests.filter(request => !request.logical).length,
       byCategory: categories,
       galleryPages: ctx.galleryPages - step.galleryPagesBefore,
     },
@@ -558,7 +670,7 @@ async function beginStep(ctx, page, name) {
   return {
     name, nodeStart: performance.now(), requestIndex: ctx.requests.length,
     galleryPagesBefore: ctx.galleryPages,
-    seenBefore: new Set(ctx.requests.filter(request => request.category === 'thumbnail').map(request => request.fileId)),
+    seenBefore: new Set(ctx.requests.filter(request => request.category === 'thumbnail' && request.fulfilled).map(request => request.fileId)),
     urlBefore,
   }
 }
@@ -651,13 +763,14 @@ async function runDevice(browser, device, origin) {
   await context.addInitScript(instrumentation, { sessionId, user: owner })
   const ctx = {
     device: device.name, origin, currentStepName: 'gallery_initial',
-    inFlightThumbs: 0, galleryPages: 0, requests: [], steps: [],
-    leaveCheckpoints: [], failures: [], externalRequests: [], unmockedEndpoints: new Set(),
+    inFlightThumbs: 0, galleryPages: 0, requests: [], steps: [], authorized: new Set(), networkAuthorized: new Set(),
+    leaveCheckpoints: [], failures: [], externalRequests: [], externalViolations: new Set(), redirects: 0, unmockedEndpoints: new Set(),
   }
   await routeContext(context, ctx)
   const page = await context.newPage()
   page.setDefaultTimeout(TIMEOUT_MS)
   const pageErrors = []
+  page.on('response', response => { if ([301, 302, 303, 307, 308].includes(response.status())) ctx.redirects++ })
   page.on('pageerror', error => pageErrors.push(String(error?.message ?? error).slice(0, 300)))
   const consoleErrors = []
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 300)) })
@@ -714,8 +827,8 @@ async function runDevice(browser, device, origin) {
       action: () => page.reload({ waitUntil: 'domcontentloaded' }),
       scope: '.gallery',
     })
-    if (initial.apiRequests.byCategory.authorization && (refresh.thumbnailRequests.initiated || !refresh.apiRequests.byCategory.authorization)) {
-      ctx.failures.push(device.name + ': hard refresh must reauthorize without image transfers')
+    if (refresh.thumbnailRequests.fulfilled || !refresh.apiRequests.galleryPages) {
+      ctx.failures.push(device.name + ': hard refresh must use listing authorization and cached images without transfers')
     }
     await runStep(ctx, page, 'preview_open', {
       action: () => page.evaluate(() => document.querySelector('.gallery-item .gallery-open').click()),
@@ -765,9 +878,18 @@ async function runDevice(browser, device, origin) {
     if (afterLogout.activeCount || afterLogout.created !== afterLogout.revoked) {
       ctx.failures.push(`${device.name}: ${afterLogout.activeCount} object URLs retained after logout`)
     }
+    if (!initial.apiRequests.galleryPages || !initial.thumbnailRequests.listingGrantDeliveries || !initial.thumbnailRequests.batchRequests) {
+      ctx.failures.push(`${device.name}: cold Gallery did not deliver listed thumbnails through binary batches`)
+    }
+    for (const origin of ctx.externalViolations) ctx.failures.push(`${device.name}: unexpected external or redirect request to ${origin}`)
+    if (ctx.redirects) ctx.failures.push(`${device.name}: observed ${ctx.redirects} redirect response(s)`)
     for (const endpoint of ctx.unmockedEndpoints) ctx.failures.push(`${device.name}: unmocked API endpoint ${endpoint}`)
     for (const error of pageErrors) ctx.failures.push(`${device.name}: page error: ${error}`)
     for (const step of ctx.steps) {
+      if (/^(remount_\d+|scroll_back|hard_refresh)$/.test(step.name) && step.thumbnailRequests.repeatDeliveries) {
+        ctx.failures.push(`${device.name}: ${step.name} delivered ${step.thumbnailRequests.repeatDeliveries} already-warmed thumbnail(s)`)
+      }
+      if (step.thumbnailRequests.duplicateDeliveries) ctx.failures.push(`${device.name}: ${step.name} delivered ${step.thumbnailRequests.duplicateDeliveries} duplicate thumbnail(s)`)
       if (step.thumbnailRequests.nonMediaRequests > 0) {
         ctx.failures.push(`${device.name}: ${step.name} requested thumbnails for ${step.thumbnailRequests.nonMediaRequests} non-media file(s)`)
       }
@@ -797,7 +919,9 @@ function aggregateThumbs(steps) {
   const sum = key => steps.reduce((total, step) => total + step.thumbnailRequests[key], 0)
   return {
     initiated: sum('initiated'), fulfilled: sum('fulfilled'), aborted: sum('aborted'),
-    bytes: sum('bytes'),
+    bytes: sum('bytes'), batchRequests: sum('batchRequests'), batchBytes: sum('batchBytes'),
+    individualRequests: sum('individualRequests'), repeatDeliveries: sum('repeatDeliveries'), duplicateDeliveries: sum('duplicateDeliveries'),
+    listingGrantDeliveries: sum('listingGrantDeliveries'),
     repeatRequests: sum('repeatRequests'), newRequests: sum('newRequests'),
     versionedRequests: sum('versionedRequests'), unversionedRequests: sum('unversionedRequests'),
     nonMediaRequests: sum('nonMediaRequests'),
@@ -904,7 +1028,7 @@ function printSummary(report) {
     lines.push(`  preview strip init=${s.previewStrip?.initiated ?? 0} repeat=${s.previewStrip?.repeatRequests ?? 0}`)
     if (s.filesView) lines.push(`  files view init=${s.filesView.initiated} repeat=${s.filesView.repeatRequests} ready=${s.filesView.visibleReadyMs}ms`)
     lines.push(`  load more pages=${s.pagination.pages} feedPages=${s.pagination.galleryPages} init=${s.pagination.thumbnailRequests.initiated} tile p50/p95=${pct(s.pagination.tileReadyMs)}`)
-    lines.push(`  network thumb init=${s.thumbnailNetwork.initiated} repeat=${s.thumbnailNetwork.repeatRequests} bytes=${s.thumbnailNetwork.bytes} versioned=${s.thumbnailNetwork.versionedRequests}/${s.thumbnailNetwork.initiated}`)
+    lines.push(`  network thumb init=${s.thumbnailNetwork.initiated} repeat=${s.thumbnailNetwork.repeatRequests} bytes=${s.thumbnailNetwork.bytes} batches=${s.thumbnailNetwork.batchRequests} wireBytes=${s.thumbnailNetwork.batchBytes} listingGrants=${s.thumbnailNetwork.listingGrantDeliveries} versioned=${s.thumbnailNetwork.versionedRequests}/${s.thumbnailNetwork.initiated}`)
     lines.push(`  urlMemory active=${s.urlMemory.activeCount} bytes=${s.urlMemory.activeBytes} peakCount=${s.urlMemory.peakCount} created=${s.urlMemory.created} revoked=${s.urlMemory.revoked} maxAfterLeave=${s.urlMemory.maxActiveAfterLeave}`)
     lines.push(`  cache versioned=${s.cacheEligibility.thumbnailPathsVersioned} nonMediaReq=${s.cacheEligibility.nonMediaThumbnailRequests} remountRepeat=${s.cacheEligibility.remountRepeatRequests} scrollBackRepeat=${s.cacheEligibility.scrollBackRepeatRequests}`)
     if (device.blockedExternalRequests?.length) lines.push(`  blockedExternal=${device.blockedExternalRequests.join(', ')}`)
@@ -933,29 +1057,32 @@ async function main() {
       isMobile: true, hasTouch: true, includeFiles: false,
     })
   }
-  const report = {
-    schemaVersion: 1,
-    generatedAt: new Date().toISOString(),
-    config: {
-      items: config.items, remounts: config.remounts, loadMorePages: config.loadMorePages,
-      thumbLatencyMs: config.thumbLatencyMs, galleryApiLatencyMs: GALLERY_API_LATENCY_MS,
-      settleMs: SETTLE_MS, scrollAwayPx: SCROLL_AWAY_PX,
-      mockCacheControl: 'private, no-store', mockImageBytes: IMAGE_BYTES.length,
-      mockAuth: 'JWT-shaped future-exp access token, refresh token and stored user; no real credentials',
-    },
-    build: { distDir: config.distDir, ...distStats(config.distDir) },
-    environment: {
-      bun: Bun.version,
-      platform: `${platform()} ${release()} ${arch()}`,
-      cpuCount: cpus().length,
-      totalMemoryBytes: totalmem(),
-      browserVersion: browser.version(),
-      chromeExecutable: chromePath ?? 'playwright-bundled',
-    },
-    devices: {},
-    failures: [],
-  }
+  let report
   try {
+    const images = await fixtureImages(browser)
+    initializeFixtures(images)
+    report = {
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      config: {
+        items: config.items, remounts: config.remounts, loadMorePages: config.loadMorePages,
+        thumbLatencyMs: config.thumbLatencyMs, galleryApiLatencyMs: GALLERY_API_LATENCY_MS,
+        settleMs: SETTLE_MS, scrollAwayPx: SCROLL_AWAY_PX,
+        mockCacheControl: 'private, no-store', mockImageBytes: images[0].length,
+        mockAuth: 'JWT-shaped future-exp access token, refresh token and stored user; no real credentials',
+      },
+      build: { distDir: config.distDir, ...distStats(config.distDir) },
+      environment: {
+        bun: Bun.version,
+        platform: `${platform()} ${release()} ${arch()}`,
+        cpuCount: cpus().length,
+        totalMemoryBytes: totalmem(),
+        browserVersion: browser.version(),
+        chromeExecutable: chromePath ?? 'playwright-bundled',
+      },
+      devices: {},
+      failures: [],
+    }
     if (args['check-storage']) {
       const { checkStorage } = await import('./thumbnail-storage.mjs')
       await checkStorage(browser, IMAGE_BYTES)

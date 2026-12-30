@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse } from 'node:http'
+import { startThumbnailReplicas } from './modules/thumbnail-replicas/runtime.js'
 import { startExpirySweep } from './modules/uploads/upload-expiry.js'
 import { app, initializeExtensions, startExtensions } from './app.js'
 import { env } from './config/env.js'
@@ -33,6 +34,8 @@ server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 async function listen() {
   if (env.TRUSTED_COMPRESSION_WORKER_ID === undefined) throw new Error('Missing trusted compression worker ID')
   await initializeExtensions()
+  const stopReplicas = await startThumbnailReplicas()
+  server.once('close', stopReplicas)
   server.listen({ port: env.APP_PORT, host: env.APP_HOST }, () => {
     startExpirySweep()
     process.stdout.write(`Backend listening on port ${env.APP_PORT}\n`)

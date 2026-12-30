@@ -15,6 +15,7 @@ import {
   resolveFileListLimit,
 } from './file-route-listing-query.js'
 import { fileSearch } from './search.js'
+import { galleryResidentGrants } from '../media/thumbnail-batch.js'
 
 const FILE_PAGE_INCLUDE = {
   connectedAccount: { select: { id: true, email: true, provider: true } },
@@ -88,6 +89,7 @@ function fileResponse(file: FilePageRow, { search, presentation }: { search: Fil
 
 async function formatFileListResponse(input: {
   userId: string
+  sessionId: string
   rows: FilePageRow[]
   total: number | undefined
   counts: FolderCount[] | undefined
@@ -97,7 +99,10 @@ async function formatFileListResponse(input: {
 }) {
   const { rows, limit, search } = input
   const page = limit === undefined ? rows : rows.slice(0, limit)
-  const presentations = await ownerPresentations(input.userId, page)
+  const [presentations, thumbnailGrants] = await Promise.all([
+    ownerPresentations(input.userId, page),
+    galleryResidentGrants({ userId: input.userId, sessionId: input.sessionId }, page.map(file => file.id)),
+  ])
   const files = page.map((file) => fileResponse(file, { search, presentation: presentations.get(file.id) }))
   const pagination =
     input.pageNumber !== undefined
@@ -118,7 +123,7 @@ async function formatFileListResponse(input: {
             ),
           ),
         }
-  return { files, ...pagination, ...folderCounts }
+  return { files, ...pagination, ...folderCounts, thumbnailGrants }
 }
 
 export async function listFiles(req: AuthRequest, res: Response) {
@@ -138,7 +143,7 @@ export async function listFiles(req: AuthRequest, res: Response) {
       loadNumberedPage({ where, query, requestedPage: query.page }),
       loadFolderCounts(userId, query),
     ])
-    return res.json(await formatFileListResponse({ userId, rows, total, counts, search, limit: undefined, pageNumber: page }))
+    return res.json(await formatFileListResponse({ userId, sessionId: authenticatedUser(req).sessionId, rows, total, counts, search, limit: undefined, pageNumber: page }))
   }
   const limit = resolveFileListLimit(query)
   const pageWhere = await buildFileListCursorWhere({ where, query })
@@ -149,5 +154,5 @@ export async function listFiles(req: AuthRequest, res: Response) {
     })
   }
   const { rows, total, counts } = await loadFilePage({ userId, query, where, pageWhere, limit })
-  return res.json(await formatFileListResponse({ userId, rows, total, counts, search, limit }))
+  return res.json(await formatFileListResponse({ userId, sessionId: authenticatedUser(req).sessionId, rows, total, counts, search, limit }))
 }

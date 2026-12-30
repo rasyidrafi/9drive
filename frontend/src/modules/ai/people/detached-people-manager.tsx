@@ -49,7 +49,7 @@ function useSavedNameDeletion({ reload, onChange }: { reload: () => void; onChan
       setNotice('')
       await peopleApi.deleteDetached({ identityId: target.identity.id, revision: target.revision, signal })
       if (signal.aborted) return
-      discardPeopleThumbnails()
+      discardPeopleThumbnails([])
       onChange()
       setNotice('Saved name deleted.')
     } catch (error) {

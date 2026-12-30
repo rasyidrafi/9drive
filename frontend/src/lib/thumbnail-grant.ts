@@ -1,5 +1,6 @@
 import { requestThumbnail } from './api'
 import { readBrowserArtifact, sha256, type BrowserArtifact } from './browser-artifact'
+import { createThumbnailBinaryBatch } from './thumbnail-binary-batch'
 import { fitsProfile } from './thumbnail-cache-resource'
 import { saveThumbnail, storedThumbnail, thumbnailBinding, type ThumbnailIndex } from './thumbnail-database'
 import { canReuseSession } from './thumbnail-policy'
@@ -12,9 +13,10 @@ const edge = 384
 const rateLimited = 429
 
 type ApprovedCover = { id: string; version: string; state: 'ready'; revision: string; bytes: number; digest: string } &
-  ({ cached: true } | BrowserArtifact)
+  ({ cached: true } | { local: true } | BrowserArtifact)
 export type ThumbnailGrant = ApprovedCover | { id: string; state: 'denied'; stale?: boolean } | { id: string; version: string; state: 'resolve' }
 type ReadContext = { binding: string; snapshot?: ThumbnailIndex }
+const localBytes = createThumbnailBinaryBatch<{ id: string; version: string; revision: string }>('/files/batch/thumbnail-bytes')
 const counts = { persistentHits: 0, directReads: 0, individualReads: 0, invalidEntries: 0 }
 
 export function thumbnailReadStats() { return { ...counts } }
@@ -30,7 +32,7 @@ async function validCover(blob: Blob, cover: ApprovedCover) {
 }
 
 async function cachedBlob(cover: ApprovedCover, context: ReadContext) {
-  if (!('cached' in cover) || !context.snapshot) return
+  if (!context.snapshot || context.snapshot.revisions.get(cover.id) !== cover.revision) return
   const blob = await storedThumbnail(context.snapshot, cover)
   if (blob && await validCover(blob, cover).catch(() => false)) {
     counts.persistentHits++
@@ -65,7 +67,13 @@ function networkRead(cover: ApprovedCover, { binding, snapshot }: ReadContext) {
   const path = `/files/${encodeURIComponent(cover.id)}/thumbnail?v=${cover.version}`
   return async (_key: string, signal: AbortSignal) => {
     if (binding !== thumbnailBinding()) throw new DOMException('Session changed', 'AbortError')
-    const blob = await readDirect(cover, signal)
+    let blob: Blob | undefined
+    if ('local' in cover) {
+      blob = await localBytes.request({ value: { id: cover.id, version: cover.version, revision: cover.revision },
+        key: JSON.stringify([cover.id, cover.version, cover.revision, cover.bytes, cover.digest]),
+        binding, bytes: cover.bytes, signal })
+      if (blob && !await validCover(blob, cover)) throw new Error('Invalid local thumbnail')
+    } else blob = await readDirect(cover, signal)
     signal.throwIfAborted()
     // WHY: 403, 404, 412 and failed CORS or digest checks require a fresh authorized inspection.
     const result = blob ? { blob, retryAfter: null } : await checkedFallback(cover, { signal, path })

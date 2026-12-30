@@ -40,6 +40,14 @@ function signedRequest({ url, ifMatch }: BrowserArtifact) {
   return { target, headers }
 }
 
+export function isPinnedBrowserArtifact(value: unknown): value is BrowserArtifact {
+  if (!isBrowserArtifact(value)) return false
+  try {
+    signedRequest(value)
+    return true
+  } catch { return false }
+}
+
 async function boundedBody(response: Response, bytes: number) {
   const reader = response.body?.getReader()
   if (!reader) throw new Error(INVALID_ARTIFACT)

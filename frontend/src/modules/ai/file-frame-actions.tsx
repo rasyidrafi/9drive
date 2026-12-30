@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { apiFetch } from '@/lib/api'
-import { refreshPeopleThumbnails } from './people/thumbnail'
 import { discardPeopleThumbnails } from '@/lib/thumbnail-session'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -14,8 +13,7 @@ export async function saveFrameEdit(target: FrameTarget, action: Edit): Promise<
   await apiFetch(`${root}/faces/${encodeURIComponent(target.id)}/frame-action`, {
     method: 'POST', body: JSON.stringify({ revision: target.revision, frameIndex: target.frameIndex, action }),
   })
-  discardPeopleThumbnails()
-  refreshPeopleThumbnails()
+  discardPeopleThumbnails([target.id])
 }
 
 type ModalProps = { target: FrameTarget; onClose: () => void; onDone: () => void }

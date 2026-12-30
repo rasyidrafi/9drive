@@ -7,6 +7,14 @@ const id = 'a'.repeat(64)
 const faceReads: any[] = []
 const actions: any[] = []
 const revisions: number[] = []
+const grantRequests: any[] = []
+let pageItems: any[] = []
+let pagePerson: any = null
+let pageFiles: { id: string }[] | undefined
+const galleryRequests: any[] = []
+let faceStarted: (() => void) | undefined
+let faceGate: Promise<void> | undefined
+let galleryStarted: (() => void) | undefined
 
 mock.module('../../src/config/prisma.js', () => ({
   prisma: {
@@ -18,7 +26,7 @@ mock.module('../../src/config/prisma.js', () => ({
 mock.module('../../src/middleware/auth.middleware.js', () => ({
   requireAuth: (_req: unknown, _res: unknown, next: () => void) => next(),
   requireAdmin: (_req: unknown, _res: unknown, next: () => void) => next(),
-  authenticatedUser: () => ({ id: ownerId }),
+  authenticatedUser: () => ({ id: ownerId, sessionId: 'session' }),
 }))
 mock.module('../../src/middleware/private-response.middleware.js', () => ({
   privateResponse: () => (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -29,10 +37,20 @@ mock.module('../../src/modules/ai/people-repository.js', () => ({
   locked: () => new Error('locked'),
   writer: async () => ({ enabled: true, indexing: true }),
 }))
-mock.module('../../src/modules/ai/people-thumbnail-cache.js', () => ({
-  peopleThumbnailCache: { getForFace: async () => Buffer.alloc(0), getReadyForFace: async () => null },
+mock.module('../../src/modules/ai/people-thumbnail-routes.js', () => ({
+  registerPeopleThumbnailRoutes: () => undefined,
+  residentPeopleGrants: async (_scope: unknown, items: unknown) => { grantRequests.push(items); faceStarted?.(); await faceGate; return [] },
+  currentPeopleAccess: async () => [], currentPeoplePublications: async () => ({ covers: [], access: [] }),
 }))
-mock.module('../../src/modules/ai/people-thumbnail-delivery.js', () => ({ deliverPeopleThumbnail: () => undefined }))
+mock.module('../../src/modules/media/thumbnail-batch.js', () => ({
+  galleryResidentGrants: async (scope: unknown, ids: string[]) => {
+    galleryRequests.push({ scope, ids }); galleryStarted?.()
+    return ids.includes('eligible') ? [{ id: 'eligible', state: 'ready', local: true }] : []
+  },
+}))
+mock.module('../../src/modules/ai/people-thumbnail-cache.js', () => ({
+  peopleThumbnailCache: { getForFace: async () => Buffer.alloc(0) },
+}))
 mock.module('../../src/modules/ai/people-thumbnail-hints.js', () => ({ hintVisibleCovers: () => undefined }))
 mock.module('../../src/modules/ai/people/frame-actions.js', () => ({
   editFrameFace: async () => null,
@@ -50,7 +68,7 @@ mock.module('../../src/modules/ai/people/link-preview.js', () => ({ previewLink:
 mock.module('../../src/modules/ai/people/read.js', () => ({
   readFacesPage: async (_tx: unknown, options: unknown) => {
     faceReads.push(options)
-    return { revision: 7, total: 0, person: null, items: [] }
+    return { revision: 7, total: 0, person: pagePerson, items: pageItems, ...(pageFiles === undefined ? {} : { files: pageFiles }) }
   },
   readPeoplePage: async () => ({ revision: 7, total: 0, items: [] }),
 }))
@@ -88,4 +106,42 @@ test('the shared faces and actions routes forward ignored views and dispositions
   }
   assert.deepEqual(actions, [{ type: 'ignore', ids: [id] }, { type: 'restore', ids: [id] }])
   assert.deepEqual(revisions, [1, 1])
+})
+
+test('face listings include person and suggested covers in the resident grant candidates', async () => {
+  const personCover = 'b'.repeat(64)
+  const suggested = 'c'.repeat(64)
+  const alternative = 'd'.repeat(64)
+  pagePerson = { coverId: personCover }
+  pageItems = [{ id, ignored: true, suggestion: { coverId: suggested }, alternative: { coverId: alternative } }]
+  const response = await fetch(`${base}/faces?view=ignored&offset=0&limit=5`)
+  assert.equal(response.status, 200)
+  assert.deepEqual(grantRequests.at(-1), [{ id: personCover }, { id, ignored: true }, { id: suggested }, { id: alternative }])
+})
+
+test('album responses authorize only returned file IDs, separately and in parallel with face grants', async () => {
+  pagePerson = null
+  pageItems = [{ id, ignored: false, suggestion: null, alternative: null }]
+  pageFiles = [{ id: 'eligible' }, { id: 'missing' }]
+  let firstStarted = false
+  let secondStarted = false
+  let releaseFace: (() => void) | undefined
+  faceGate = new Promise(resolve => { releaseFace = resolve })
+  faceStarted = () => { firstStarted = true }
+  galleryStarted = () => { secondStarted = firstStarted; releaseFace?.() }
+  const response = await fetch(`${base}/faces?view=person&personId=11111111-1111-4111-8111-111111111111&offset=0&limit=5`, { signal: AbortSignal.timeout(3000) })
+  assert.equal(response.status, 200)
+  const body = await response.json() as any
+  assert.deepEqual(galleryRequests.at(-1), { scope: { userId: ownerId, sessionId: 'session' }, ids: ['eligible', 'missing'] })
+  assert.deepEqual(body.fileThumbnailGrants, [{ id: 'eligible', state: 'ready', local: true }])
+  assert.equal(body.thumbnailGrants, undefined)
+  assert.equal(secondStarted, true)
+  const count = galleryRequests.length
+  faceGate = undefined
+  pageFiles = [{ id: 'eligible' }]
+  const review = await fetch(`${base}/faces?view=review&offset=0&limit=5`)
+  assert.equal((await review.json() as any).fileThumbnailGrants, undefined)
+  assert.equal(galleryRequests.length, count)
+  faceStarted = undefined
+  galleryStarted = undefined
 })

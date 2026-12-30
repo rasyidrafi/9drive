@@ -56,6 +56,7 @@ function mockPeopleFetch(status = baseStatus, detailFaces = [], ignoredTotal = 0
   spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
     const url = String(input)
     requests.push(url)
+    if (url.endsWith('/access')) return Response.json({ enabled: status.enabled, indexing: status.indexing })
     if (url.includes('/status')) return Response.json(status)
     if (url.endsWith('/profiles')) return Response.json({ profiles: ['a', 's'].map(model => ({ id: `model-${model}`, task: 'face.analysis',
       label: `Face ${model.toUpperCase()}`, modelId: model, modelRevision: 'revision-1', dimension: 512, peoplePolicy: 'grouping',
@@ -410,6 +411,7 @@ for (const detail of [false, true]) test(`cold People ${detail ? 'album' : 'list
   spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = String(input)
     calls.push(url)
+    if (url.endsWith('/access')) return Response.json({ enabled: true, indexing: true })
     if (url.endsWith('/status')) return status.promise
     if (url.endsWith('/profiles')) return profiles.promise
     return content.promise
@@ -459,9 +461,9 @@ for (const detail of [false, true]) test(`cold People ${detail ? 'album' : 'list
   await act(async () => changeAccess('available'))
   await waitFor(() => calls.some(url => url.endsWith('/status')), 'the lazy route starts its status request')
   assertStillLoading()
-  await act(async () => status.resolve(Response.json(baseStatus)))
   const endpoint = detail ? '/faces?' : '/people?'
-  await waitFor(() => calls.some(url => url.includes(endpoint)), 'the first collection request is pending')
+  await waitFor(() => calls.some(url => url.includes(endpoint)), 'the first collection request is pending while health is blocked')
+  await act(async () => status.resolve(Response.json(baseStatus)))
   assertStillLoading()
   await act(async () => content.resolve(Response.json(detail
     ? { items: [], files: [], total: 0, frameTotal: 0, revision: 3, person: ada }

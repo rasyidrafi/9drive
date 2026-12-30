@@ -463,10 +463,10 @@ test('albumId is scoped to albums owned by the caller', async () => {
   assert.deepEqual(await walkAll({ albumId: 'mine', limit: '1' }), ['f1', 'f2'])
 
   // Foreign and missing albums leak nothing: an empty page, not an error.
-  assert.deepEqual((await call({ albumId: 'theirs' })).body, { files: [], nextCursor: null })
-  assert.deepEqual((await call({ albumId: 'no-such-album' })).body, { files: [], nextCursor: null })
+  assert.deepEqual((await call({ albumId: 'theirs' })).body, { files: [], nextCursor: null, thumbnailGrants: [] })
+  assert.deepEqual((await call({ albumId: 'no-such-album' })).body, { files: [], nextCursor: null, thumbnailGrants: [] })
   // An injection-shaped album id is bound as a value, never interpolated.
-  assert.deepEqual((await call({ albumId: "mine' OR '1'='1" })).body, { files: [], nextCursor: null })
+  assert.deepEqual((await call({ albumId: "mine' OR '1'='1" })).body, { files: [], nextCursor: null, thumbnailGrants: [] })
   assert.doesNotMatch(lastSql().sql, /OR '1'='1/)
   assert.ok(lastSql().values.includes("mine' OR '1'='1"))
 })

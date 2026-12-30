@@ -13,7 +13,7 @@ const DIMENSION_MASK = 0x3fff
 
 type WebpSize = { width: number; height: number; animated: boolean }
 
-function readWebpDimensions(chunk: Buffer, type: string): WebpSize | null {
+export function readWebpDimensions(chunk: Buffer, type: string): WebpSize | null {
   switch (type) {
     case 'VP8X':
       if (chunk.length < VP8X.headerBytes) return null
