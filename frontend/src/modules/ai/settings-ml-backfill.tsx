@@ -34,6 +34,7 @@ function TaskSelect({ form, unavailable }: { form: BackfillForm; unavailable: bo
   const task = view.selected?.task
   const disabled = unavailable || view.progress.target !== null
   return <>
+    {view.selected && <p className="ai-feature-status" data-online={view.selected.counts.online > 0} role="status">{view.selected.counts.online} online</p>}
     <div className="w-56 max-w-full">
       <label className="storage-field">
         <span className="sr-only">Task</span>
@@ -43,7 +44,6 @@ function TaskSelect({ form, unavailable }: { form: BackfillForm; unavailable: bo
         </select>
       </label>
     </div>
-    {view.selected && <p className="ai-feature-status" data-online={view.selected.counts.online > 0} role="status">{view.selected.counts.online} online</p>}
   </>
 }
 

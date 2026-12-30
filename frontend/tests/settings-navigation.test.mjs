@@ -18,6 +18,9 @@ import {
   processingTabsFor,
   resolveSettingsSection,
   settingsSectionHash,
+  thumbnailsHash,
+  thumbnailsTabForHash,
+  thumbnailsTabs,
 } from '../src/modules/settings/navigation.ts'
 
 const here = new URL('.', import.meta.url)
@@ -29,7 +32,14 @@ test('canonical sections, processing tabs and admin filters', () => {
   assert.deepEqual([...processingTabs], ['thumbnails', 'compression', 'ai', 'index'])
   assert.equal(processingTabLabels.ai, 'AI features')
   assert.equal(processingTabLabels.index, 'Index & people')
+  assert.deepEqual([...thumbnailsTabs], ['settings', 'history'])
+  assert.equal(thumbnailsHash('settings'), '#processing')
+  assert.equal(thumbnailsHash('history'), '#processing-history')
+  assert.equal(thumbnailsTabForHash('#processing-history'), 'history')
+  assert.equal(thumbnailsTabForHash('#processing'), 'settings')
+  assert.equal(thumbnailsTabForHash('#processing-thumbnails'), 'settings')
   assert.deepEqual(parseSettingsHash('processing'), { section: 'processing', tab: 'thumbnails', filter: 'all' })
+  assert.deepEqual(parseSettingsHash('processing-history'), { section: 'processing', tab: 'thumbnails', filter: 'all' })
   assert.deepEqual(parseSettingsHash('processing-ai'), { section: 'processing', tab: 'ai', filter: 'all' })
   assert.deepEqual(parseSettingsHash('processing/index'), { section: 'processing', tab: 'index', filter: 'all' })
   assert.deepEqual(parseSettingsHash('workers'), { section: 'workers', tab: 'thumbnails', filter: 'all' })

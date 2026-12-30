@@ -178,6 +178,41 @@ export function jobCountEntries(
     .map(({ status, count }) => ({ status, label: jobStatusLabel(status), count }))
 }
 
+// WHY: History pages use the shared frontend pager size.
+export const mediaHistoryPageSize = 40
+
+export const mediaJobStatuses = ['queued', 'leased', 'completed', 'failed', 'superseded'] as const
+export type MediaJobStatus = (typeof mediaJobStatuses)[number]
+
+export type MediaHistoryPage = {
+  jobs: MediaJob[]
+  total: number
+  page: number
+  counts: Record<string, number>
+}
+
+export type FaceThumbnail = {
+  faceId: string
+  fileId: string
+  fileName: string
+  personName: string | null
+  sizeBytes: string
+  completedAt: string
+}
+
+export type FaceThumbnailsPage = {
+  total: number
+  thumbnails: FaceThumbnail[]
+}
+
+export function mediaJobsPath(options: { page?: number; status?: string; task?: string } = {}): string {
+  const params = new URLSearchParams()
+  if (options.status !== undefined && options.status !== '') params.set('status', options.status)
+  if (options.task !== undefined && options.task !== '') params.set('task', options.task)
+  params.set('page', String(options.page ?? 1))
+  return `/system/media/jobs?${params}`
+}
+
 export function failedMediaJobCount({
   counts,
   jobs,

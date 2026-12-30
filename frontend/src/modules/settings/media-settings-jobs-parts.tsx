@@ -12,7 +12,7 @@ import { mediaTaskLabel } from './media-settings-labels'
 
 type Retry = ReturnType<typeof import('./media-settings-jobs').useRetryFailedJobs>
 
-function MediaJobRow({ job, retry }: { job: MediaJob; retry: Retry }) {
+export function MediaJobRow({ job, retry }: { job: MediaJob; retry: Retry }) {
   const fileName = job.fileName || 'Untitled file'
   return <SettingsJobRow fileId={job.fileId} file={fileName} task={mediaTaskLabel(job.task)} status={jobStatusLabel(job.status)} tone={job.status}>
     <dl className="settings-media-job-meta">

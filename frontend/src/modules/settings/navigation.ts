@@ -30,6 +30,17 @@ export function processingAiTabForHash(rawHash: string): ProcessingAiTab {
   return processingAiTabs.find(tab => processingAiHash(tab) === `#${hash}`) ?? 'settings'
 }
 
+export const thumbnailsTabs = ['settings', 'history'] as const
+export type ThumbnailsTab = (typeof thumbnailsTabs)[number]
+
+export function thumbnailsHash(tab: ThumbnailsTab) {
+  return tab === 'settings' ? '#processing' : '#processing-history'
+}
+
+export function thumbnailsTabForHash(rawHash: string): ThumbnailsTab {
+  return rawHash.replace(/^#/, '').trim() === 'processing-history' ? 'history' : 'settings'
+}
+
 export const compressionTabs = ['settings', 'review', 'history'] as const
 export type CompressionTab = (typeof compressionTabs)[number]
 export function compressionTabLabel(tab: CompressionTab): string {
@@ -131,7 +142,7 @@ function matchesTab(hash: string, { prefix, value }: { prefix: string; value: st
 }
 
 function processingLocation(hash: string): SettingsLocation | null {
-  if (hash === 'processing') return location({ section: 'processing' })
+  if (hash === 'processing' || hash === 'processing-history') return location({ section: 'processing' })
   if (processingAiTabForHash(hash) !== 'settings') return location({ section: 'processing', tab: 'ai' })
   const tab = processingTabs.find((candidate) =>
     matchesTab(hash, { prefix: 'processing', value: candidate }),

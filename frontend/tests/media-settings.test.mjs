@@ -14,6 +14,7 @@ import {
   isRoutingDirty,
   jobCountEntries,
   jobStatusLabel,
+  mediaJobsPath,
   mediaTaskLabels,
   mediaTasks,
   mediaWorkerActionLabel,
@@ -173,6 +174,28 @@ test('CSS is scoped to .settings-media and uses Folio tokens', () => {
   assert.match(css, /var\(--ink\)/)
   assert.match(css, /var\(--line\)/)
   assert.match(css, /@media \(max-width: 760px\)/)
+})
+
+test('history paths carry page, status and task filters', () => {
+  assert.equal(mediaJobsPath(), '/system/media/jobs?page=1')
+  assert.equal(mediaJobsPath({ page: 2, status: 'failed' }), '/system/media/jobs?status=failed&page=2')
+  assert.equal(mediaJobsPath({ page: 3, task: 'video.thumbnail' }), '/system/media/jobs?task=video.thumbnail&page=3')
+  assert.equal(mediaJobsPath({ status: '', task: '' }), '/system/media/jobs?page=1')
+})
+
+test('thumbnails subtabs render History with type and status filters, pager and face section', () => {
+  const html = renderToString(createElement(MemoryRouter, { initialEntries: ['/settings#processing-history'] }, createElement(MediaProcessing)))
+  assert.match(html, /<nav aria-label="Thumbnails"[^>]*>/)
+  assert.match(html, /href="\/settings#processing"/)
+  assert.match(html, /href="\/settings#processing-history"/)
+  assert.match(html, /aria-current="page"[^>]*>History/)
+  assert.match(html, /Thumbnail history/)
+  assert.match(html, /All types/)
+  assert.match(html, /All statuses/)
+  assert.match(html, /aria-label="Thumbnail history pages"/)
+  assert.match(html, /Loading page 1/)
+  assert.match(html, /Face thumbnails/)
+  assert.match(html, /Loading face thumbnails/)
 })
 
 test('all three media panels render without props; Workers adds no second top-level heading', () => {

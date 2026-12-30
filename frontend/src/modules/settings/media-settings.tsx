@@ -2,12 +2,13 @@ import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { useState } from 'react'
 import { ArrowRight, Film, Image as ImageIcon, ScanFace } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { apiFetch } from '@/lib/api'
-import { SettingsFormActions, SettingsRefresh } from './detail'
-import { filteredHash } from './navigation'
+import { SettingsFormActions, SettingsRefresh, SettingsTabs } from './detail'
+import { filteredHash, thumbnailsHash, thumbnailsTabForHash, thumbnailsTabs } from './navigation'
+import { MediaHistory } from './media-settings-history'
 import { WorkerTokenDialog } from './worker-token-dialog'
 import { hasIssuedWorkerToken } from './worker-registration'
 import {
@@ -141,8 +142,11 @@ export function MediaProcessing() {
   const overview = useMediaOverview(loadMediaOverview)
   const automation = useAutomationEditor({ data: overview.data, setData: overview.setData, loading: overview.loading, hasError: overview.error !== '', savePolicy: saveMediaPolicy })
   const backfill = useBackfillAction({ data: overview.data, loading: overview.loading, hasError: overview.error !== '', savingAutomation: automation.saving, refresh: overview.refresh, start: startMediaBackfill })
+  const tab = thumbnailsTabForHash(useLocation().hash)
   return <PanelContent><section id="media-processing" className="storage-stack settings-media" aria-label="Thumbnails">
     <SettingsRefresh scope="processing-thumbnails" busy={overview.loading} disabled={overview.loading} onClick={() => void overview.refresh()} />
+    <SettingsTabs label="Thumbnails" value={tab} items={thumbnailsTabs.map(id => ({ id, label: id === 'history' ? 'History' : 'Settings' }))} href={thumbnailsHash} />
+    <div hidden={tab !== 'settings'}>
     {overview.loading && overview.data === null && <ProcessingLoading />}
     <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
     {overview.data && <div className="thumbnail-settings" aria-busy={overview.loading}>
@@ -177,5 +181,9 @@ export function MediaProcessing() {
       <StorageNotice feedback={backfill.feedback} />
       <MediaStorageCacheSection data={overview.data} />
     </div>}
+    </div>
+    <div hidden={tab !== 'history'}>
+      <MediaHistory active={tab === 'history'} />
+    </div>
   </section></PanelContent>
 }

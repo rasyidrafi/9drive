@@ -34,6 +34,7 @@ const upsertCalls: Row[] = []
 const transactions: Row[] = []
 const rawQueries: string[] = []
 const faceBytes = new Map<string, bigint>()
+const faceThumbnails: Row[] = []
 const { installPeopleThumbnails } = require('../src/modules/media/people-thumbnails.js') as typeof import('../src/modules/media/people-thumbnails.js')
 let wakeCount = 0
 
@@ -148,7 +149,7 @@ Reflect.set(prisma.registeredWorker, 'create', async ({ data, select }: Row) => 
 
 Reflect.set(prisma.mediaJob, 'groupBy', async ({ where, _count, _sum }: Row) => {
   assert.deepEqual(_count, { _all: true })
-  assert.deepEqual(_sum, { outputBytes: true })
+  if (_sum) assert.deepEqual(_sum, { outputBytes: true })
   const grouped = new Map<string, { count: number; bytes: number | null }>()
   for (const row of jobs.values()) {
     if (!matches(row, where)) continue
@@ -164,16 +165,31 @@ Reflect.set(prisma.mediaJob, 'groupBy', async ({ where, _count, _sum }: Row) => 
   }))
 })
 
-Reflect.set(prisma.mediaJob, 'findMany', async ({ where, select, orderBy, take }: Row) => {
+Reflect.set(prisma.mediaJob, 'findMany', async ({ where, select, orderBy, take, skip }: Row) => {
   let rows = [...jobs.values()].filter(row => matches(row, where))
   if (orderBy?.[0]?.updatedAt === 'desc') {
     rows = rows.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || b.id.localeCompare(a.id))
   }
-  if (typeof take === 'number') rows = rows.slice(0, take)
+  const offset = typeof skip === 'number' ? skip : 0
+  rows = typeof take === 'number' ? rows.slice(offset, offset + take) : rows.slice(offset)
   return rows.map(row => pick(row, select))
 })
 
-Reflect.set(prisma, '$queryRaw', async (_sql: TemplateStringsArray, faceUserId: string, mediaUserId: string) => {
+Reflect.set(prisma.mediaJob, 'count', async ({ where }: Row) =>
+  [...jobs.values()].filter(row => matches(row, where)).length)
+
+Reflect.set(prisma, '$queryRaw', async (_sql: TemplateStringsArray, ...params: unknown[]) => {
+  const sql = _sql.join('?')
+  if (sql.includes('ai_people_thumbnails') && (sql.includes('completed_at') || sql.includes('COUNT'))) {
+    const [userId] = params as string[]
+    const mine = faceThumbnails.filter(row => row.userId === userId)
+    if (sql.includes('COUNT')) return [{ total: mine.length }]
+    return mine
+      .sort((a, b) => b.completedAt.getTime() - a.completedAt.getTime())
+      .slice(0, 20)
+      .map(row => ({ faceId: row.faceId, fileId: row.fileId, fileName: row.fileName, personName: row.personName, sizeBytes: row.sizeBytes, completedAt: row.completedAt }))
+  }
+  const [faceUserId, mediaUserId] = params as string[]
   assert.equal(faceUserId, mediaUserId)
   const sum = (task: string) => [...jobs.values()].filter(row => row.userId === mediaUserId && row.task === task)
     .reduce((total, row) => total + BigInt(row.outputBytes ?? 0), 0n).toString()
@@ -237,7 +253,7 @@ beforeAll(async () => {
 })
 beforeEach(() => {
   workers.clear(); policies.clear(); jobs.clear(); files.clear()
-  faceBytes.clear(); wakeCount = 0
+  faceBytes.clear(); faceThumbnails.length = 0; wakeCount = 0
   installPeopleThumbnails({ enabled: async userId => userId === owner, generateMissing: () => { wakeCount++ } })
   upsertCalls.length = 0; transactions.length = 0; rawQueries.length = 0
 })
@@ -446,6 +462,63 @@ test('POST backfill starts a fresh owner checkpoint and rejects extra fields', a
   assert.equal(policies.get(owner)!.backfillActive, true)
   assert.equal(policies.get(owner)!.backfillCursor, null)
   assert.equal(policies.get(owner)!.imageEnabled, true)
+})
+
+test('GET /jobs paginates newest-updated jobs with task and status filters', async () => {
+  const start = Date.parse('2026-03-01T00:00:00.000Z')
+  for (let index = 0; index < 85; index++) {
+    addJob({
+      task: index % 2 ? 'video.thumbnail' : 'image.thumbnail',
+      status: index % 3 === 0 ? 'queued' : index % 3 === 1 ? 'completed' : 'failed',
+      updatedAt: new Date(start + index * 1000),
+    })
+  }
+  addJob({ userId: other, status: 'failed', updatedAt: new Date(start + 999_000) })
+
+  const first = await call('GET', '/jobs?page=1')
+  assert.equal(first.status, 200)
+  assert.equal(first.body.jobs.length, 40)
+  assert.equal(first.body.total, 85)
+  assert.equal(first.body.page, 1)
+  assert.equal(first.body.jobs[0].updatedAt, new Date(start + 84_000).toISOString())
+  assert.deepEqual(first.body.counts, { queued: 29, completed: 28, failed: 28 })
+
+  const videos = await call('GET', '/jobs?task=video.thumbnail&page=1')
+  assert.equal(videos.body.total, 42)
+  assert.ok(videos.body.jobs.every((job: Row) => job.task === 'video.thumbnail'))
+
+  const failed = await call('GET', '/jobs?status=failed&page=2')
+  assert.equal(failed.body.total, 28)
+  assert.equal(failed.body.page, 1)
+  assert.equal(failed.body.jobs.length, 28)
+  assert.ok(failed.body.jobs.every((job: Row) => job.status === 'failed'))
+
+  const clamped = await call('GET', '/jobs?page=9')
+  assert.equal(clamped.body.page, 3)
+  assert.equal(clamped.body.jobs.length, 5)
+
+  assert.equal((await call('GET', '/jobs?page=0')).status, 400)
+  assert.equal((await call('GET', '/jobs?status=bogus')).status, 400)
+  assert.equal((await call('GET', '/jobs?task=bogus')).status, 400)
+  assert.equal((await call('GET', '/jobs?extra=1')).status, 400)
+})
+
+test('GET /face-thumbnails lists recent face thumbnails for the owner only', async () => {
+  const start = Date.parse('2026-03-01T00:00:00.000Z')
+  faceThumbnails.push(
+    { userId: other, faceId: 'f-other', fileId: 'file-other', fileName: 'other.jpg', personName: 'Other', sizeBytes: 300, completedAt: new Date(start + 3000) },
+    { userId: owner, faceId: 'f-old', fileId: 'file-old', fileName: 'old.jpg', personName: null, sizeBytes: 100, completedAt: new Date(start + 1000) },
+    { userId: owner, faceId: 'f-new', fileId: 'file-new', fileName: 'new.jpg', personName: 'Ada', sizeBytes: 200, completedAt: new Date(start + 2000) },
+  )
+
+  const response = await call('GET', '/face-thumbnails')
+  assert.equal(response.status, 200)
+  assert.equal(response.body.total, 2)
+  assert.deepEqual(response.body.thumbnails.map((row: Row) => row.faceId), ['f-new', 'f-old'])
+  assert.equal(response.body.thumbnails[0].personName, 'Ada')
+  assert.equal(response.body.thumbnails[0].sizeBytes, '200')
+  assert.equal(response.body.thumbnails[1].personName, null)
+  assert.equal((await call('GET', '/face-thumbnails', undefined, null)).status, 401)
 })
 
 test('POST retry requeues only failed jobs for the owner and validates an empty body', async () => {

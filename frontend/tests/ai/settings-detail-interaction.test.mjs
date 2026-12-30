@@ -618,6 +618,7 @@ test('Existing library only offers the saved default profile even when another p
   const status = panel.querySelector('[role="status"]')
   assert.equal(status.textContent, '1 online')
   assert.equal(status.dataset.online, 'true')
+  assert.ok(panel.querySelector('.storage-actions').children[0] === status)
   assert.equal(panel.querySelectorAll('select').length, 1)
   assert.match(panel.textContent, /Default profileface-a/)
   assert.doesNotMatch(panel.textContent, /Alternative face profile/)

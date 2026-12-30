@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, createElement, act, createRoot, Panel, root, container, calls
+let dom, vite, createElement, act, createRoot, MemoryRouter, Panel, root, container, calls
 beforeAll(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://9drive.test/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
     Event: dom.window.Event, localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true })
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
+  ;({ MemoryRouter } = await import('react-router'))
   vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ MediaProcessing: Panel } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
@@ -39,7 +40,7 @@ async function render({ legacy = false, fail = false, beforeRead } = {}) {
   }
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
-  await act(async () => root.render(createElement(Panel)))
+  await act(async () => root.render(createElement(MemoryRouter, null, createElement(Panel))))
 }
 
 function action(label) {
