@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 source /etc/os-release
 [[ $ID == debian && $VERSION_ID == 13 && $(uname -m) == x86_64 ]]
 [[ $(bun --version) == 1.5.0 ]]
+BUN_BIN=$(bun -e 'process.stdout.write(process.execPath)')
+[[ -x $BUN_BIN && $("$BUN_BIN" --version) == 1.5.0 ]]
 [[ $1 =~ ^[a-f0-9]{40}$ ]]
 # Package only a clean export, never local environment files or development dependencies.
 for dir in frontend backend backend/src/modules/ai; do
@@ -12,7 +14,7 @@ done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage"/{bin,backend,contracts/ai}
-install -m755 "$(command -v bun)" "$stage/bin/bun"
+install -m755 "$BUN_BIN" "$stage/bin/bun"
 cp contracts/ai/profiles.json "$stage/contracts/ai/"
 cp LICENSE "$stage/"
 printf '%s\n' "$1" > "$stage/REVISION"
