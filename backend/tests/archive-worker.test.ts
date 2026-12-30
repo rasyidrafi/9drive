@@ -24,7 +24,7 @@ test('writes a verified ZIP, uploads it and completes the lease', async () => {
     expect(init?.redirect).toBe('error');
     if (url.endsWith('/archive/claim')) return Response.json({ lease: 'lease', count: 2, totalBytes: 10 });
     if (url.endsWith('/archive/input')) {
-      expect((init?.headers as Record<string, string>)['x-recovery-lease']).toBe('lease');
+      expect((init?.headers as Record<string, string>)['x-transfer-lease']).toBe('lease');
       return Response.json({ name: '../hello.txt', url: 'https://storage.test/input', bytes: 5, digest, etag: '"etag"' });
     }
     if (url.endsWith('/input')) {

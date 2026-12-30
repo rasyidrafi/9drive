@@ -1,6 +1,4 @@
 import { lazy, Suspense, useCallback, useState } from 'react'
-import { formatBytes } from '@/lib/api'
-import type { RecoveryState } from '@/lib/media-access'
 import type { MediaViewerController } from './media-viewer-controller'
 import { DetectionOverlay, MediaImageLayer } from './media-viewer-stage-image'
 import { animationMime, type StageRuntime, useStageRuntime } from './media-viewer-stage-runtime'
@@ -21,14 +19,12 @@ type StageViewProps = {
 
 export function MediaStage({
   viewer,
-  preferRecovery,
   checking,
 }: {
   viewer: MediaViewerController
   checking: boolean
-  preferRecovery: boolean
 }) {
-  const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom, preferRecovery, checking, onRecoveryMime: viewer.onRecoveryMime })
+  const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom, checking })
   const edit = viewer.editingNow ? viewer.editing : undefined
   return (
     <>
@@ -61,49 +57,6 @@ export function MediaStage({
   )
 }
 
-function CheckingRecovery({ runtime }: { runtime: StageRuntime }) {
-  if (runtime.state.accessFailed)
-    return (
-      <div className="media-error" role="alert">
-        Unable to check preview.{' '}
-        <button type="button" onClick={runtime.retry}>
-          Retry
-        </button>
-      </div>
-    )
-  return (
-    <div className="media-placeholder" role="status">
-      <span className="sr-only">Checking preview…</span>
-    </div>
-  )
-}
-
-const recoveryStages = {
-  identifying: 'Identifying media',
-  reading: 'Reading media',
-  recovering: 'Recovering media',
-  verifying: 'Verifying recovery',
-} satisfies Record<NonNullable<RecoveryState['stage']>, string>
-
-function RecoveryProgress({ status }: { status: RecoveryState | undefined }) {
-  if (!status) return null
-  if (status.state === 'unavailable') return <p className="media-recovery-notice" role="status">Recovery unavailable</p>
-  const stage = status.stage === undefined ? 'Checking media' : recoveryStages[status.stage]
-  const progress = status.bytes !== undefined && status.totalBytes !== undefined ? `${formatBytes(status.bytes)} / ${formatBytes(status.totalBytes)}` : undefined
-  return <p className="media-recovery-notice" role="status">{stage}…{progress !== undefined && ` ${progress}`}</p>
-}
-
-function RecoveryNotice({ runtime }: { runtime: StageRuntime }) {
-  const recovery = runtime.state.access?.recovery
-  if (recovery?.outcome !== 'PARTIAL') return null
-  return (
-    <p className="media-recovery-notice" role="status">
-      <span>Incomplete recovered preview</span>
-      {recovery.coverage && <span>{` · First ${recovery.coverage.frames} frames only`}</span>}
-    </p>
-  )
-}
-
 function MediaStageError({ runtime }: { runtime: StageRuntime }) {
   if (!runtime.state.accessFailed && !runtime.state.originalFailed) return null
   return (
@@ -117,7 +70,6 @@ function MediaStageError({ runtime }: { runtime: StageRuntime }) {
 }
 
 function MediaStageContent({ viewer, runtime }: StageViewProps) {
-  if (!runtime.recoveryChecked) return <CheckingRecovery runtime={runtime} />
   return (
     <>
       {!runtime.ready && !viewer.animated && !runtime.state.accessFailed && (
@@ -130,8 +82,6 @@ function MediaStageContent({ viewer, runtime }: StageViewProps) {
       ) : (
         <MediaImageStage viewer={viewer} runtime={runtime} />
       )}
-      <RecoveryNotice runtime={runtime} />
-      <RecoveryProgress status={runtime.recoveryState} />
       <MediaStageError runtime={runtime} />
     </>
   )
@@ -140,7 +90,7 @@ function MediaStageContent({ viewer, runtime }: StageViewProps) {
 function MediaVideoPoster({ runtime, checking = false }: { runtime: StageRuntime; checking?: boolean }) {
   const { state, initialVideo } = runtime
   const { thumb } = state
-  if (!runtime.recoveryChecked || (!checking && state.access && initialVideo) || thumb === '') return null
+  if ((!checking && state.access && initialVideo) || thumb === '') return null
   return (
     <img
       className="media-video-poster"
@@ -158,12 +108,11 @@ function MediaVideoPoster({ runtime, checking = false }: { runtime: StageRuntime
 }
 
 function videoSources(runtime: StageRuntime, access: NonNullable<StageRuntime['state']['access']>) {
-  const recovered = !!access.recovery
   return {
-    downloadUrl: recovered ? null : undefined,
+    downloadUrl: undefined,
     poster: (runtime.manifestSources.poster ?? runtime.state.thumb) || undefined,
-    driveUrl: recovered ? undefined : access.driveUrl,
-    directUrl: recovered ? undefined : (access.directUrl ?? runtime.initialVideo?.remux),
+    driveUrl: access.driveUrl,
+    directUrl: access.directUrl ?? runtime.initialVideo?.remux,
   }
 }
 
@@ -185,7 +134,6 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       captureRef={viewer.captureRef}
       onThumbnailAction={viewer.editThumbnail}
       src={access.url}
-      onDownloadOriginal={access.recovery ? () => void viewer.download() : undefined}
       hls={initialVideo.hls}
       initialPoster={state.thumb || undefined}
       posterGrant={manifestSources.posterGrant}
@@ -220,7 +168,6 @@ function MediaImageLayers({ viewer, runtime }: StageViewProps) {
         layerRank={layerRanks.thumbnail}
         loaded={state.thumbReady}
       />
-      {!runtime.restricted && (
         <MediaImageLayer
           viewer={viewer}
           runtime={runtime}
@@ -228,7 +175,6 @@ function MediaImageLayers({ viewer, runtime }: StageViewProps) {
           layerRank={layerRanks.medium}
           loaded={state.previewReady}
         />
-      )}
       <MediaImageLayer
         viewer={viewer}
         runtime={runtime}
@@ -242,7 +188,7 @@ function MediaImageLayers({ viewer, runtime }: StageViewProps) {
 
 function MediaDetection({ viewer, runtime }: StageViewProps) {
   const boxes = viewer.details && viewer.overlay?.id === viewer.mediaKey ? viewer.overlay.boxes : []
-  if (runtime.state.access?.recovery || runtime.rank === 0 || boxes.length === 0) return null
+  if (runtime.rank === 0 || boxes.length === 0) return null
   return (
     <DetectionOverlay
       key={runtime.rank}
@@ -281,7 +227,7 @@ function needsAnimationPlayer({
 }
 
 function MediaImageStage({ viewer, runtime }: StageViewProps) {
-  const mimeType = runtime.state.access?.recovery ? undefined : animationMime(viewer.file)
+  const mimeType = animationMime(viewer.file)
   const src = runtime.state.access?.url
   const [staticSrc, setStaticSrc] = useState<string>()
   const { onAnimated } = viewer
@@ -335,7 +281,7 @@ function StageThumbnailEditor({
     ? undefined
     : state.originalReady
       ? state.access?.url
-      : state.previewReady && !runtime.restricted
+      : state.previewReady
         ? state.preview
         : undefined
   return (

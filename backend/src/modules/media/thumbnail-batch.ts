@@ -2,15 +2,12 @@ import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
-import { recoveryDeliveryEnabled, recoveryRestrictionsEnabled } from '../../config/recovery.js'
-import { recoveryPublication } from '../recovery/publication.js'
 import { browserGrants } from '../s3/browser-artifacts.js'
 import { maxBatch, revisionSchema, type Cover, type Resolver, type Scope, type Target } from '../thumbnail-replicas/contract.js'
 import { hintReplica, localAvailable, readsEnabled } from '../thumbnail-replicas/service.js'
 import { overrideArtifact, thumbnailArtifact } from './artifact.js'
 import { profileVersion } from './profile.js'
 import { taskFor } from './queue.js'
-import { recoveredPin } from './recovered-input.js'
 import { activeThumbnailOverride, sourceVersion, thumbnailSourceSelect, thumbnailVersion } from './version.js'
 
 const maxIdLength = 36
@@ -30,30 +27,6 @@ type RequestItem = z.infer<typeof thumbnailBatchSchema>['items'][number]
 const fileFields = { ...thumbnailSourceSelect, contentSha256: true,
   thumbnailOverride: { select: { version: true, thumbnailReceipt: true } } } as const
 type Source = Prisma.FileGetPayload<{ select: typeof fileFields }>
-const presentationFields = { fileId: true, sourceVersion: true, sourceSha256: true, previewRestricted: true,
-  status: true, outcome: true, reasonCode: true, artifactKey: true, outputMime: true,
-  outputBytes: true, outputDigest: true, coverageSummary: true } as const
-type Presentation = Prisma.MediaRecoveryJobGetPayload<{ select: typeof presentationFields }>
-
-function restricts(row: Presentation, file: Source) {
-  if (row.previewRestricted) return true
-  if (row.sourceSha256 === null || row.sourceSha256 !== file.contentSha256) return false
-  if (row.status === 'READY') return row.outcome === 'REPAIRED' || row.outcome === 'PARTIAL'
-  return row.status === 'UNAVAILABLE' && row.outcome === 'UNAVAILABLE' && row.reasonCode === 'AMBIGUOUS_PRESENTATION'
-}
-
-function presentationFor(file: Source, rows: Presentation[]) {
-  const source = sourceVersion(file)
-  const matches = rows.filter(row => row.fileId === file.id && row.sourceVersion === source)
-  const ready = matches.find(row => row.status === 'READY' && row.artifactKey !== null && row.sourceSha256 !== null &&
-    row.sourceSha256 === file.contentSha256 && ['NORMAL', 'REPAIRED', 'PARTIAL'].includes(row.outcome ?? ''))
-  const output = ready && recoveryDeliveryEnabled() ? recoveryPublication(ready) : undefined
-  const version = thumbnailVersion(file)
-  if (!matches.some(row => restricts(row, file))) return { version, pin: null, output }
-  if (!output || output.outcome === 'NORMAL' || output.outputMime !== file.mimeType) return
-  return { version: `${version}.${output.artifactKey}`, pin: `recovery:${output.artifactKey}:${output.outputDigest}`, output }
-}
-
 async function publications(db: Prisma.TransactionClient, { userId, sessionId, items }: Scope & { items: RequestItem[] }) {
   const files = await db.file.findMany({
     where: { id: { in: items.map(item => item.id) }, userId, provider: 's3', status: 'active', deletedAt: null,
@@ -62,51 +35,43 @@ async function publications(db: Prisma.TransactionClient, { userId, sessionId, i
         s3StorageConfig: { userId, status: 'active' } } }, select: fileFields,
   })
   const sources = files.map(file => ({ fileId: file.id, sourceVersion: sourceVersion(file) }))
-  const presentations = recoveryRestrictionsEnabled() ? await db.mediaRecoveryJob.findMany({
-    where: { userId, OR: sources }, select: presentationFields,
-    orderBy: [{ policyVersion: 'desc' }, { completedAt: 'desc' }],
-  }) : []
   const jobs = await db.mediaJob.findMany({
     where: { userId, OR: sources, status: 'completed', outputKey: { not: null },
       task: { in: ['image.thumbnail', 'video.thumbnail'] } },
     select: { id: true, fileId: true, task: true, sourceVersion: true, sourceEtag: true, outputKey: true,
       profileVersion: true, outputBytes: true }, orderBy: [{ completedAt: 'desc' }, { id: 'desc' }],
   })
-  return { files, presentations, jobs }
+  return { files, jobs }
 }
 
 type Publications = Awaited<ReturnType<typeof publications>>
-function receiptFor(file: Source, { jobs, pin }: { jobs: Publications['jobs']; pin: string | null }) {
+function receiptFor(file: Source, jobs: Publications['jobs']) {
   const override = activeThumbnailOverride(file)
-  if (pin === null && override !== undefined) {
+  if (override !== undefined) {
     return file.thumbnailOverride?.version === override ? overrideArtifact('thumbnail', file.thumbnailOverride.thumbnailReceipt) : null
   }
   const task = taskFor(file.mimeType)
   const source = sourceVersion(file)
   const matches = jobs.filter(job => job.fileId === file.id && job.task === task && job.sourceVersion === source && thumbnailArtifact(job) !== null)
   const job = matches.find(row => row.profileVersion === profileVersion) ?? matches.at(0)
-  if (!job || (recoveredPin(job.sourceEtag) ? job.sourceEtag !== pin : pin !== null)) return null
+  if (!job) return null
   return thumbnailArtifact(job)
 }
 
-function publicationRevision(version: string, { file, output, receipt }: { file: Source; output: ReturnType<typeof presentationFor>; receipt: { digest: string; bytes: number } }) {
-  const publication = output?.output
-  return createHash('sha256').update(JSON.stringify([version, file.contentSha256, publication?.outcome, publication?.artifactKey,
-    publication?.outputDigest, publication?.outputMime, publication?.outputBytes.toString(), publication?.coverage,
+function publicationRevision(version: string, { file, receipt }: { file: Source; receipt: { digest: string; bytes: number } }) {
+  return createHash('sha256').update(JSON.stringify([version, file.contentSha256,
     receipt.digest, receipt.bytes])).digest('hex')
 }
 
-function candidate({ files, presentations, jobs }: Publications, item: RequestItem) {
+function candidate({ files, jobs }: Publications, item: RequestItem) {
   const file = files.find(source => source.id === item.id)
   if (!file) return
-  const presentation = presentationFor(file, presentations)
-  if (!presentation) return
-  const { version, pin } = presentation
-  if (item.version !== undefined && item.version !== version && item.version !== thumbnailVersion(file)) return { stale: true }
-  const receipt = receiptFor(file, { jobs, pin })
+  const version = thumbnailVersion(file)
+  if (item.version !== undefined && item.version !== version) return { stale: true }
+  const receipt = receiptFor(file, jobs)
   if (!receipt) return { version }
-  const revision = publicationRevision(version, { file, output: presentation, receipt })
-  const task: Cover['task'] | null = pin === null && activeThumbnailOverride(file) !== undefined ? 'video.frame' : taskFor(file.mimeType)
+  const revision = publicationRevision(version, { file, receipt })
+  const task: Cover['task'] | null = activeThumbnailOverride(file) !== undefined ? 'video.frame' : taskFor(file.mimeType)
   return { version, revision, task, artifact: { file, receipt, cached: item.known === revision } }
 }
 
@@ -167,7 +132,7 @@ export async function resolveCurrentGallery(scope: Scope, id: string) {
   }, { isolationLevel: 'RepeatableRead' })
 }
 
-// WHY: Read permissions, recovery restrictions, publication and proof from one database snapshot.
+// WHY: Read permissions, publication and proof from one database snapshot.
 // WHY: This path never contacts storage. A slow or missing object can only delay its own tile.
 export async function authorizeThumbnails({ id: userId, sessionId }: { id: string; sessionId: string }, items: RequestItem[]) {
   return await prisma.$transaction(async db => {

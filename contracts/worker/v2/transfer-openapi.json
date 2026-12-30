@@ -1,0 +1,576 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pinned upload verification and archive coordinator",
+    "version": "2.0.0",
+    "description": "Authenticated metadata only. Direct HTTPS storage transfers."
+  },
+  "paths": {
+    "/verification/claim": {
+      "post": {
+        "summary": "Claim verification source",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lease": {
+                      "type": "string"
+                    },
+                    "inputBytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "input": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "url": {
+                          "type": "string",
+                          "format": "uri"
+                        },
+                        "etag": {
+                          "type": "string"
+                        },
+                        "lastModified": {
+                          "type": "string",
+                          "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "oneOf": [
+                        {
+                          "required": [
+                            "etag"
+                          ],
+                          "not": {
+                            "required": [
+                              "lastModified"
+                            ]
+                          }
+                        },
+                        {
+                          "required": [
+                            "lastModified"
+                          ],
+                          "not": {
+                            "required": [
+                              "etag"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "lease",
+                    "inputBytes",
+                    "input"
+                  ]
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        }
+      }
+    },
+    "/verification/complete": {
+      "post": {
+        "summary": "Complete verification",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "detectedType": {
+                    "enum": [
+                      "image/png",
+                      "image/jpeg",
+                      "image/gif",
+                      "image/webp",
+                      "image/bmp",
+                      "image/tiff",
+                      "image/avif",
+                      "image/heic",
+                      "image/heif",
+                      "video/mp4",
+                      "video/quicktime",
+                      "video/x-msvideo",
+                      "video/x-matroska",
+                      "video/webm",
+                      "audio/mp4",
+                      "audio/mpeg",
+                      "audio/flac",
+                      "audio/wav",
+                      "application/pdf",
+                      "application/zip"
+                    ]
+                  }
+                },
+                "required": [
+                  "digest"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/verification/release": {
+      "post": {
+        "summary": "Release verification lease",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ]
+      }
+    },
+    "/archive/claim": {
+      "post": {
+        "summary": "Claim ZIP archive work",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lease": {
+                      "type": "string"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "totalBytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "lease",
+                    "count",
+                    "totalBytes"
+                  ]
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        }
+      }
+    },
+    "/archive/input": {
+      "post": {
+        "summary": "Get a direct ZIP source ticket",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "etag": {
+                      "type": "string"
+                    },
+                    "lastModified": {
+                      "type": "string",
+                      "description": "HTTP Last-Modified value bound to the signed If-Unmodified-Since header."
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "digest",
+                    "bytes",
+                    "url"
+                  ],
+                  "oneOf": [
+                    {
+                      "required": [
+                        "etag"
+                      ],
+                      "not": {
+                        "required": [
+                          "lastModified"
+                        ]
+                      }
+                    },
+                    {
+                      "required": [
+                        "lastModified",
+                        "sha256"
+                      ],
+                      "not": {
+                        "required": [
+                          "etag"
+                        ]
+                      }
+                    }
+                  ],
+                  "dependentRequired": {
+                    "sha256": [
+                      "lastModified"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "index"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/sign": {
+      "post": {
+        "summary": "Sign a direct ZIP upload",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "headers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "headers"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveDeclaration"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/complete": {
+      "post": {
+        "summary": "Publish a directly uploaded ZIP",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveDeclaration"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/archive/release": {
+      "post": {
+        "summary": "Release ZIP work",
+        "security": [
+          {
+            "workerBearer": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Completed or no eligible claim."
+          },
+          "401": {
+            "description": "Worker authorization failed."
+          },
+          "409": {
+            "description": "Lease or source is stale, or coordinator is busy."
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "capacity": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "workerBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "ArchiveDeclaration": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "bytes",
+          "digest"
+        ]
+      }
+    }
+  }
+}

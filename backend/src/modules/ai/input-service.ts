@@ -24,7 +24,7 @@ import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { getProfile, type ProfileSpec } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
 import { isModelAgnostic, permitsExecution } from './tasks.js'
-import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
+import { isPreviewPending } from '../verification/restrictions.js'
 import { profileVersion } from '../media/profile.js'
 import { sourceVersion, activeThumbnailOverride } from '../media/version.js'
 import { thumbnailArtifact } from '../media/artifact.js'
@@ -183,7 +183,7 @@ function isAborted(signal: AbortSignal): boolean {
 }
 
 async function previewLeaseIsLive(snapshot: LeaseSnapshot | null, { request, signal }: { request: LeaseRequest; signal: AbortSignal }): Promise<boolean> {
-  return !isAborted(signal) && leaseIsLive(snapshot, request) && !await requiresRecoveryPresentation(snapshot.file)
+  return !isAborted(signal) && leaseIsLive(snapshot, request) && !await isPreviewPending(snapshot.file)
 }
 
 function samePreviewLease(before: LeaseSnapshot, after: LeaseSnapshot): boolean {

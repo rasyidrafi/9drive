@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Standalone external worker images. Build context is 9drive/backend.
 # The processing target also takes the named contracts context (9drive/contracts).
-# Targets: compression, thumbnail, processing, recovery-direct. No database or provider
+# Targets: compression, thumbnail, processing, transfer-direct. No database or provider
 # credentials are copied or generated; each worker reads its secret at runtime.
 
 ARG BUN_IMAGE=oven/bun:1.5.0-alpine
@@ -24,9 +24,9 @@ FROM worker-source AS thumbnail-source
 RUN --mount=type=bind,source=src,target=/build/src \
     bun stage-worker-source.mjs thumbnail /worker/src
 
-FROM worker-source AS recovery-source
+FROM worker-source AS transfer-source
 RUN --mount=type=bind,source=src,target=/build/src \
-    bun stage-worker-source.mjs recovery-direct /worker/src
+    bun stage-worker-source.mjs transfer-direct /worker/src
 
 FROM worker-source AS processing-source
 RUN --mount=type=bind,source=src,target=/build/src \
@@ -65,28 +65,28 @@ ENV NODE_ENV=production \
     HOME=/tmp \
     TMPDIR=/tmp
 
-# Compression and recovery use Debian's merged /usr layout inside Bubblewrap.
-FROM oven/bun:1.5.0 AS recovery-runtime
+# Compression and transfer use Debian's merged /usr layout inside Bubblewrap.
+FROM oven/bun:1.5.0 AS transfer-runtime
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap util-linux ca-certificates ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 10001 -g 10001 /var/lib/9drive/scratch /var/lib/9drive/worker-budget
 WORKDIR /app
 ENV NODE_ENV=production HOME=/tmp TMPDIR=/tmp
 
-FROM recovery-runtime AS recovery-direct
+FROM transfer-runtime AS transfer-direct
 COPY --from=runtime-deps /app/node_modules/zod ./node_modules/zod
-COPY --from=recovery-source /worker/src ./src
-ENV MEDIA_RECOVERY_DIRECTORY=/var/lib/9drive/scratch
+COPY --from=transfer-source /worker/src ./src
+ENV TRANSFER_DIRECTORY=/var/lib/9drive/scratch
 STOPSIGNAL SIGTERM
 USER 10001:10001
-ENTRYPOINT ["bun", "src/recovery-direct-worker.ts"]
+ENTRYPOINT ["bun", "src/transfer-direct-worker.ts"]
 
-FROM recovery-runtime AS compression-deps
+FROM transfer-runtime AS compression-deps
 COPY package.json bun.lock ./
 RUN PRISMA_SKIP_POSTINSTALL_GENERATE=true bun install --frozen-lockfile --production \
     && rm -rf node_modules/prisma node_modules/@prisma node_modules/.prisma node_modules/.bin/prisma
 
-FROM recovery-runtime AS compression
+FROM transfer-runtime AS compression
 COPY --from=compression-deps /app/package.json ./package.json
 COPY --from=compression-deps /app/node_modules ./node_modules
 COPY --from=compression-source /worker/src ./src

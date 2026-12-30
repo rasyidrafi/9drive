@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { verificationFormat } from '../src/modules/recovery/verification-format.js'
+import { verificationFormat } from '../src/modules/verification/verification-format.js'
 
 function identify(...chunks: Buffer[]) {
   const reader = verificationFormat()

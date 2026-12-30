@@ -177,7 +177,7 @@ test.skipIf(!url)('trusted processing platform: six engines with direct HTTPS ob
 test.skipIf(!url)('large grouping metadata crosses a real HTTP lease without source or artifacts', async () => {
   const db = new URL(url!)
   assert.equal(db.hostname, '127.0.0.1')
-  assert.ok(['/recovery_job_test', '/compression_verify'].includes(db.pathname))
+  assert.ok(['/transfer_job_test', '/compression_verify'].includes(db.pathname))
   const root = await mkdtemp(join(tmpdir(), 'processing-grouping-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   Object.assign(process.env, { DATABASE_URL: db.href, FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: randomUUID(),

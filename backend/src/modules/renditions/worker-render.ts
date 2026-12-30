@@ -1,5 +1,5 @@
 import { sourceVersion } from '../media/version.js'
-import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
+import { isPreviewPending } from '../verification/restrictions.js'
 import { mediaConfig } from '../../config/media.js'
 import { renderRemoteImage, renderRemoteVideo } from './remote-render.js'
 import { current, removeJob } from './worker-fs.js'
@@ -12,7 +12,7 @@ const FOREGROUND_IMAGE_PRIORITY = 3
 
 export async function loadCurrentSource(ctx: JobExecutionContext): Promise<SourceFile | undefined> {
   const source = await ctx.run.guarded(ctx.deps.loadFile(ctx.job.fileId))
-  if (!current(source, ctx.job) || await ctx.run.guarded(requiresRecoveryPresentation(source))) {
+  if (!current(source, ctx.job) || await ctx.run.guarded(isPreviewPending(source))) {
     if (await ctx.owns()) await removeJob(ctx.root, ctx.job)
     return undefined
   }
@@ -56,7 +56,7 @@ async function renderRemote(ctx: JobExecutionContext, source: SourceFile): Promi
 
 async function sourceStillAllowed(ctx: JobExecutionContext): Promise<boolean> {
   const source = await ctx.run.guarded(ctx.deps.loadFile(ctx.job.fileId))
-  return current(source, ctx.job) && !await ctx.run.guarded(requiresRecoveryPresentation(source))
+  return current(source, ctx.job) && !await ctx.run.guarded(isPreviewPending(source))
 }
 
 function assertRendered(rendered: Rendered): void {

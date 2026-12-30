@@ -1,13 +1,13 @@
 import { prisma } from '../../config/prisma.js'
 import type { File, Prisma } from '@prisma/client'
 import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
-import { recoverySourceFence } from '../recovery/source-fence.js'
-import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from '../recovery/remote-auth.js'
-import type { VerifiedType } from '../recovery/verified-type.js'
-import type { pinVerificationSource } from '../recovery/direct-s3.js'
+import { verificationSourceFence } from '../verification/source-fence.js'
+import { authorizeVerification, type PinnedTransferWorker } from '../verification/remote-auth.js'
+import type { VerifiedType } from '../verification/verified-type.js'
+import type { pinVerificationSource } from '../verification/direct-s3.js'
 
 type Generation = Awaited<ReturnType<typeof pinVerificationSource>>['generation']
-type Proof = { digest: string; pinned: PinnedRecoveryWorker; detectedType?: VerifiedType; generation: Generation }
+type Proof = { digest: string; pinned: PinnedTransferWorker; detectedType?: VerifiedType; generation: Generation }
 const maxMimeLength = 191
 
 function validPublication(file: File) {
@@ -21,7 +21,7 @@ function publication(file: File): Prisma.CompressionJobWhereInput {
 }
 
 function current(file: File): Prisma.FileWhereInput {
-  return { ...recoverySourceFence(file), compressedVersion: file.compressedVersion, storageMimeType: file.storageMimeType,
+  return { ...verificationSourceFence(file), compressedVersion: file.compressedVersion, storageMimeType: file.storageMimeType,
     verifyAfter: file.verifyAfter, updatedAt: file.updatedAt }
 }
 
@@ -72,7 +72,7 @@ export async function acceptPublicationCheck(file: File, proof: Proof) {
   const label = proof.generation.mime ?? ''
   const storageMimeType = label === '' || label === file.mimeType ? null : label
   return await prisma.$transaction(async tx => {
-    if (!await authorizeRecoveryPublication(tx, { pinned: proof.pinned, ownerId: file.userId })) return false
+    if (!await authorizeVerification(tx, { pinned: proof.pinned, ownerId: file.userId })) return false
     if (file.verifyAfter === null || file.verifyAfter.getTime() <= Date.now()) return false
     const updated = await tx.file.updateMany({ where: current(file), data: {
       verifyAfter: null, updatedAt: file.updatedAt, ...(accepted && { storageMimeType }),

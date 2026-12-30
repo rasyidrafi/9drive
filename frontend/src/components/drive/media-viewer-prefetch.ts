@@ -66,8 +66,7 @@ function useMediumPrefetch(prefetchPath: string) {
 }
 
 function mediumCandidate(file: Media | undefined) {
-  return thumbnailReuse && hasThumbnailVersion(file) && file.mimeType?.startsWith('image/') &&
-    (!file.presentation || file.presentation.outcome === 'NORMAL') ? mediumPath(file) : ''
+  return thumbnailReuse && hasThumbnailVersion(file) && file.mimeType?.startsWith('image/') ? mediumPath(file) : ''
 }
 
 export function useMediaPrefetch(

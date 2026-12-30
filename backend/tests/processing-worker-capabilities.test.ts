@@ -22,8 +22,8 @@ test('processing capabilities match task, formats, dimensions, size and encoder'
   assert.equal(canProcess(capabilities, { ...job, params: null }), false)
 })
 
-test('generic processing capabilities never authorize a dedicated recovery claim', () => {
-  for (const task of ['image.recovery', 'video.recovery']) {
+test('generic processing capabilities never authorize a dedicated transfer claim', () => {
+  for (const task of ['image.transfer', 'video.transfer']) {
     assert.equal(canProcess({ tasks: [{ task }] }, { task, inputBytes: 1000n, params: {} }), false)
   }
 })

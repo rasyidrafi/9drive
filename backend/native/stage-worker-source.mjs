@@ -6,7 +6,7 @@ import { builtinModules } from 'node:module'
 const roots = new Map([
   ['compression', ['scripts/compression-worker.ts', 'modules/compressor/image-processor.ts']],
   ['thumbnail', ['scripts/media-worker.ts']],
-  ['recovery-direct', ['recovery-direct-worker.ts']],
+  ['transfer-direct', ['transfer-direct-worker.ts']],
   ['processing', [
     'scripts/processing-worker.ts',
     'modules/ai/preview-remote-engine.ts',
@@ -20,7 +20,7 @@ const workerConfig = new Set([
   'config/worker-execution.ts',
   'config/worker-scratch.ts',
 ])
-const recoveryConfig = new Set(['config/remote-recovery-client.ts', 'config/recovery.ts'])
+const transferConfig = new Set(['config/remote-transfer-client.ts'])
 
 const [, , target, destination] = process.argv
 const entries = roots.get(target)
@@ -43,11 +43,11 @@ for (const [path, input] of Object.entries(inputs)) {
   const name = relative(source, file)
   if (isAbsolute(name) || name === '..' || name.startsWith('../') || !name ||
       /^(?:app|server|main)\.[^/]+$/.test(name) ||
-      (name.startsWith('config/') && !workerConfig.has(name) && !(target === 'recovery-direct' && recoveryConfig.has(name)))) {
+      (name.startsWith('config/') && !workerConfig.has(name) && !(target === 'transfer-direct' && transferConfig.has(name)))) {
     throw new Error(`${target} worker runtime graph includes forbidden source: ${path}`)
   }
   for (const dependency of input.imports) {
-    if (target === 'recovery-direct' && dependency.external && !builtinModules.includes(dependency.path.replace(/^node:/, '')) && dependency.path !== 'zod') {
+    if (target === 'transfer-direct' && dependency.external && !builtinModules.includes(dependency.path.replace(/^node:/, '')) && dependency.path !== 'zod') {
       throw new Error(`${target} worker runtime graph imports forbidden package ${dependency.path} from ${name}`)
     }
     if (dependency.external && /^(?:@prisma\/|prisma(?:\/|$)|\.prisma(?:\/|$))/.test(dependency.path)) {

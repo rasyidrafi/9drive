@@ -6,7 +6,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { sourceVersion, thumbnailVersion } from '../media/version.js'
 import { maxImageBytes } from '../media-frames/limits.js'
 import { manualFrameKind, maxInputBytes } from '../renditions/queue.js'
-import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 
 // WHY: Settings reads and writes need metadata, not potentially large thumbnail blobs.
 const settingsInclude = {

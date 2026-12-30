@@ -7,7 +7,7 @@ import { normalizationFailureDetail } from '../src/modules/compressor/normalize.
 
 test('normalization reports only safe stable worker details', () => {
   const schema = z.enum(skipDetails)
-  for (const code of ['INVALID_CONTAINER', 'RECOVERY_FAILED', 'DECODE_FAILED', 'RESOURCE_LIMIT_EXCEEDED', 'INSUFFICIENT_DISK_SPACE']) {
+  for (const code of ['INVALID_CONTAINER', 'DECODE_FAILED', 'RESOURCE_LIMIT_EXCEEDED', 'INSUFFICIENT_DISK_SPACE']) {
     assert.equal(normalizationFailureDetail(Object.assign(new Error('private diagnostic'), { code })), code)
     assert.equal(schema.safeParse(code).success, true)
   }

@@ -9,7 +9,6 @@ import { profileVersion } from './profile.js'
 import { taskFor } from './queue.js'
 import { MAX_ATTEMPTS } from './scheduler-routing.js'
 import { isMediaTask, leaseDigest, type MediaClaim, type MediaTask, type WorkerIdentity } from './types.js'
-import { thumbnailInput } from './recovered-input.js'
 import { sourceVersion } from './version.js'
 
 export type Tx = Prisma.TransactionClient
@@ -107,18 +106,17 @@ export async function recoverExpired() {
 
 export async function grantLease(tx: Tx, { worker, job }: { worker: WorkerIdentity; job: JobWithFile & { task: MediaTask } }): Promise<MediaClaim | null> {
   await assertWorker(tx, { worker, task: job.task })
-  const input = await thumbnailInput(job.file, tx)
-  if (!input) return null
+  if (job.file.pendingSha256 != null) return null
   const lease = randomBytes(LEASE_TOKEN_BYTES).toString('base64url')
   const startedAt = await databaseTime(tx)
   const expiresAt = addMs(startedAt, leaseMs(job.task))
   await tx.mediaJob.update({ where: { id: job.id }, data: {
     status: 'leased', attempt: { increment: 1 }, workerId: worker.id,
     startedAt, completedAt: null, progressPercent: null, etaAt: null,
-    leaseHash: leaseDigest(lease), leaseExpiresAt: expiresAt, sourceEtag: input.pin, errorCode: null,
+    leaseHash: leaseDigest(lease), leaseExpiresAt: expiresAt, sourceEtag: null, errorCode: null,
   } })
   return { id: job.id, task: job.task, lease, expiresAt: expiresAt.toISOString(), mimeType: job.file.mimeType,
-    sizeBytes: input.bytes.toString(), profileVersion: job.profileVersion }
+    sizeBytes: job.file.sizeBytes.toString(), profileVersion: job.profileVersion }
 }
 
 function matchesLeaseHash(stored: string | null, lease: string): boolean {

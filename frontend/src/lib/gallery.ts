@@ -1,11 +1,9 @@
-import type { FilePresentation } from '@/data/drive-data'
 
 export { GALLERY_SELECTION_LIMIT, pruneGallerySelection, selectedGalleryFiles, selectGalleryRange, toggleGallerySelection } from './gallery-selection.ts'
 
 export type GalleryFile = {
   sizeBytes?: string
   thumbnailVersion: string
-  presentation?: FilePresentation
   thumbnailPositionX?: number | null
   thumbnailPositionY?: number | null
   id: string

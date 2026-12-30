@@ -67,7 +67,7 @@ export function useCompressionBulk({ jobs, reload, scope, setJobFeedback }: Bulk
     const ids = selection.visibleReviewIds.filter((id) => selection.selection.has(id))
     if (action === 'replace' && jobs.some(job => ids.includes(job.id) && job.partialFrames != null)) {
       selection.setBulkConfirm(false)
-      setReplaceError('Partial recovery cannot replace the original. Deselect partial results before replacing.')
+      setReplaceError('Incomplete output cannot replace the original. Deselect partial results before replacing.')
       return
     }
     if (!ids.length) {

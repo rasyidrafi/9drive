@@ -147,15 +147,15 @@ test.skipIf(!testDatabase)('pending duplicate becomes an original only after wor
   const owner = await createOwner()
   const worker = await prisma.registeredWorker.create({ data: { userId: owner.userId, name: 'fixture', status: 'active',
     grants: [], credentialHash: 'credential', processingGrants: ['image.rendition'] } })
-  const oldWorker = process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID
-  const oldTasks = process.env.MEDIA_RECOVERY_REMOTE_TASKS
-  process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID = worker.id
-  process.env.MEDIA_RECOVERY_REMOTE_TASKS = 'image.recovery'
+  const oldWorker = process.env.TRANSFER_REMOTE_WORKER_ID
+  const oldTasks = process.env.TRANSFER_REMOTE_TASKS
+  process.env.TRANSFER_REMOTE_WORKER_ID = worker.id
+  process.env.TRANSFER_REMOTE_TASKS = 'image.transfer'
   onTestFinished(() => {
-    if (oldWorker === undefined) delete process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID
-    else process.env.MEDIA_RECOVERY_REMOTE_WORKER_ID = oldWorker
-    if (oldTasks === undefined) delete process.env.MEDIA_RECOVERY_REMOTE_TASKS
-    else process.env.MEDIA_RECOVERY_REMOTE_TASKS = oldTasks
+    if (oldWorker === undefined) delete process.env.TRANSFER_REMOTE_WORKER_ID
+    else process.env.TRANSFER_REMOTE_WORKER_ID = oldWorker
+    if (oldTasks === undefined) delete process.env.TRANSFER_REMOTE_TASKS
+    else process.env.TRANSFER_REMOTE_TASKS = oldTasks
   })
   const session = await prisma.userSession.create({ data: {
     userId: owner.userId, refreshTokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
@@ -169,7 +169,7 @@ test.skipIf(!testDatabase)('pending duplicate becomes an original only after wor
     .parse(await (await post({ files: [{ sha256 }] }, token)).json()).matches[0]
   assert.equal((await lookup()).kind, 'pending')
   assert.equal(await acceptVerifiedDigest(file, { digest: sha256, pinned: {
-    workerId: worker.id, ownerId: owner.userId, credentialHash: 'credential', tasks: ['image.recovery'],
+    workerId: worker.id, ownerId: owner.userId, credentialHash: 'credential', tasks: ['image.transfer'],
   } }), true)
   assert.equal((await lookup()).kind, 'original')
 })

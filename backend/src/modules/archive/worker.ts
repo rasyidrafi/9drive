@@ -248,7 +248,7 @@ function coordinator(options: ArchiveOptions, lease: () => string | undefined): 
       'content-type': 'application/json',
     }
     const current = lease()
-    if (current !== undefined) headers['x-recovery-lease'] = current
+    if (current !== undefined) headers['x-transfer-lease'] = current
     return await fetch(endpoint(path), {
       method: 'POST',
       headers,

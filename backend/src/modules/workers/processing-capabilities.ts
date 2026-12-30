@@ -48,8 +48,8 @@ function matchesFormats(params: RecordValue, entry: RecordValue): boolean {
 
 type JobInput = { task: string; params: unknown; inputBytes: bigint }
 
-export function isRecoveryTask(task: string): boolean {
-  return task === 'image.recovery' || task === 'video.recovery'
+export function isTransferTask(task: string): boolean {
+  return task === 'image.transfer' || task === 'video.transfer'
 }
 
 export function needsRange(job: JobInput): boolean {
@@ -61,8 +61,8 @@ export function scratchInputBytes(job: JobInput): bigint {
 }
 
 export function canProcess(capabilities: unknown, job: { task: string; params: unknown; inputBytes: bigint }): boolean {
-  // WHY: Only the dedicated recovery coordinator can issue recovery claims.
-  if (isRecoveryTask(job.task)) return false
+  // WHY: Only the dedicated transfer coordinator can issue transfer claims.
+  if (isTransferTask(job.task)) return false
   const { params } = job
   if (!record(capabilities) || !Array.isArray(capabilities.tasks) || !record(params)) return false
   return capabilities.tasks.some(entry => {

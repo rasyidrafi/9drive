@@ -10,7 +10,7 @@ const workers = [
   { name: 'Fixture thumbnails', id: process.env.FIXTURE_THUMBNAIL_ID, dir: '/tokens/thumbnail', grants: [{ task: 'image.thumbnail' }, { task: 'video.thumbnail' }] },
   { name: 'Fixture compression', id: process.env.FIXTURE_COMPRESSION_ID, dir: '/tokens/compression', grants: [], compression: ['image.compress', 'video.compress'] },
   { name: 'Fixture processing', id: process.env.FIXTURE_PROCESSING_ID, dir: '/tokens/processing', grants: [], processing: ['image.rendition', 'video.rendition', 'video.frame', 'ai.preview', 'people.thumbnail', 'people.grouping'] },
-  { name: 'Fixture recovery', id: process.env.FIXTURE_RECOVERY_ID, dir: '/tokens/recovery', grants: [], processing: ['image.rendition', 'video.rendition'] },
+  { name: 'Fixture transfer', id: process.env.FIXTURE_TRANSFER_ID, dir: '/tokens/transfer', grants: [], processing: ['image.rendition', 'video.rendition'] },
 ].filter(w => !second || !w.compression)
 if (workers.some(w => !/^[a-f0-9]{32}$/.test(w.id || ''))) throw new Error('Invalid disposable worker ID')
 try {

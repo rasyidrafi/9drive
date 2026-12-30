@@ -1,4 +1,3 @@
-import { enqueueRecoveryInTransaction, recoveryEnabled } from '../recovery/job.js'
 import { CompleteMultipartUploadCommand } from '@aws-sdk/client-s3'
 import { Prisma, type UploadSession } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
@@ -79,7 +78,6 @@ async function publish(session: UploadSession, { config, key }: { config: Config
         sizeBytes: session.sizeBytes,
       },
     })
-    await enqueueRecoveryInTransaction(tx, { file, enabled: recoveryEnabled() })
     await enqueueInTransaction(tx, { file, priority: UPLOAD_MEDIA_PRIORITY })
     await enqueueAutomaticInTransaction(tx, file)
     return file

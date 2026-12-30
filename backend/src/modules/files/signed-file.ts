@@ -5,7 +5,7 @@ import type { ConnectedAccount, File } from '@prisma/client'
 import { contentDisposition } from '../../utils/content-disposition.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import type { Response } from 'express'
 

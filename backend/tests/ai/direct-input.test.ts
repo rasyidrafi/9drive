@@ -6,8 +6,8 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 let heads = 0
-mock.module('../../src/modules/recovery/restrictions.js', () => ({
-  requiresRecoveryPresentation: async () => false,
+mock.module('../../src/modules/verification/restrictions.js', () => ({
+  isPreviewPending: async () => false,
   assertOriginalPreviewAllowed: async () => {},
 }))
 const { prisma } = await import('../../src/config/prisma.js')

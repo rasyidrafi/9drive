@@ -1,16 +1,9 @@
-import type { FilePresentation } from '@/data/drive-data'
 import { getAccessToken, getSessionId, getStoredUser } from './auth'
 
 export const thumbnailReuse = import.meta.env.VITE_THUMBNAIL_REUSE !== 'false'
 
-export function presentationVersion(version: string, recovery?: FilePresentation) {
-  if (!recovery || recovery.outcome === 'NORMAL') return version
-  if (!/^[a-f0-9]{64}$/.test(recovery.version)) return ''
-  return `${version}.${recovery.version}`
-}
-
-export function thumbnailPath(file: { id: string; thumbnailVersion: string; presentation?: FilePresentation }) {
-  const version = presentationVersion(file.thumbnailVersion, file.presentation)
+export function thumbnailPath(file: { id: string; thumbnailVersion: string }) {
+  const version = file.thumbnailVersion
   if (!version) return ''
   return `/files/${encodeURIComponent(file.id)}/thumbnail?v=${encodeURIComponent(version)}`
 }

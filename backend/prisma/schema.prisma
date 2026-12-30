@@ -25,7 +25,6 @@ model User {
   connectedAccounts ConnectedAccount[]
   s3StorageConfigs S3StorageConfig[]
   files          File[]
-  mediaRecoveryJobs MediaRecoveryJob[]
   fileShares     FileShare[]
   folders        Folder[]
   uploadSessions UploadSession[]
@@ -250,7 +249,6 @@ model StorageAccount {
 }
 
 model File {
-  mediaRecoveryJobs MediaRecoveryJob[]
   compressionJobs CompressionJob[]
   compressedVersion String? @db.Char(64)
   thumbnailPositionX Float @default(0.5)
@@ -317,54 +315,6 @@ model File {
   @@index([userId, pendingSha256])
   @@index([status, contentSha256, verifyAfter])
   @@map("files")
-}
-
-model MediaRecoveryJob {
-  id                    String   @id @default(uuid()) @db.Char(36)
-  userId                String   @map("user_id") @db.Char(36)
-  fileId                String   @map("file_id") @db.Char(36)
-  sourceVersion         String   @map("source_version") @db.Char(64)
-  sourceSha256          String?  @map("source_sha256") @db.Char(64)
-  sourceBytes           BigInt   @map("source_bytes")
-  previewRestricted     Boolean  @default(false) @map("preview_restricted")
-  sourceGeneration      String?  @map("source_generation") @db.VarChar(191)
-  policyVersion         Int      @map("policy_version")
-  classificationVersion Int     @default(1) @map("classification_version")
-  status                String   @default("WAITING_SOURCE") @db.VarChar(32)
-  stage                 String?  @db.VarChar(32)
-  outcome               String?  @db.VarChar(32)
-  reasonCode            String?  @map("reason_code") @db.VarChar(64)
-  detectedKind          String?  @map("detected_kind") @db.VarChar(32)
-  detectedFormat        String?  @map("detected_format") @db.VarChar(64)
-  detectedMimeType      String?  @map("detected_mime_type") @db.VarChar(191)
-  artifactKey           String?  @map("artifact_key") @db.VarChar(255)
-  outputMime            String?  @map("output_mime") @db.VarChar(191)
-  outputBytes           BigInt?  @map("output_bytes")
-  outputDigest          String?  @map("output_digest") @db.Char(64)
-  attempt               Int      @default(0)
-  priority              Int      @default(0)
-  availableAt           DateTime @default(now()) @map("available_at")
-  leaseToken            String?  @map("lease_token") @db.Char(64)
-  leaseExpiresAt        DateTime? @map("lease_expires_at")
-  progressBytes         BigInt?  @map("progress_bytes")
-  progressTotalBytes    BigInt?  @map("progress_total_bytes")
-  progressUnits         BigInt?  @map("progress_units")
-  progressTotalUnits    BigInt?  @map("progress_total_units")
-  evidenceSummary       Json?    @map("evidence_summary")
-  coverageSummary       Json?    @map("coverage_summary")
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @updatedAt @map("updated_at")
-  completedAt           DateTime? @map("completed_at")
-  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade, map: "media_recovery_user_fk")
-  file                  File     @relation(fields: [userId, fileId], references: [userId, id], onDelete: Cascade, map: "media_recovery_file_fk")
-
-  @@unique([userId, fileId, sourceVersion, policyVersion], map: "media_recovery_identity_key")
-  @@index([status, availableAt, priority], map: "media_recovery_claim_idx")
-  @@index([status, leaseExpiresAt], map: "media_recovery_lease_idx")
-  @@index([userId, status], map: "media_recovery_owner_idx")
-  @@index([userId, fileId, sourceVersion], map: "media_recovery_source_idx")
-  @@index([artifactKey], map: "media_recovery_artifact_idx")
-  @@map("media_recovery_jobs")
 }
 
 model AiCanonicalPreview {

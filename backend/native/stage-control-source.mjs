@@ -6,7 +6,7 @@ if (!['ai', 'core'].includes(target) || !destination) throw new Error('Usage: bu
 
 // Include computed imports and the metadata-only commands used by operators.
 const entries = [
-  'server.ts', 'recovery-direct-coordinator.ts', 'modules/renditions/worker.ts',
+  'server.ts', 'transfer-direct-coordinator.ts', 'modules/renditions/worker.ts',
   'modules/workers/dispatch.ts', 'scripts/retry-compression-upgrade.ts',
   'scripts/set-user-role.ts', 'scripts/seed-google-config-if-present.ts', 'scripts/seed-google-config.ts',
   'scripts/revoke-public-drive-permissions.ts', 'scripts/test-s3-connection.ts',
@@ -22,7 +22,7 @@ const build = await Bun.build({
 })
 if (!build.success || !build.metafile) throw new Error('Cannot trace control services')
 const files = new Map()
-const forbidden = /^(?:recovery-direct-worker\.ts|scripts\/.*-worker\.ts|modules\/(?:compressor|processing-worker|media-worker|media-renderer)\/|modules\/media-frames\/(?!(?:limits|dimensions|abortable)\.ts$)|modules\/recovery\/(?:render-|sandbox|direct-client|presentation)|modules\/archive\/worker|modules\/renditions\/remote-engine)/
+const forbidden = /^(?:transfer-direct-worker\.ts|scripts\/.*-worker\.ts|modules\/(?:compressor|processing-worker|media-worker|media-renderer)\/|modules\/media-frames\/(?!(?:limits|dimensions|abortable)\.ts$)|modules\/archive\/worker|modules\/renditions\/remote-engine)/
 const blocked = []
 for (const [path, input] of Object.entries(build.metafile.inputs)) {
   const file = await realpath(path)

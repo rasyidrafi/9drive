@@ -1,6 +1,6 @@
 # Standalone external workers
 
-Build and run compression, thumbnail, processing and recovery workers on a separate host without the backend image, database, or provider credentials. Each image contains only the worker runtime and its media tools; it talks to the backend over lease-scoped HTTPS and reads its own worker token from a mounted file.
+Build and run compression, thumbnail, processing and transfer workers on a separate host without the backend image, database, or provider credentials. Each image contains only the worker runtime and its media tools; it talks to the backend over lease-scoped HTTPS and reads its own worker token from a mounted file.
 
 The images come from [`Dockerfile`](./Dockerfile) with build context `../backend` from this directory. Run them on trusted worker hosts, not the API host. The API and coordinators handle authorization, queues, signed URLs and metadata; workers read and write media directly with S3. There is no API-host renderer, byte relay or local fallback. The optional [budget overlay](compose.budget.yml) coordinates participating workers on one trusted host alongside container resource limits.
 
@@ -11,7 +11,7 @@ The images come from [`Dockerfile`](./Dockerfile) with build context `../backend
 | `compression` | `src/scripts/compression-worker.ts` | `image.compress`, `video.compress` | `.../api/worker/v2/compression` |
 | `thumbnail` | `src/scripts/media-worker.ts` | `image.thumbnail`, `video.thumbnail` | `.../api/worker/v2/media` |
 | `processing` | `src/scripts/processing-worker.ts` | `image.rendition`, `video.rendition`, `video.frame`, `ai.preview`, `people.thumbnail`, `people.grouping` | `.../api/worker/v2/processing` |
-| `recovery-direct` | `src/recovery-direct-worker.ts` | Upload verification, recovery and ZIP | Private coordinator over TLS |
+| `transfer-direct` | `src/transfer-direct-worker.ts` | Upload verification and ZIP | Private coordinator over TLS |
 
 `processing` includes the rendition engine (`modules/renditions/remote-engine.ts`), the optional AI preview and People engines under `modules/ai/{preview,people}-remote-engine.ts`, and the isolated preview decoder. `thumbnail` includes `9drive-video` for bounded video frame sampling; `processing` includes it for video preview generation.
 
@@ -24,13 +24,13 @@ Worker enrollment requires explicit approval (`trusted: true`). Use `/me/media/w
 From `9drive/`:
 
 ```sh
-docker build -f workers/Dockerfile --target recovery-direct -t 9drive-worker-recovery:local ./backend
+docker build -f workers/Dockerfile --target transfer-direct -t 9drive-worker-transfer:local ./backend
 docker build -f workers/Dockerfile --target compression -t 9drive-worker-compression:local ./backend
 docker build -f workers/Dockerfile --target thumbnail   -t 9drive-worker-thumbnail:local   ./backend
 docker build -f workers/Dockerfile --build-context contracts=./contracts --target processing -t 9drive-worker-processing:local ./backend
 ```
 
-Build only the image you need. All targets run TypeScript directly with Bun 1.5.0 as UID/GID `10001`. The processing and thumbnail images include `9drive-video`; all images include FFmpeg and ffprobe. Recovery uses an isolated decoder and Zod.
+Build only the image you need. All targets run TypeScript directly with Bun 1.5.0 as UID/GID `10001`. The processing and thumbnail images include `9drive-video`; all images include FFmpeg and ffprobe. The transfer worker uses Zod.
 
 People grouping uses the reviewed catalog bundled in the processing image. Set `AI_PROFILES` to the same additional descriptors as the backend if you use operator-defined profiles.
 
@@ -66,10 +66,10 @@ Copy [`compose.example.yml`](./compose.example.yml) and [`env.example`](./env.ex
 cd workers
 cp env.example .env
 # Place tokens in ./secrets/* or set *_SECRET_FILE to their paths.
-docker compose -f compose.example.yml up -d --build worker-processing worker-thumbnail worker-compression worker-recovery
+docker compose -f compose.example.yml up -d --build worker-processing worker-thumbnail worker-compression worker-transfer
 ```
 
-For recovery, bind the local SSH tunnel at 127.0.0.1 port 19417 to coordinator loopback port 9417. Install the public coordinator certificate at `secrets/recovery.crt` or set `MEDIA_RECOVERY_CA_FILE`. Use a private mode-0600 processing token owned by UID 10001. The pinned registration needs both rendition grants. Compression and recovery require a host that permits their isolated decoder sandbox. The [native staging guide](../backend/native/RECOVERY-WORKER.md) describes the worker dependencies.
+For transfer, bind the local SSH tunnel at 127.0.0.1 port 19417 to coordinator loopback port 9417. Install the public coordinator certificate at `secrets/transfer.crt` or set `TRANSFER_CA_FILE`. Use a private mode-0600 processing token owned by UID 10001. The pinned registration needs both rendition grants. Compression requires a host that permits their isolated decoder sandbox. The [native staging guide](../backend/native/TRANSFER-WORKER.md) describes the worker dependencies.
 
 The example keeps the root filesystem read-only, drops all capabilities, sets `no-new-privileges`, uses private local disk volumes for compression and processing and tmpfs for thumbnail scratch, and applies CPU, memory, and PID limits. Size each scratch volume for every concurrent slot, including input, output, and encoder intermediates. Video tasks need substantially more scratch than image or People tasks.
 
@@ -154,7 +154,7 @@ For `ai.preview`, `people.thumbnail`, and `people.grouping`, register and grant 
 | `VIDEO_CRF` | encoder default | Quality setting; `libx264` defaults to 26 (0–51). |
 | `VIDEO_THREADS` | `2` | Local encoding thread budget. |
 
-Compression workers can only use granted tasks. Configure `TRUSTED_COMPRESSION_WORKER_ID` on the API with the allowed registered worker IDs. The worker verifies source and output, uploads directly to S3 and submits a lease-bound proof; the API checks proof, metadata and current authorization before publishing. Keep scratch sized for input plus output per slot and allow long completion requests through the reverse proxy. When appropriate, recovery and normalization run on the trusted worker; capacity shortages defer the job.
+Compression workers can only use granted tasks. Configure `TRUSTED_COMPRESSION_WORKER_ID` on the API with the allowed registered worker IDs. The worker verifies source and output, uploads directly to S3 and submits a lease-bound proof; the API checks proof, metadata and current authorization before publishing. Keep scratch sized for input plus output per slot and allow long completion requests through the reverse proxy. When appropriate, normalization run on the trusted worker; capacity shortages defer the job.
 
 ### Thumbnail
 
@@ -187,4 +187,4 @@ On one trusted host, add `-f compose.budget.yml` **after** `-f compose.example.y
 
 The trusted `ai.preview` processing worker creates bounded frames for inference. For range-based video previews it must advertise `rangeInput: true`; the API holds a live producer authorization and range budget, while the worker retrieves the authorized range directly from S3. A coordinator restart invalidates the producer and the attempt must be retried. Signed URLs are short-lived; request a fresh ticket only after reauthorization.
 
-Provision scratch and admission limits on each worker host, not on the API host. Compression video jobs may need space for source, output and recovery intermediates per slot; actual free space can narrow admission. Hardware selection belongs to the trusted executor. Recovery, upload verification and ZIP assembly use the pinned external recovery worker and its private scratch; see [recovery operations](../docs/storage/media-recovery.md). Give workers access to both the coordinator and the required HTTPS S3 endpoint, without mounting permanent provider credentials.
+Provision scratch and admission limits on each worker host, not on the API host. Compression video jobs may need space for source, output and intermediates per slot; actual free space can narrow admission. Hardware selection belongs to the trusted executor. Upload verification and ZIP assembly use the pinned external transfer worker and its private scratch; see [transfer operations](../docs/storage/transfers.md). Give workers access to both the coordinator and the required HTTPS S3 endpoint, without mounting permanent provider credentials.

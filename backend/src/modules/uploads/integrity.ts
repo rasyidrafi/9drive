@@ -40,8 +40,6 @@ export async function rejectUploadPublication(tx: Prisma.TransactionClient, file
   })
   await tx.compressionJob.updateMany({ where: { ...identity, status: 'queued', leaseHash: null, objectId: null },
     data: { status: 'failed', errorCode: uploadDigestMismatch, completedAt } })
-  await tx.mediaRecoveryJob.updateMany({ where: { ...identity, status: 'WAITING_SOURCE' },
-    data: { status: 'UNAVAILABLE', outcome: 'UNAVAILABLE', reasonCode: uploadDigestMismatch, completedAt } })
   await tx.mediaJob.updateMany({ where: { ...identity, status: { in: ['queued', 'leased'] } },
     data: { ...stopped, status: 'cancelled' } })
   await tx.aiJob.updateMany({ where: { userId, fileId, status: { in: ['queued', 'leased'] } },

@@ -61,12 +61,6 @@ async function sendLocalThumbnail(req: AuthRequest, { res, id, version }: {
   return true
 }
 
-function checkedRecoveryVersion(file: Awaited<ReturnType<typeof lookupThumbnail>>['file'], version: string | undefined) {
-  if (version === undefined) return null
-  const repaired = /^([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(version)
-  assertThumbnailVersion(file, repaired?.[1] ?? version)
-  return repaired
-}
 
 export async function getFileThumbnail(req: AuthRequest, res: Response) {
   const id = String(req.params.id)
@@ -81,9 +75,8 @@ export async function getFileThumbnail(req: AuthRequest, res: Response) {
       message: 'Invalid thumbnail version.',
     })
   }
-  // WHY: A repaired cover has its own cache identity, tied to the exact published recovery.
-  const repaired = checkedRecoveryVersion(file, version)
-  const thumbnail = await getThumbnail(file, { snapshot: job, recoveryVersion: repaired?.[2] })
+  if (version !== undefined) assertThumbnailVersion(file, version)
+  const thumbnail = await getThumbnail(file, { snapshot: job })
   if (isDestroyed(res)) return
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer')
   if (thumbnail === null) return sendPendingThumbnail(res)

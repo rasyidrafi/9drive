@@ -10,15 +10,15 @@ import { createServer as createHttpServer, request as httpRequest, type Incoming
 import { createServer as createNetServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const database = process.env.RECOVERY_TEST_DATABASE_URL
+const database = process.env.TRANSFER_TEST_DATABASE_URL
 if (database) {
   const url = new URL(database)
   assert.equal(url.protocol, 'mysql:')
   assert.equal(url.hostname, '127.0.0.1')
-  assert.match(url.pathname, /^\/recovery_job_test\w*$/)
+  assert.match(url.pathname, /^\/transfer_job_test\w*$/)
   assert.equal(url.search, '')
 }
-Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/recovery_job_test', FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_ENABLED: 'false' })
+Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/transfer_job_test', FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_ENABLED: 'false' })
 const { prisma } = await import('../src/config/prisma.js')
 afterAll(async () => { await prisma.$disconnect() })
 const sha = (body: Buffer) => createHash('sha256').update(body).digest('hex')

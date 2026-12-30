@@ -33,23 +33,4 @@ test('private playback access uses an authenticated POST and the API-relative ca
   assert.match(value.url, /\/files\/preview\/new-token$/)
   assert.equal(value.version, 'source-v1')
   assert.equal(value.directUrl, 'https://cdn.test/video')
-  globalThis.fetch = async () => Response.json({ path: '/files/preview/raw', version: 'source-v1',
-    directUrl: 'https://cdn.test/raw', driveUrl: 'https://provider.test/embed',
-    recovery: { path: '/files/preview/private/recovery/key', version: 'key', outcome: 'PARTIAL', mimeType: 'video/mp4' } })
-  const ordinary = await requestPreviewAccess('file/id', { signal })
-  assert.match(ordinary.url, /\/files\/preview\/raw$/)
-  assert.equal(ordinary.directUrl, 'https://cdn.test/raw')
-  const recovered = await requestPreviewAccess('file/id', { signal, preferRecovery: true })
-  assert.match(recovered.url, /\/files\/preview\/private\/recovery\/key$/)
-  assert.equal(recovered.directUrl, undefined)
-  assert.equal(recovered.driveUrl, undefined)
-  assert.equal(recovered.recovery.outcome, 'PARTIAL')
-  globalThis.fetch = async () => Response.json({ path: '/files/preview/raw', version: 'source-v1',
-    recoveryState: { state: 'checking', stage: 'reading', bytes: '12', totalBytes: '30' } })
-  const pending = await requestPreviewAccess('file/id', { signal, preferRecovery: true })
-  assert.equal(pending.recoveryState.state, 'checking')
-  assert.equal(pending.recoveryState.stage, 'reading')
-  assert.equal(pending.recoveryState.bytes, '12')
-  assert.equal(pending.recoveryState.totalBytes, '30')
-  assert.match(pending.url, /\/files\/preview\/raw$/)
 })

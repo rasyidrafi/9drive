@@ -227,7 +227,7 @@ async function sourceView(state: ContainerState, onRemux?: (bytes: number) => vo
     const box = await readBoxHeader(state, simpleLayout && state.hasMdat)
     if (box.repair) return await recoverMovie(state, { box, onRemux })
     if (box.type === 'moov') return state.hasMdat ? await relocateSource(state, box) : asset
-    simpleLayout &&= recoveryPrefix(state, box)
+    simpleLayout &&= containerPrefix(state, box)
     if (box.type === 'mdat' && !state.hasMdat) {
       state.dataEnd = state.position + box.size
       state.hasMdat = true
@@ -239,7 +239,7 @@ async function sourceView(state: ContainerState, onRemux?: (bytes: number) => vo
   return asset
 }
 
-function recoveryPrefix(state: ContainerState, box: BoxHeader) {
+function containerPrefix(state: ContainerState, box: BoxHeader) {
   if (state.position === BIG_ZERO) return box.type === 'ftyp'
   if (box.type === 'mdat') return !state.hasMdat
   return box.type === 'free' || box.type === 'skip' || box.type === 'wide'
@@ -255,7 +255,7 @@ async function recoverMovie(state: ContainerState, { box, onRemux }: { box: BoxH
     return onRemux ? reportFirstPass(view, onRemux) : view
   } catch (cause) {
     state.signal.throwIfAborted()
-    throw Object.assign(new Error('Incomplete movie', { cause }), { code: 'RECOVERY_FAILED' })
+    throw Object.assign(new Error('Incomplete movie', { cause }), { code: 'INVALID_CONTAINER' })
   }
 }
 

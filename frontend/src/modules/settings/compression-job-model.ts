@@ -122,8 +122,6 @@ const skipExplanations = new Map([
   ['NOT_VISUAL_MEDIA', 'Verification found no image or video to compress. The original is unchanged.'],
   ['NORMALIZATION_FAILED', 'The media could not be decoded or converted safely. The original is unchanged.'],
   ['INVALID_CONTAINER', 'The media container is invalid or cannot be safely read.'],
-  ['RECOVERY_FAILED', 'The media could not be recovered safely.'],
-  ['RECOVERY_EXHAUSTED', 'Automatic recovery could not verify a usable image or video. The original is unchanged.'],
   ['DECODE_FAILED', 'The media could not be decoded safely.'],
   ['WORKER_CAPACITY', 'Waiting for worker resources. Compression will retry automatically.'],
   ['RESOURCE_LIMIT_EXCEEDED', 'The media exceeds the safe decoding limits. The original is unchanged.'],

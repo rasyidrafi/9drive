@@ -46,7 +46,7 @@ mock.module('../../src/modules/ai/canonical-preview.js', () => ({
   getPublishedCanonicalPreview: async () => cachedFrame,
   putCanonicalPreviews: async (_db: unknown, options: any) => { published = options; return await options.bind(prisma) },
 }))
-mock.module('../../src/modules/recovery/restrictions.js', () => ({ requiresRecoveryPresentation: async () => false }))
+mock.module('../../src/modules/verification/restrictions.js', () => ({ isPreviewPending: async () => false }))
 const { HttpError } = await import('../../src/utils/http-error.js')
 const { prisma } = await import('../../src/config/prisma.js')
 const { resultSourceVersion } = await import('../../src/modules/ai/result-source.js')

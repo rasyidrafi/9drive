@@ -14,13 +14,12 @@ import { privateResponse } from '../../middleware/private-response.middleware.js
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { availableProcessingTasks, processingDir, processingTasks } from './processing-store.js'
-import { canProcess, isRecoveryTask, needsRange, scratchInputBytes } from './processing-capabilities.js'
+import { canProcess, isTransferTask, needsRange, scratchInputBytes } from './processing-capabilities.js'
 import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
 import { videoOutputLimits, type VideoOutputLimits } from '../renditions/video-output-budget.js'
 import { verifiedEtagSchema } from '../s3/direct-requirements.js'
-import { signArtifactPut, confirmArtifact, signArtifactInput } from '../s3/direct-artifact.js'
-import { pinnedRecoveryPresentation } from '../media/recovered-input.js'
+import { signArtifactPut, confirmArtifact } from '../s3/direct-artifact.js'
 import { changed } from '../renditions/source-provider.js'
 import { processingObjectKey } from './processing-object.js'
 
@@ -413,7 +412,7 @@ function isClaimable(job: ProcessingJob, options: ClaimOptions): boolean {
 }
 
 function workerCanClaim(job: ProcessingJob, options: ClaimOptions): boolean {
-  return !isRecoveryTask(job.task) && job.userId === options.worker.userId &&
+  return !isTransferTask(job.task) && job.userId === options.worker.userId &&
     options.tasks.includes(job.task) &&
     (options.maxInputBytes === undefined || scratchInputBytes(job) <= options.maxInputBytes) &&
     (options.worker.capabilities == null ? !needsRange(job) : canProcess(options.worker.capabilities, job))
@@ -700,14 +699,6 @@ async function serveRange({ res, worker, proof }: InputRequest, job: ProcessingJ
       const checkSource = async () => {
         await requireLease({ worker, proof })
         if (!await processingSource(job)) notFound()
-      }
-      if (source.recoveryPin != null && !source.preview) {
-        const artifact = await pinnedRecoveryPresentation(source.file, source.recoveryPin)
-        if (BigInt(artifact.bytes) !== job.inputBytes) throw changed()
-        const ticket = await signArtifactInput(source.file, { ...artifact, range: header, expiresAt: job.leaseExpiresAt })
-        await checkSource()
-        res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
-        return
       }
       await offerInput(res, { ...source, range: header, check: checkSource })
     } })

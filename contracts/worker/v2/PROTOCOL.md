@@ -2,7 +2,7 @@
 
 ## Direct source conditions
 
-Original input tickets use one of these HTTPS S3 conditions, including those returned by the recovery coordinator, ZIP, media, compression and processing endpoints.
+Original input tickets use one of these HTTPS S3 conditions, including those returned by the transfer coordinator, ZIP, media, compression and processing endpoints.
 
 - With `etag`, send the exact signed `If-Match` and require the same response ETag.
 - If the provider returns the empty quoted ETag on an older object, the control service can instead sign `If-Unmodified-Since` and return `lastModified` in HTTP date format plus the verified `sha256`. Repeat that date exactly and check the response `Last-Modified`. Confirm the SHA-256 on each whole-object transfer. Initial verification computes the first digest itself, so its dated ticket omits `sha256`.
@@ -11,13 +11,9 @@ Original input tickets use one of these HTTPS S3 conditions, including those ret
 
 The OpenAPI contract is [`openapi.json`](./openapi.json). The AI enrollment, task result and consent contract is in [`AI.md`](./AI.md).
 
-## Trusted external coordinator: recovery, verification and ZIP
+## Trusted external coordinator: verification and ZIP
 
-The dedicated loopback TLS coordinator is distinct from public worker-v2 discovery. Its pinned, registered external processing worker is authorized on every request, including owner and recovery grants. See [`recovery-openapi.json`](./recovery-openapi.json). The configured base URL may have a proxy prefix. All control traffic is JSON only (16 KiB maximum); never send file bytes, bearer credentials, leases or signed URLs in logs. Send the bearer on every request and `X-Recovery-Lease` on leased operations. Storage requests must not carry either credential, cookies or redirects.
-
-`POST /claim` accepts `{"recoveryVersion":2,"profiles":["png","bmff","jpeg","webp","gif"],"maxInputBytes":123456}` with every profile exactly once and a positive safe-integer capacity. `204` means no work. A `200` response contains `{lease,inputBytes,inputDigest,mimeType,input:sourceTicket}`. The worker downloads directly over HTTPS using the signed source condition and identity encoding, verifies the exact length and SHA-256, and processes only on the trusted worker. The lease is renewable for 60 seconds via `POST /renew`; lost leases abort work. `/fail` requests a retry; `/capacity` defers for insufficient capacity.
-
-For output, compute the complete output digest and each part digest locally. `POST /part` accepts `{number,bytes,digest,total,mime,outputDigest}` (positive safe integers; lowercase SHA-256 digests), in order starting at 1. Parts are 16 MiB except the final remainder. It returns `{url,headers}` for a direct S3 PUT; use the exact signed headers. Output is limited to input length plus 12 bytes. The coordinator lists and verifies uploaded parts, completes the multipart upload and checks object metadata; no file contents go through the coordinator. `POST /complete` accepts `{format,detectedKind,result,proof?}`. Output-bearing `NORMAL`, `REPAIRED` and `PARTIAL` require `{bytes,digest}` proof; `PARTIAL` is restricted to verified GIF coverage. `UNCHANGED`, `UNAVAILABLE` and `NOT_MEDIA` have no proof; the last two require a stable reason code. Successful completion is `204`, not permission to overwrite the original. Publication rechecks source generation, authorization and lease.
+The dedicated loopback TLS coordinator is distinct from public worker-v2 discovery. Its pinned, registered external processing worker is authorized on every request, including owner and rendition grants. See [`transfer-openapi.json`](./transfer-openapi.json). The configured base URL may have a proxy prefix. All control traffic is JSON only (16 KiB maximum); never send file bytes, bearer credentials, leases or signed URLs in logs. Send the bearer on every request and `X-Transfer-Lease` on leased operations. Storage requests must not carry either credential, cookies or redirects.
 
 The same pinned credential authorizes `/verification` and `/archive`. `POST /verification/claim` returns `204` or `{lease,inputBytes,input:sourceTicket}`. The worker fetches the source directly with the signed source condition, computes SHA-256 and identifies its type, then sends `/verification/complete` with `{digest,detectedType?}` or `/verification/release`. Verification has a one-hour lease and rechecks the source before accepting metadata.
 
@@ -198,7 +194,7 @@ Success: `200 {}`; the job records `WORKER_FAILED`. Stale/expired leases return 
 
 When an artifact PUT using `If-None-Match: *` returns 412, the previous attempt may have committed before losing its reply. Reconcile it through the same acknowledgment protocol. A 412 alone never establishes success. Multipart part uploads still require a successful PUT.
 
-Processing and thumbnail result acknowledgments normally return 204. When S3 omits a full-object SHA-256, an acknowledgment can return 202 with `{url,etag}`. Send a direct GET with the signed `If-Match` and identity encoding. Verify the ETag, exact length and SHA-256 against the worker's output. Repeat the acknowledgment once with `verifiedEtag` set to that quoted ETag. Never acknowledge a mismatch. The control service rechecks the generation, owner, source and lease. The same exchange applies to archive completion and to the `proof` inside recovery completion.
+Processing and thumbnail result acknowledgments normally return 204. When S3 omits a full-object SHA-256, an acknowledgment can return 202 with `{url,etag}`. Send a direct GET with the signed `If-Match` and identity encoding. Verify the ETag, exact length and SHA-256 against the worker's output. Repeat the acknowledgment once with `verifiedEtag` set to that quoted ETag. Never acknowledge a mismatch. The control service rechecks the generation, owner, source and lease. The same exchange applies to archive completion.
 
 Worker implementations must preserve the signed-URL and receipt protocol described above. A worker must stop and discard unpublished output if a lease or authorization is lost.
 
@@ -220,7 +216,7 @@ All job operations require the lease header. `POST /jobs/{id}/direct` with `{"ac
 
 `POST /jobs/{id}/complete` requires `{sourceDigest,outputDigest,repaired,normalized,partialFrames?}`; digests are lowercase SHA-256 and partial frame coverage is permitted only for repaired images. The worker verifies source and result before reporting these facts; the API checks lease, staged object and metadata and then applies the queued publication policy. `skip` accepts a stable reason and optional detail; `fail`, `cancel` and `retry` accept `{}`. Capacity unavailability is not proof that media is damaged. Never send provider diagnostics.
 
-Skip details are restricted to the stable codes in `backend/src/modules/compression/skip.ts`; arbitrary error messages or provider diagnostics must not be sent. Normalization may report `INVALID_CONTAINER`, `RECOVERY_FAILED`, `DECODE_FAILED`, `RESOURCE_LIMIT_EXCEEDED`, or `INSUFFICIENT_DISK_SPACE`. Older workers and history may use `NORMALIZATION_FAILED` or omit the detail. For `insufficient`, the stored reason remains `INSUFFICIENT_SAVINGS` regardless of detail.
+Skip details are restricted to the stable codes in `backend/src/modules/compression/skip.ts`; arbitrary error messages or provider diagnostics must not be sent. Normalization may report `INVALID_CONTAINER`, `DECODE_FAILED`, `RESOURCE_LIMIT_EXCEEDED`, or `INSUFFICIENT_DISK_SPACE`. Older workers and history may use `NORMALIZATION_FAILED` or omit the detail. For `insufficient`, the stored reason remains `INSUFFICIENT_SAVINGS` regardless of detail.
 
 Repaired and automatic replacement-mode outputs are published as retained derivatives. Healthy review-mode outputs remain review candidates. Advertise the actual output MIME and encoders. Accepted pairs are AV1/Opus in WebM and H.264 (`avc1`) or HEVC (`hvc1`) with AAC in fast-start MP4. Audio is required exactly when present on the source. The encoder is responsible for output quality and the declared digest. The API does not re-decode or rehash the uploaded media. Non-normalized preservation rules are unchanged.
 

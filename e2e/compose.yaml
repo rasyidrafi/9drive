@@ -51,9 +51,8 @@ services:
       ALLOW_REGISTRATION: 'true'
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       NODE_EXTRA_CA_CERTS: /s3-trust/ca.crt
-      MEDIA_RECOVERY_ENABLED: 'true'
-      MEDIA_RECOVERY_REMOTE_WORKER_ID: ${FIXTURE_RECOVERY_ID:?run through e2e/run.sh or media-run.sh}
-      MEDIA_RECOVERY_REMOTE_TASKS: image.recovery,video.recovery
+      TRANSFER_REMOTE_WORKER_ID: ${FIXTURE_TRANSFER_ID:?run through e2e/run.sh or media-run.sh}
+      TRANSFER_REMOTE_TASKS: image.transfer,video.transfer
     volumes:
       - s3_trust:/s3-trust:ro
       - rendition_receipts:/var/lib/9drive/renditions
@@ -79,7 +78,6 @@ services:
         FRONTEND_URL: http://frontend
         JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
         TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
-        MEDIA_RECOVERY_ENABLED: 'true'
         RENDITION_ROOT: /var/lib/9drive/renditions
         NODE_EXTRA_CA_CERTS: /s3-trust/ca.crt
       volumes: ['s3_trust:/s3-trust:ro', 'rendition_receipts:/var/lib/9drive/renditions']
@@ -101,12 +99,12 @@ services:
       FIXTURE_THUMBNAIL_ID: ${FIXTURE_THUMBNAIL_ID:?missing fixture worker ID}
       FIXTURE_COMPRESSION_ID: ${FIXTURE_COMPRESSION_ID:?missing fixture worker ID}
       FIXTURE_PROCESSING_ID: ${FIXTURE_PROCESSING_ID:?missing fixture worker ID}
-      FIXTURE_RECOVERY_ID: ${FIXTURE_RECOVERY_ID:?missing fixture worker ID}
+      FIXTURE_TRANSFER_ID: ${FIXTURE_TRANSFER_ID:?missing fixture worker ID}
     volumes:
       - thumbnail_token:/tokens/thumbnail
       - compression_token:/tokens/compression
       - processing_token:/tokens/processing
-      - recovery_token:/tokens/recovery
+      - transfer_token:/tokens/transfer
       - fixture_ready:/fixture-ready
 
   media-worker:
@@ -180,36 +178,35 @@ services:
       NODE_EXTRA_CA_CERTS: /s3-trust/ca.crt
     volumes: ['s3_trust:/s3-trust:ro', 'processing_token:/token:ro']
 
-  recovery-coordinator:
+  transfer-coordinator:
     build: ../backend
     network_mode: service:backend
     depends_on:
       backend: {condition: service_healthy}
-    entrypoint: [sh, -c, 'while [ ! -f /fixture-ready/ready ]; do sleep 1; done; exec bun src/recovery-direct-coordinator.ts']
+    entrypoint: [sh, -c, 'while [ ! -f /fixture-ready/ready ]; do sleep 1; done; exec bun src/transfer-direct-coordinator.ts']
     environment:
       DATABASE_URL: mysql://root:disposable-test-only@mysql:3306/isolated
       JWT_ACCESS_SECRET: disposable-fixture-only-no-real-data-allowed
       TOKEN_ENCRYPTION_KEY: isolated-ephemeral-fixture-only-12345
       FRONTEND_URL: http://frontend
       TRUSTED_COMPRESSION_WORKER_ID: ${FIXTURE_COMPRESSION_ID:?missing fixture worker ID}
-      MEDIA_RECOVERY_ENABLED: 'true'
-      MEDIA_RECOVERY_REMOTE_WORKER_ID: ${FIXTURE_RECOVERY_ID:?missing fixture worker ID}
-      MEDIA_RECOVERY_REMOTE_TASKS: image.recovery,video.recovery
-      MEDIA_RECOVERY_TLS_CERT: /coordinator/server.crt
-      MEDIA_RECOVERY_TLS_KEY: /coordinator/server.key
+      TRANSFER_REMOTE_WORKER_ID: ${FIXTURE_TRANSFER_ID:?missing fixture worker ID}
+      TRANSFER_REMOTE_TASKS: image.transfer,video.transfer
+      TRANSFER_TLS_CERT: /coordinator/server.crt
+      TRANSFER_TLS_KEY: /coordinator/server.key
       NODE_EXTRA_CA_CERTS: /s3-trust/ca.crt
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
     volumes: ['s3_trust:/s3-trust:ro', 'coordinator_tls:/coordinator:ro', 'fixture_ready:/fixture-ready:ro']
 
-  recovery-worker:
+  transfer-worker:
     build:
       context: ../backend
       dockerfile: ../workers/Dockerfile
-      target: recovery-direct
+      target: transfer-direct
     network_mode: service:backend
     depends_on:
       backend: {condition: service_healthy}
-    entrypoint: [sh, -c, 'while [ ! -r /token/token ]; do sleep 1; done; exec bun src/recovery-direct-worker.ts']
+    entrypoint: [sh, -c, 'while [ ! -r /token/token ]; do sleep 1; done; exec bun src/transfer-direct-worker.ts']
     user: '10001:10001'
     read_only: true
     tmpfs: ['/tmp:size=2g,uid=10001,gid=10001,mode=0700']
@@ -219,11 +216,11 @@ services:
     mem_limit: 4g
     pids_limit: 128
     environment:
-      MEDIA_RECOVERY_REMOTE_URL: https://127.0.0.1:9417
-      MEDIA_RECOVERY_REMOTE_TOKEN_FILE: /token/token
-      MEDIA_RECOVERY_DIRECTORY: /tmp
+      TRANSFER_REMOTE_URL: https://127.0.0.1:9417
+      TRANSFER_REMOTE_TOKEN_FILE: /token/token
+      TRANSFER_DIRECTORY: /tmp
       NODE_EXTRA_CA_CERTS: /s3-trust/ca.crt
-    volumes: ['s3_trust:/s3-trust:ro', 'recovery_token:/token:ro']
+    volumes: ['s3_trust:/s3-trust:ro', 'transfer_token:/token:ro']
   frontend:
     build:
       context: ../frontend
@@ -259,5 +256,5 @@ volumes:
   thumbnail_token:
   compression_token:
   processing_token:
-  recovery_token:
+  transfer_token:
   fixture_ready:

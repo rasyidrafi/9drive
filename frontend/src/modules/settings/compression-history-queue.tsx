@@ -118,7 +118,7 @@ function CompressionReviewRow({
         <SettingsFileThumbnail fileId={job.fileId} />
         <span>
           {label}
-          {job.partialFrames != null && <small>Partial recovery · {job.partialFrames} verified frames</small>}
+          {job.partialFrames != null && <small>Incomplete output · {job.partialFrames} verified frames</small>}
           <small>
             {reviewBytes(job.originalBytes)} → {job.outputBytes !== null && job.outputBytes !== '' ? reviewBytes(job.outputBytes) : '—'}
           </small>

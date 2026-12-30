@@ -10,7 +10,7 @@ const { reconcile } = require('../src/modules/compression/object-journal.js') as
 
 const { validationFingerprint } = require('../src/modules/compression/worker-proof.js') as typeof import('../src/modules/compression/worker-proof.js')
 const modifiedMs = Date.UTC(2026, 1, 1)
-function fixture(dated = false) {
+function fixture(dated = false, stillVisible = false) {
   const stub = (target: object, name: string, fn: (...args: any[]) => unknown) => {
     const original = Reflect.get(target, name)
     Reflect.set(target, name, fn)
@@ -28,6 +28,7 @@ function fixture(dated = false) {
     Object.assign(job, { workerProof: validationFingerprint({ ...job, file: { contentSha256: digest } } as never, job.outputEtag) })
   }
   const events: string[] = []
+  let deleted = false
   let referenced = false
   let newEtag = '"new"'
   let oldEtag = dated ? '""' : '"old"'
@@ -47,6 +48,7 @@ function fixture(dated = false) {
     if (command instanceof HeadObjectCommand) {
       const isNew = command.input.Key === 'new'
       events.push(`head:${command.input.Key}`)
+      if (!isNew && deleted && !stillVisible) throw Object.assign(new Error(), { name: 'NotFound', $metadata: { httpStatusCode: 404 } })
       return { LastModified: new Date(time), ContentLength: isNew ? 20 : 100, ETag: isNew ? newEtag : oldEtag, ContentType: 'video/mp4' }
     }
     assert.ok(command instanceof DeleteObjectCommand)
@@ -56,6 +58,7 @@ function fixture(dated = false) {
       assert.equal(command.input.IfMatchLastModifiedTime?.getTime(), modifiedMs)
       assert.equal(command.input.IfMatchSize, 100)
     } else assert.equal(command.input.IfMatch, '"old"')
+    deleted = true
     events.push('delete:old')
     return { $metadata: { httpStatusCode: 204 } }
   })
@@ -66,7 +69,7 @@ function fixture(dated = false) {
 test('old object retires only after published output is verified and no file references it', async () => {
   const { row, events } = fixture()
   await reconcile(row)
-  assert.deepEqual(events, ['head:new', 'head:old', 'delete:old', 'journal', 'quota'])
+  assert.deepEqual(events, ['head:new', 'head:old', 'delete:old', 'head:old', 'journal', 'quota'])
 })
 
 test('retirement keeps original when output changes, source changes, or another file references it', async () => {
@@ -109,7 +112,7 @@ test('retirement refuses a versioned bucket rather than leaving hidden source ve
 test('dated source retires with worker digest proof, date and size conditions', async () => {
   const f = fixture(true)
   await reconcile(f.row)
-  assert.deepEqual(f.events, ['head:new', 'head:old', 'delete:old', 'journal', 'quota'])
+  assert.deepEqual(f.events, ['head:new', 'head:old', 'delete:old', 'head:old', 'journal', 'quota'])
 })
 
 test('dated source survives a changed modification time or invalid worker proof', async () => {
@@ -119,4 +122,10 @@ test('dated source survives a changed modification time or invalid worker proof'
   Object.assign(f.job, { workerProof: 'invalid' })
   await assert.rejects(reconcile(f.row))
   assert.ok(!f.events.includes('delete:old'))
+})
+
+test('retirement stays pending if a gateway acknowledges deletion but still serves the original', async () => {
+  const f = fixture(true, true)
+  await reconcile(f.row)
+  assert.deepEqual(f.events, ['head:new', 'head:old', 'delete:old', 'head:old'])
 })

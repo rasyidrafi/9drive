@@ -1,5 +1,5 @@
 import { prisma } from '../config/prisma.js'
-import { candidates, retryBeforeUpgrade } from '../modules/compression/recovery-retry.js'
+import { candidates, retryBeforeUpgrade } from '../modules/compression/upgrade-retry.js'
 
 // WHY: Use the same pre-upgrade cutoff on restart, never a moving time window.
 async function main() {

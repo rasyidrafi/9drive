@@ -71,8 +71,7 @@ function checkKey(objectKey: string) {
 
 function sameGeneration(row: PrivateArtifact, head: HeadObjectCommandOutput) {
   if (row.verifiedEtag !== null && (row.verifiedEtag !== head.ETag || row.verifiedVersion !== (head.VersionId ?? null))) return false
-  const digest = row.objectKey.startsWith('.9drive-private/recovery-v1/') ? head.Metadata?.sha256 :
-    head.ChecksumSHA256 === undefined ? undefined : Buffer.from(head.ChecksumSHA256, 'base64').toString('hex')
+  const digest = head.ChecksumSHA256 === undefined ? undefined : Buffer.from(head.ChecksumSHA256, 'base64').toString('hex')
   return digest === undefined ? row.verifiedEtag !== null : digest === row.digest
 }
 

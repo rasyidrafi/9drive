@@ -21,7 +21,6 @@ function normalizationErrorCode(error: unknown): SkipDetail {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     switch (error.code) {
       case 'INVALID_CONTAINER':
-      case 'RECOVERY_FAILED':
       case 'DECODE_FAILED':
       case 'RESOURCE_LIMIT_EXCEEDED':
         return error.code

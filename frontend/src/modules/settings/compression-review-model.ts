@@ -112,7 +112,7 @@ export function describeSavings({
       label: 'Unavailable',
       blockedReason: 'Compressed output is unavailable, so the original cannot be replaced.',
     }
-  if (job.partialFrames != null) return { label: 'Partial recovery', blockedReason: 'Partial recovery cannot replace the original.' }
+  if (job.partialFrames != null) return { label: 'Incomplete output', blockedReason: 'Incomplete output cannot replace the original.' }
   const savings = compressionSavings(job.originalBytes, job.outputBytes)
   if (savings === null)
     return {

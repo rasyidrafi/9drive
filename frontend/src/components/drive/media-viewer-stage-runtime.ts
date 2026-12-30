@@ -29,14 +29,10 @@ export function animationMime(file: Media) {
   return extension !== undefined ? `image/${extension}` : undefined
 }
 
-function isVideo({ file, preferRecovery, recoveredMime }: { file: Media; preferRecovery: boolean; recoveredMime?: string }) {
-  const mimeType = preferRecovery ? recoveredMime ?? file.presentation?.mimeType ?? file.mimeType : file.mimeType
-  return !!mimeType?.startsWith('video/')
-}
 
 function getLayerRank(state: StageMediaState) {
   if (state.originalReady) return layerRanks.original
-  if (state.previewReady && !needsRepair(state.access?.recovery)) return layerRanks.medium
+  if (state.previewReady) return layerRanks.medium
   if (state.thumbReady) return layerRanks.thumbnail
   return 0
 }
@@ -50,44 +46,32 @@ function getAccountId() {
   }
 }
 
-function needsRepair(presentation: Media['presentation']) {
-  return presentation !== undefined && presentation.outcome !== 'NORMAL'
-}
-
-function useStageSources({ file, preferRecovery, checking }: { file: Media; preferRecovery: boolean; checking: boolean }) {
+function useStageSources({ file, checking }: { file: Media; checking: boolean }) {
   const refs = useStageRefs()
   const state = useStageMediaState()
-  const recovery = preferRecovery ? state.access?.recovery ?? file.presentation : undefined
-  const paths = useStagePaths(file, recovery)
-  const video = isVideo({ file, preferRecovery, recoveredMime: state.access?.recovery?.mimeType })
-  const restricted = needsRepair(recovery)
+  const paths = useStagePaths(file)
+  const video = !!file.mimeType?.startsWith('video/')
   const invalidate = useStageInvalidation({ refs, state })
   useThumbnailLease({
     thumbnail: paths.thumbnail,
-    invalidated: state.invalidated || (recovery !== undefined && recovery.mimeType !== file.mimeType),
+    invalidated: state.invalidated,
     invalidate,
     state,
   })
   useMediumLease({
     medium: paths.medium,
     video,
-    invalidated: state.invalidated || restricted || checking,
+    invalidated: state.invalidated || checking,
     mediumFailed: state.mediumFailed,
     invalidate,
     state,
   })
-  return { paths, refs, state, invalidate, video, restricted }
+  return { paths, refs, state, invalidate, video }
 }
 
 function previewManifestInput(video: boolean, access: StageMediaState['access']) {
   if (!video || !access) return
-  return access.recovery ? access.posterPreviewUrl : access.url
-}
-
-function recoveryVideoPoster(access: NonNullable<StageMediaState['access']>, manifest: Partial<MediaManifest> | { state: 'loading' | 'unavailable' }) {
-  // WHY: A NORMAL poster can be reused, while playback and downloads stay on the selected presentation.
-  if (access.recovery?.outcome !== 'NORMAL' || access.posterPreviewUrl === undefined || !('poster' in manifest)) return { state: 'original' as const }
-  return { state: 'original' as const, poster: manifest.poster, posterGrant: manifest.posterGrant }
+  return access.url
 }
 
 function stageReady({
@@ -119,11 +103,10 @@ function useStageView({
 }) {
   const rank = getLayerRank(state)
   const { pan, clamp } = useStagePan({ image: refs.image, zoom, rank })
-  const loadedManifest = useMediaManifest(
+  const manifest = useMediaManifest(
     previewManifestInput(video, state.access),
     presentation.thumbnailVersion,
   )
-  const manifest = state.access?.recovery ? recoveryVideoPoster(state.access, loadedManifest) : loadedManifest
   const manifestSources = manifest as Partial<MediaManifest>
   const initialVideo = useInitialVideoSources(video ? state.access?.url : undefined, manifest)
   const accountId = getAccountId()
@@ -134,24 +117,17 @@ function useStageView({
 export function useStageRuntime({
   file,
   zoom,
-  preferRecovery,
-  onRecoveryMime,
   checking,
 }: {
   file: Media
   checking: boolean
   zoom: number
-  preferRecovery: boolean
-  onRecoveryMime: (mimeType: string) => void
 }) {
-  const sources = useStageSources({ file, preferRecovery, checking })
+  const sources = useStageSources({ file, checking })
   const { video } = sources
   const access = useStageAccess({
     fileId: file.id,
-    preferRecovery,
-    requiredRecovery: preferRecovery ? file.presentation : undefined,
-    onRecoveryMime,
-    requireOriginal: isVideo({ file, preferRecovery }) || animationMime(file) !== undefined,
+    requireOriginal: video || animationMime(file) !== undefined,
     zoom,
     refs: sources.refs,
     state: sources.state,

@@ -1,4 +1,4 @@
-import { identifyMedia } from '../recovery/identify.js'
+import { identifyMedia } from '../verification/identify.js'
 import { maxRasterPixels, withinRasterBudget } from './raster-budget.js'
 import { decodeHeif } from './heif.js'
 import sharp, { type Metadata } from 'sharp'

@@ -1,5 +1,4 @@
 import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
-import { verifiedGifCoverage } from '../recovery/coverage.js'
 import { env } from '../../config/env.js'
 import { handoffValidated } from './worker-proof.js'
 import { skipDetails } from './skip.js'
@@ -92,7 +91,7 @@ compressionWorker.post('/jobs/:id/skip', async (req, res: WorkerResponse) => {
     reason: z.enum(['unsupported', 'insufficient']), detail: z.enum(skipDetails).optional(),
   }).parse(req.body)
   const job = await scope(req, res).check()
-  const code = reason === 'insufficient' ? 'INSUFFICIENT_SAVINGS' : detail ?? 'RECOVERY_EXHAUSTED'
+  const code = reason === 'insufficient' ? 'INSUFFICIENT_SAVINGS' : detail ?? 'DECODE_FAILED'
   await endAttempt(job, { code, outcome: reason === 'insufficient' ? 'skip' : 'fail' })
   res.json({})
 })
@@ -121,12 +120,10 @@ compressionWorker.post('/jobs/:id/output', async (req, res: WorkerResponse) => {
     throw error
   }
 })
-const partialFrames = z.number().int().refine(frames => verifiedGifCoverage({ frames, totalFrames: null, missingTail: true }) !== undefined)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 compressionWorker.post('/jobs/:id/complete', async (req, res: WorkerResponse) => {
-  const proof = z.strictObject({ sourceDigest: digest, outputDigest: digest, repaired: z.boolean(), normalized: z.boolean(), partialFrames: partialFrames.optional() }).parse(req.body)
+  const proof = z.strictObject({ sourceDigest: digest, outputDigest: digest, repaired: z.boolean(), normalized: z.boolean() }).parse(req.body)
   const job = await scope(req, res).check()
-  if (proof.partialFrames !== undefined && (!proof.repaired || job.task !== 'image.compress')) conflict()
   const credentialHash = tokenHash(header(req.headersDistinct.authorization).slice(BEARER_PREFIX.length))
   await handoffValidated(job, { ...proof, credentialHash })
   res.json({})

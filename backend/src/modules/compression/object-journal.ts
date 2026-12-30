@@ -58,28 +58,43 @@ async function reconcileReference(
   return await reconcileUnreferenced(storage, { row, job })
 }
 
-async function retireOriginal(storage: JournalStorage, { row, job }: { row: CompressionObject; job: JournalJob }) {
+type PublishedJob = NonNullable<JournalJob>
+
+function verifiedSourceDigest(job: PublishedJob, { row, pin, outputEtag }: { row: CompressionObject; pin: string; outputEtag: string }) {
+  const digest = pin.split(':')[2]
+  if (!digest || job.workerProof !== validationFingerprint({ ...job, file: { contentSha256: digest } }, outputEtag) ||
+    job.sourceEtag !== pin || job.originalBytes !== row.bytes || job.sha256 !== job.file.contentSha256 || job.file.pendingSha256 != null) conflict()
+  return digest
+}
+
+async function removeDatedSource({ store, context }: JournalStorage, { row, digest }: { row: CompressionObject; digest: string }) {
+  const source = await store.inspect(context, row.objectId)
+  if (!source) return
+  if (hasValue(source.versionId) || source.size !== row.bytes || source.modifiedMs === undefined ||
+    sourcePin(source, { digest }) !== row.etag) conflict()
+  await store.removeDated(context, { id: row.objectId, modifiedMs: source.modifiedMs, size: source.size })
+}
+
+function assertPublished(job: JournalJob, row: CompressionObject): asserts job is PublishedJob & { outputEtag: string } {
   // WHY: Never remove the old generation until the new one is still published and verified.
   if (!job || job.userId !== row.userId || job.file.userId !== row.userId ||
     job.file.connectedAccountId !== row.accountId || job.status !== 'completed' ||
     job.objectId !== job.file.providerFileId || job.objectId === row.objectId || !hasValue(job.outputEtag)) conflict()
+}
+
+async function retireOriginal(storage: JournalStorage, { row, job }: { row: CompressionObject; job: JournalJob }) {
+  assertPublished(job, row)
   await storage.store.requireUnversioned(storage.context)
   const output = await inspectVersion(storage.context, {
     id: job.file.providerFileId, etag: job.outputEtag, size: job.file.sizeBytes, sha256: job.file.contentSha256,
   })
   verifyObject(output, { size: job.file.sizeBytes, checksum: job.file.checksum, etag: job.outputEtag })
   if (row.etag?.startsWith('modified:')) {
-    const digest = row.etag.split(':')[2]
-    if (!digest || job.workerProof !== validationFingerprint({ ...job, file: { contentSha256: digest } }, job.outputEtag) || job.sourceEtag !== row.etag || job.originalBytes !== row.bytes ||
-      job.sha256 !== job.file.contentSha256 || job.file.pendingSha256 != null) conflict()
-    const source = await storage.store.inspect(storage.context, row.objectId)
-    if (!source) return true
-    if (hasValue(source.versionId) || source.size !== row.bytes || source.modifiedMs === undefined ||
-      sourcePin(source, { digest }) !== row.etag) conflict()
-    await storage.store.removeDated(storage.context, { id: row.objectId, modifiedMs: source.modifiedMs, size: source.size })
-    return true
-  }
-  return await removeUnreferenced(storage, row)
+    const digest = verifiedSourceDigest(job, { row, pin: row.etag, outputEtag: job.outputEtag })
+    await removeDatedSource(storage, { row, digest })
+  } else await removeUnreferenced(storage, row)
+  // WHY: Do not close retirement on a gateway acknowledgement while the original is still visible.
+  return await storage.store.inspect(storage.context, row.objectId) === null
 }
 
 async function markUnreferencedDiscard({ row, job }: { row: CompressionObject; job: JournalJob }) {

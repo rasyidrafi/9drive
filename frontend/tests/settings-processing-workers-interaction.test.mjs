@@ -318,15 +318,6 @@ test('processing dashboard renders resources, performance, running progress and 
   assert.equal(container.querySelectorAll('.settings-processing-routing select').length, 6)
 })
 
-test('exhausted recovery appears as a failure in worker activity', async () => {
-  const overview = baseOverview()
-  overview.jobs[1] = { ...overview.jobs[1], task: 'video.compress', status: 'skipped', errorCode: 'RECOVERY_EXHAUSTED' }
-  await render({ initialOverview: overview })
-  const badge = [...container.querySelectorAll('.settings-processing-badge')].find(node => node.textContent.trim() === 'Recovery failed')
-  assert.ok(badge)
-  assert.equal(badge.getAttribute('data-status'), 'failed')
-  assert.match(container.textContent, /RECOVERY_EXHAUSTED/)
-})
 
 test('dashboard does not claim readiness when diagnostics are unavailable', async () => {
   await render({ readiness: null })

@@ -1,15 +1,15 @@
 import type { File } from '@prisma/client'
 import { sourceVersion } from '../media/version.js'
 import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
-import { verifiedTypes } from '../recovery/verified-type.js'
+import { verifiedTypes } from '../verification/verified-type.js'
 import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { requestCallback } from '../../middleware/express-callback.js'
 import { HTTP } from '../../utils/http-status.js'
-import { pinVerificationSource } from '../recovery/direct-s3.js'
-import type { PinnedRecoveryWorker } from '../recovery/remote-auth.js'
+import { pinVerificationSource } from '../verification/direct-s3.js'
+import type { PinnedTransferWorker } from '../verification/remote-auth.js'
 import { claimOutputCheck, deferOutputCheck, finishOutputCheck } from './output-verification.js'
 import { acceptPublicationCheck } from '../renditions/publication-check.js'
 import { acceptVerifiedDigest } from './content-verification.js'
@@ -39,8 +39,6 @@ async function rejectStorage(file: File & { verifyAfter: Date }, failure: Direct
     const identity = { fileId, userId, sourceVersion: sourceVersion(file) }
     await tx.compressionJob.updateMany({ where: { ...identity, status: 'queued', leaseHash: null, objectId: null },
       data: { status: 'failed', errorCode: failure.code, completedAt: new Date() } })
-    await tx.mediaRecoveryJob.updateMany({ where: { ...identity, status: 'WAITING_SOURCE' },
-      data: { status: 'UNAVAILABLE', outcome: 'UNAVAILABLE', reasonCode: failure.code, completedAt: new Date() } })
     await tx.archiveJob.updateMany({ where: { userId, status: 'queued', sources: { array_contains: [{ id: fileId }] } },
       data: { status: 'unsupported' } })
     await tx.connectedAccount.updateMany({ where: { userId, id: connectedAccountId, status: 'connected' },
@@ -81,8 +79,8 @@ async function nextUpload(ownerId: string) {
   return { file, output, defer, lease: randomUUID(), source, timer }
 }
 
-// WHY: Mounted behind the same pinned-worker authentication and JSON limit as recovery.
-export function verificationRouter(pinned: PinnedRecoveryWorker) {
+// WHY: Mounted behind the pinned-worker authentication and a bounded JSON parser.
+export function verificationRouter(pinned: PinnedTransferWorker) {
   const router = Router()
   let pending: Awaited<ReturnType<typeof nextUpload>>
   let busy = false
@@ -99,7 +97,7 @@ export function verificationRouter(pinned: PinnedRecoveryWorker) {
     const job = pending
     const release = req.path === '/release'
     const result = completion.safeParse(req.body)
-    if (busy || job === undefined || req.headers['x-recovery-lease'] !== job.lease ||
+    if (busy || job === undefined || req.headers['x-transfer-lease'] !== job.lease ||
       job.file.verifyAfter.getTime() <= Date.now()) return res.status(HTTP.CONFLICT).end()
     busy = true
     try {
@@ -120,7 +118,7 @@ export function verificationRouter(pinned: PinnedRecoveryWorker) {
 }
 
 async function finishVerification(job: NonNullable<Awaited<ReturnType<typeof nextUpload>>>, { pinned, result }: {
-  pinned: PinnedRecoveryWorker; result: ReturnType<typeof completion.safeParse>
+  pinned: PinnedTransferWorker; result: ReturnType<typeof completion.safeParse>
 }) {
   if (!result.success) return false
   await job.source.recheck()

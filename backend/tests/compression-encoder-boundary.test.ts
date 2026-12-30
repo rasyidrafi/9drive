@@ -27,7 +27,6 @@ const allowedShared = new Set([
   'modules/compression/validate.ts',
   'modules/compression/validate-image-gif.ts',
   'modules/compression/validate-image-decode.ts',
-  'modules/recovery/presentation.ts',
   'modules/compression/validate-io.ts',
   'modules/compression/validate-video-container.ts',
   'modules/compression/validate-video-process.ts',

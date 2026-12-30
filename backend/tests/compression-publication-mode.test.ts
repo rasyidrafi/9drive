@@ -50,9 +50,9 @@ test('incomplete and unauthorized outputs never replace the original', async () 
   assert.equal(changes.length, 0)
 })
 
-test('legacy replacement policy retains its prior non-destructive behavior', async () => {
+test('legacy policy without delete confirmation stages for explicit review', async () => {
   changes.length = 0
   await handoffValidated({ ...base, mode: 'replace' } as never, proof)
-  assert.equal(changes[0]?.data.mode, 'derivative')
-  assert.equal(changes[1]?.data.state, 'retained')
+  assert.equal(changes[0]?.data.mode, 'review')
+  assert.equal(changes[1]?.data.state, 'staged')
 })

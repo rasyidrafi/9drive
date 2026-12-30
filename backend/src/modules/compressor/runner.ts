@@ -28,9 +28,8 @@ import { StageReporter, type StageReport } from './stage-report.js'
 import type { EncodeProgress } from './video-progress.js'
 import { createHostResourceReporter } from '../workers/host-resources.js'
 import { createScratchAdmission } from '../workers/scratch-capacity.js'
-import { missingPngEnd, recoverCompressionInput } from './recover-input.js'
+import { missingPngEnd } from './png-integrity.js'
 import { parseGifStream } from '../compression/validate-image-gif.js'
-import { identifyRecoveryCandidate } from '../recovery/presentation.js'
 
 export type { CompressionEngine, CompressionEngineResult } from './engine.js'
 
@@ -191,7 +190,7 @@ function engineOutput(task: CompressionTask, result: unknown): OutputMime {
 
 // WHY: A permissive decoder can silently discard an incomplete GIF frame.
 const GIF_SIGNATURE_BYTES = 6
-async function requiresGifRecovery(path: string, signal: AbortSignal): Promise<boolean> {
+async function hasIncompleteGif(path: string, signal: AbortSignal): Promise<boolean> {
   const file = await open(path, 'r')
   try {
     const head = Buffer.alloc(GIF_SIGNATURE_BYTES)
@@ -210,75 +209,26 @@ async function requiresGifRecovery(path: string, signal: AbortSignal): Promise<b
   }
 }
 
-type EngineContext = EncodeJob & { input: string; output: string; recoverFirst?: boolean }
-type EngineOptions = Parameters<CompressionEngine>[1]
-
-async function initialEngine({ input, task, engine, signal, recoverFirst }: EngineContext, options: EngineOptions) {
-  try {
-    if (recoverFirst || (task === IMAGE_TASK && (await missingPngEnd(input) || await requiresGifRecovery(input, signal)))) {
-      return { result: 'unsupported' as const }
-    }
-    return { result: await engine(input, options) }
-  } catch (error) {
-    assertLease(signal)
-    if (workerCapacityCode(error)) throw error
-    return { result: 'unsupported' as const, error: error instanceof Error ? error : new Error('Compression engine failed', { cause: error }) }
-  }
-}
-
+type EngineContext = EncodeJob & { input: string; output: string }
 async function insufficientOutput(output: string, sizeBytes: string): Promise<boolean> {
   const info = await lstat(output, { bigint: true })
   return info.isFile() && info.size > BigInt(0) && !savesEnough(BigInt(sizeBytes), info.size)
 }
 
-async function exhaustedRecovery(input: string, { task, signal }: EngineContext): Promise<boolean> {
-  const identity = await identifyRecoveryCandidate(await localAsset(input, 'application/octet-stream'), signal)
-  return identity.attempt && (task === IMAGE_TASK ? identity.detectedKind === 'image' : identity.format === 'bmff')
-}
-
-async function recoveryDetail({ result, detail, context }: { result: unknown; detail: SkipDetail | undefined; context: EngineContext }): Promise<SkipDetail | undefined> {
-  if (result !== 'unsupported' || ![undefined, 'DECODE_FAILED', 'RECOVERY_FAILED', 'NORMALIZATION_FAILED'].includes(detail)) return detail
-  return await exhaustedRecovery(context.input, context) ? 'RECOVERY_EXHAUSTED' : detail
-}
-
-function shouldRecover(result: unknown, detail: SkipDetail | undefined) {
-  return (result === 'unsupported' || result === 'insufficient') && detail !== 'INSUFFICIENT_DISK_SPACE' && detail !== 'WORKER_CAPACITY'
-}
-
-// WHY: Release the private download after verifying the repaired source. This keeps scratch
-// WHY: within two files and preserves the original digest for publication.
-async function releaseDownload({ input, job, signal }: EngineContext) {
-  const digest = await hashFile(input, { expectedSize: BigInt(job.sizeBytes), signal })
-  await rm(input)
-  return digest
-}
-
 async function runEngine(context: EngineContext) {
   // WHY: Engines reap their subprocess on abort. Keep the slot and scratch files until that finishes.
-  const { input, output, job, task, engine, directory, signal, report } = context
+  const { input, output, job, task, engine, signal, report } = context
   let detail: SkipDetail | undefined
   const repair = { inline: false }
   const engineOptions = { output, signal, onSkip: (code: SkipDetail) => { detail = code },
     onRemux: (bytes: number) => { repair.inline = true; report.remuxed(bytes) },
     onProgress: (value: EncodeProgress | undefined) => { report.begin({ name: 'encoding' }); report.latest = value } }
-  let partialFrames: number | undefined
-  let sourcePath = input
-  let stagedDigest: string | undefined
-  const initial = await initialEngine(context, engineOptions)
-  let result = initial.result
-  if (result !== 'unsupported' && result !== 'insufficient' && await insufficientOutput(output, job.sizeBytes)) result = 'insufficient'
-  if (shouldRecover(result, detail)) {
-    const recovered = join(directory, 'recovered')
-    await rm(output, { force: true })
-    if (await recoverCompressionInput(input, { output: recovered, task, signal, onPartial: frames => { partialFrames = frames } })) {
-      stagedDigest = await releaseDownload(context)
-      detail = undefined
-      sourcePath = recovered
-      result = await engine(recovered, engineOptions)
-    } else if (initial.error !== undefined) throw initial.error
-    detail = await recoveryDetail({ result, detail, context: { ...context, input: sourcePath } })
+  if (task === IMAGE_TASK && (await missingPngEnd(input) || await hasIncompleteGif(input, signal))) {
+    return { result: 'unsupported' as const, detail: 'DECODE_FAILED' as const, repaired: false }
   }
-  return { result, detail, sourcePath, stagedDigest, partialFrames, repaired: repair.inline || sourcePath !== input }
+  let result = await engine(input, engineOptions)
+  if (result !== 'unsupported' && result !== 'insufficient' && await insufficientOutput(output, job.sizeBytes)) result = 'insufficient'
+  return { result, detail, repaired: repair.inline }
 }
 
 type EngineAttempt = Awaited<ReturnType<typeof runEngine>>
@@ -289,14 +239,14 @@ async function retryQuality(client: CompressionWorkerClientLike, context: Attemp
   const { attempt, output, signal, report } = context
   await rm(output, { force: true })
   report.begin({ name: 'encoding' })
-  const retry = await context.engine(attempt.sourcePath, { output, signal, higherQuality: true,
+  const retry = await context.engine(context.input, { output, signal, higherQuality: true,
     onProgress: value => { report.latest = value }, onSkip: code => { attempt.detail = code } })
   return await finishAttempt(client, { ...context, higherQuality: true, attempt: { ...attempt, result: retry } })
 }
 
 async function finishAttempt(client: CompressionWorkerClientLike, context: AttemptContext): Promise<{ validationError: unknown } | null> {
   const { job, task, signal, report, input, output, attempt } = context
-  const { result, detail, sourcePath } = attempt
+  const { result, detail } = attempt
   report.begin({ name: 'hashing' })
   if (result === 'unsupported' || result === 'insufficient') {
     await skipJob(client, { job, signal, reason: result, detail })
@@ -309,24 +259,22 @@ async function finishAttempt(client: CompressionWorkerClientLike, context: Attem
     return null
   }
   const normalized = result !== 'encoded'
-  const verification = await verifyCandidate({ job, signal, input, output, sourcePath, declaration, normalized, stagedDigest: attempt.stagedDigest })
+  const verification = await verifyCandidate({ job, signal, input, output, declaration, normalized })
   if ('validationError' in verification) {
     if (verification.validationError instanceof VideoQualityError && normalized && !context.higherQuality) {
       return await retryQuality(client, context)
     }
-    if (sourcePath !== input) throw verification.validationError
     return verification
   }
   await publishOutput(client, { ...context, declaration, normalized, sourceDigest: verification.sourceDigest })
   return null
 }
 
-async function verifyCandidate({ job, signal, input, output, sourcePath, declaration, normalized, stagedDigest }: JobRun & {
-  stagedDigest?: string
-  input: string; output: string; sourcePath: string; declaration: CompressionOutputDeclaration; normalized: boolean
+async function verifyCandidate({ job, signal, input, output, declaration, normalized }: JobRun & {
+  input: string; output: string; declaration: CompressionOutputDeclaration; normalized: boolean
 }): Promise<{ sourceDigest: string } | { validationError: unknown }> {
-  const sourceDigest = stagedDigest ?? await hashFile(input, { expectedSize: BigInt(job.sizeBytes), signal })
-  const source = await localAsset(sourcePath, job.mimeType === 'application/octet-stream'
+  const sourceDigest = await hashFile(input, { expectedSize: BigInt(job.sizeBytes), signal })
+  const source = await localAsset(input, job.mimeType === 'application/octet-stream'
     ? (job.task === IMAGE_TASK ? 'image/unknown' : 'video/unknown') : job.mimeType)
   const candidate = await localAsset(output, declaration.mimeType)
   try {
@@ -348,7 +296,7 @@ async function publishOutput(client: CompressionWorkerClientLike, { job, signal,
   assertLease(signal)
   report.begin({ name: 'finishing' })
   await client.complete({ ...job, normalized, sourceDigest, outputDigest: declaration.sha256,
-    repaired: attempt.repaired, partialFrames: attempt.partialFrames }, signal)
+    repaired: attempt.repaired, partialFrames: undefined }, signal)
 }
 
 async function encodeJob(client: CompressionWorkerClientLike, context: EncodeJob): Promise<void> {
@@ -361,16 +309,7 @@ async function encodeJob(client: CompressionWorkerClientLike, context: EncodeJob
   assertLease(signal)
   const attempt = await runEngine({ ...context, input, output })
   const failure = await finishAttempt(client, { ...context, input, output, attempt })
-  if (failure === null) return
-  const recovered = await runEngine({ ...context, input, output, recoverFirst: true })
-  if (recovered.sourcePath === input) {
-    if (recovered.result === 'unsupported' && recovered.detail === 'RECOVERY_EXHAUSTED') {
-      return await skipJob(client, { job, signal, reason: 'unsupported', detail: recovered.detail })
-    }
-    throw failure.validationError
-  }
-  const secondFailure = await finishAttempt(client, { ...context, input, output, attempt: recovered })
-  if (secondFailure !== null) throw secondFailure.validationError
+  if (failure) throw failure.validationError
 }
 
 function failureCode(error: unknown) {

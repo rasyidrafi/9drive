@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-db=recovery_job_test
-db_env=RECOVERY_TEST_DATABASE_URL
+db=transfer_job_test
+db_env=TRANSFER_TEST_DATABASE_URL
 case "${1:-compression}" in
   migration) test_file=tests/external-worker-migration.test.ts ;;
   compression) test_file=tests/direct-compression-e2e.test.ts ;;
   lossless) test_file=tests/direct-compression-e2e-lossless.test.ts ;;
   resume) test_file=tests/direct-compression-e2e-resume.test.ts ;;
-  recovery) test_file=tests/recovery-direct-e2e.test.ts ;;
-  recovery-job) test_file=tests/recovery-job-db.test.ts ;;
-  backfill) test_file=tests/recovery-backfill.test.ts ;;
-  pending) test_file=tests/recovery-pending-verification.test.ts ;;
+  pending) test_file=tests/pending-verification.test.ts ;;
   ai-jobs) test_file=tests/ai/ai-jobs.test.ts; db=ai_job_test; db_env=AI_JOB_TEST_DATABASE_URL ;;
   adaptive) test_file=tests/ai/adaptive-face-pipeline.test.ts; db=ai_adaptive_test; db_env=AI_ADAPTIVE_TEST_DATABASE_URL ;;
   platform) test_file=tests/ai/processing-platform.test.ts; db=compression_verify; db_env=COMPRESSION_TEST_DATABASE_URL ;;
@@ -33,19 +30,21 @@ if [[ -z "$mysql_home" ]]; then
   [[ -n "$mysqld" ]] || { echo 'Set MYSQL_HOME to a disposable MySQL installation root.' >&2; exit 1; }
   mysql_home=$(cd "$(dirname "$mysqld")/.." && pwd -P)
 fi
-[[ -x "$mysql_home/sbin/mysqld" ]] || { echo 'MYSQL_HOME must contain sbin/mysqld.' >&2; exit 1; }
+mysqld="$mysql_home/sbin/mysqld"
+[[ -x "$mysqld" ]] || mysqld="$mysql_home/bin/mysqld"
+[[ -x "$mysqld" ]] || { echo 'MYSQL_HOME must contain mysqld.' >&2; exit 1; }
 messages="$mysql_home/share/mysql-8.4"
 [[ -d "$messages" ]] || messages="$mysql_home/share/mysql"
 [[ -d "$messages" ]] || messages="$mysql_home/share"
 export LD_LIBRARY_PATH="$mysql_home/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-root=$(mktemp -d "${DIRECT_E2E_TMPDIR:-${TMPDIR:-/tmp}}/recovery-e2e-db.XXXXXXXX")
+root=$(mktemp -d "${DIRECT_E2E_TMPDIR:-${TMPDIR:-/tmp}}/transfer-e2e-db.XXXXXXXX")
 pid=
 cleanup() { if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$root"; }
 trap cleanup EXIT
 mkdir "$root/data"
-"$mysql_home/sbin/mysqld" --no-defaults --initialize-insecure --basedir="$mysql_home" --datadir="$root/data" --lc-messages-dir="$messages" --log-error="$root/init.log" || { echo "mysql initialization failed" >&2; exit 1; }
+"$mysqld" --no-defaults --initialize-insecure --basedir="$mysql_home" --datadir="$root/data" --lc-messages-dir="$messages" --log-error="$root/init.log" || { echo "mysql initialization failed" >&2; exit 1; }
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-"$mysql_home/sbin/mysqld" --no-defaults --basedir="$mysql_home" --datadir="$root/data" --lc-messages-dir="$messages" --plugin-dir="$mysql_home/lib/mysql/plugin" --socket="$root/mysql.sock" --pid-file="$root/mysql.pid" --log-error="$root/mysql.log" --bind-address=127.0.0.1 --port="$port" --secure-file-priv="$root" --skip-log-bin --mysqlx=0 --innodb-buffer-pool-size=64M --innodb-read-io-threads=1 --innodb-write-io-threads=1 --innodb-purge-threads=1 --max-connections=20 --performance-schema=OFF & pid=$!
+"$mysqld" --no-defaults --basedir="$mysql_home" --datadir="$root/data" --lc-messages-dir="$messages" --plugin-dir="$mysql_home/lib/mysql/plugin" --socket="$root/mysql.sock" --pid-file="$root/mysql.pid" --log-error="$root/mysql.log" --bind-address=127.0.0.1 --port="$port" --secure-file-priv="$root" --skip-log-bin --mysqlx=0 --innodb-buffer-pool-size=64M --innodb-read-io-threads=1 --innodb-write-io-threads=1 --innodb-purge-threads=1 --max-connections=20 --performance-schema=OFF & pid=$!
 for i in {1..100}; do if mysql --no-defaults --protocol=socket --socket="$root/mysql.sock" -uroot -e "SELECT 1" >/dev/null 2>&1; then break; fi; if ! kill -0 "$pid" 2>/dev/null; then echo "mysql failed to start" >&2; tail -15 "$root/mysql.log" >&2; exit 1; fi; sleep 0.1; done
 password=$(openssl rand -hex 24)
 kill -0 "$pid"; mysql --no-defaults --protocol=socket --socket="$root/mysql.sock" -uroot -e "CREATE DATABASE $db; CREATE USER 'fixture'@'127.0.0.1' IDENTIFIED BY '$password'; GRANT ALL PRIVILEGES ON $db.* TO 'fixture'@'127.0.0.1';"

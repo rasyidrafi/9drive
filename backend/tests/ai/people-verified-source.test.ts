@@ -9,7 +9,7 @@ Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', F
 const { prisma } = require('../../src/config/prisma.js')
 const { sourceVersion } = require('../../src/modules/media/version.js')
 const artifact = require('../../src/modules/s3/direct-artifact.js')
-const restrictions = require('../../src/modules/recovery/restrictions.js')
+const restrictions = require('../../src/modules/verification/restrictions.js')
 let signed = 0
 let verified = 0
 mock.module('../../src/modules/s3/direct-artifact.js', () => ({ ...artifact,
@@ -22,7 +22,7 @@ mock.module('../../src/modules/s3/direct-artifact.js', () => ({ ...artifact,
     return 'https://s3.example.test/signed'
   },
 }))
-mock.module('../../src/modules/recovery/restrictions.js', () => ({ ...restrictions, assertOriginalPreviewAllowed: async () => {} }))
+mock.module('../../src/modules/verification/restrictions.js', () => ({ ...restrictions, assertOriginalPreviewAllowed: async () => {} }))
 const { processingSource, serveProviderInput, registerPreviewCheck, discardPreviewCheck } = require('../../src/modules/workers/processing-source.js')
 const id = '11111111-2222-4333-8444-555555555555'
 const job = { id, task: 'people.thumbnail', userId: 'owner', inputBytes: 12n, leaseExpiresAt: new Date(Date.now() + 60000) }

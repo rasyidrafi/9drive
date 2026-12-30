@@ -5,7 +5,6 @@ import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
 import { fileDto } from './file-dto.js'
-import { ownerPresentations, type OwnerPresentation } from './file-route-presentation.js'
 import {
   buildFileListCursorWhere,
   buildFileListOrder,
@@ -82,9 +81,9 @@ async function loadFilePage(input: {
   return { rows, total, counts }
 }
 
-function fileResponse(file: FilePageRow, { search, presentation }: { search: FileSearchResult | undefined; presentation: OwnerPresentation | undefined }) {
+function fileResponse(file: FilePageRow, search: FileSearchResult | undefined) {
   const matchedTasks = search?.evidence.get(file.id)
-  return { ...fileDto(file), ...(presentation ? { presentation } : {}), ...(matchedTasks !== undefined ? { matchedTasks } : {}) }
+  return { ...fileDto(file), ...(matchedTasks !== undefined ? { matchedTasks } : {}) }
 }
 
 async function formatFileListResponse(input: {
@@ -99,11 +98,8 @@ async function formatFileListResponse(input: {
 }) {
   const { rows, limit, search } = input
   const page = limit === undefined ? rows : rows.slice(0, limit)
-  const [presentations, thumbnailGrants] = await Promise.all([
-    ownerPresentations(input.userId, page),
-    galleryResidentGrants({ userId: input.userId, sessionId: input.sessionId }, page.map(file => file.id)),
-  ])
-  const files = page.map((file) => fileResponse(file, { search, presentation: presentations.get(file.id) }))
+  const thumbnailGrants = await galleryResidentGrants({ userId: input.userId, sessionId: input.sessionId }, page.map(file => file.id))
+  const files = page.map((file) => fileResponse(file, search))
   const pagination =
     input.pageNumber !== undefined
       ? { total: input.total, nextCursor: null, page: input.pageNumber }

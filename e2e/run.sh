@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 project="nine-e2e-$(date +%s)-$$-$RANDOM"
 export FIXTURE_THUMBNAIL_ID="$(openssl rand -hex 16)" FIXTURE_COMPRESSION_ID="$(openssl rand -hex 16)"
-export FIXTURE_PROCESSING_ID="$(openssl rand -hex 16)" FIXTURE_RECOVERY_ID="$(openssl rand -hex 16)"
-export SECOND_THUMBNAIL_ID="$(openssl rand -hex 16)" SECOND_PROCESSING_ID="$(openssl rand -hex 16)" SECOND_RECOVERY_ID="$(openssl rand -hex 16)"
+export FIXTURE_PROCESSING_ID="$(openssl rand -hex 16)" FIXTURE_TRANSFER_ID="$(openssl rand -hex 16)"
+export SECOND_THUMBNAIL_ID="$(openssl rand -hex 16)" SECOND_PROCESSING_ID="$(openssl rand -hex 16)" SECOND_TRANSFER_ID="$(openssl rand -hex 16)"
 files=(-f compose.yaml)
 case ${1:-core} in
   core) ;;
@@ -22,12 +22,12 @@ trap cleanup EXIT
 compose build
 if [[ ${1:-core} == core ]]; then
   compose up --wait --wait-timeout 150 frontend
-  compose up -d --no-deps worker-seed media-worker compression-worker processing-worker recovery-coordinator recovery-worker rendition-image rendition-video
+  compose up -d --no-deps worker-seed media-worker compression-worker processing-worker transfer-coordinator transfer-worker rendition-image rendition-video
   compose run --rm --no-deps -T browser
   exit 0
 fi
 compose up --wait --wait-timeout 150 frontend ai-redis
-compose up -d --no-deps worker-seed media-worker compression-worker processing-worker recovery-coordinator recovery-worker rendition-image rendition-video
+compose up -d --no-deps worker-seed media-worker compression-worker processing-worker transfer-coordinator transfer-worker rendition-image rendition-video
 if [[ $1 == visual ]]; then
   FIXTURE_PASSWORD="$(openssl rand -hex 24)" compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun worker-smoke.mjs visual
   exit 0
@@ -39,7 +39,7 @@ if [[ $1 == vector || $1 == people ]]; then
   compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot isolated' <<'SQL'
 UPDATE users SET role='admin', email='vector-second@example.invalid' WHERE role='user' AND email LIKE '%@example.invalid' LIMIT 1;
 SQL
-  compose up -d --no-deps second-seed second-thumbnail second-processing second-coordinator second-recovery
+  compose up -d --no-deps second-seed second-thumbnail second-processing second-coordinator second-transfer
   vector_test() { compose run --rm --no-deps -T -e FIXTURE_PASSWORD browser bun vector-smoke.mjs "$1"; }
   if [[ $1 == people ]]; then
     vector_test people

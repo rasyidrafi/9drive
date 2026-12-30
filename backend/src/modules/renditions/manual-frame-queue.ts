@@ -1,4 +1,4 @@
-import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
+import { isPreviewPending } from '../verification/restrictions.js'
 import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -83,7 +83,7 @@ async function discardClaim(db: PrismaClient, claim: Claim) {
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${claim.fileId} FOR UPDATE`
     const file = await tx.file.findUnique({ where: { id: claim.fileId } })
     // WHY: Retry if the source changed back while we waited for the lock.
-    const retry = isCurrentSource(file, claim) && !await requiresRecoveryPresentation(file, tx)
+    const retry = isCurrentSource(file, claim) && !await isPreviewPending(file)
     await tx.thumbnailOverride.updateMany({ where: claimWhere(claim), data: retry
       ? { requestStatus: 'queued', availableAt: new Date(), claimToken: null, claimExpiresAt: null }
       : clearRequest })
@@ -134,7 +134,7 @@ async function publish(db: PrismaClient, { claim, output, signal }: Publication)
       await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: clearRequest })
       return false
     }
-    const restricted = await requiresRecoveryPresentation(file, tx)
+    const restricted = await isPreviewPending(file)
     if (!hasLivePublication(row, { claim, signal })) return false
     if (restricted) {
       await tx.thumbnailOverride.update({ where: { fileId: claim.fileId }, data: clearRequest })
@@ -205,7 +205,7 @@ function isStageableSource(file: SourceFile): boolean {
 
 async function loadClaimSource(db: PrismaClient, { claim, run }: FrameAttempt): Promise<SourceFile | undefined> {
   const file = await run.guarded(db.file.findUnique({ where: { id: claim.fileId }, include: { connectedAccount: true } }))
-  if (!isCurrentSource(file, claim) || await run.guarded(requiresRecoveryPresentation(file))) {
+  if (!isCurrentSource(file, claim) || await run.guarded(isPreviewPending(file))) {
     await discardClaim(db, claim)
     return undefined
   }
@@ -242,7 +242,7 @@ async function renderRemoteClaim(
       try {
         if (deps.ownsLock !== undefined && !await deps.ownsLock()) return false
         const current = await attempt.db.file.findUnique({ where: { id: claim.fileId }, include: { connectedAccount: true } })
-        return isCurrentSource(current, claim) && isStageableSource(current) && !await requiresRecoveryPresentation(current)
+        return isCurrentSource(current, claim) && isStageableSource(current) && !await isPreviewPending(current)
       } catch {
         return false
       }
@@ -253,7 +253,7 @@ async function renderRemoteClaim(
 async function renderClaim(attempt: FrameAttempt, { file, scratch }: { file: SourceFile; scratch: string }): Promise<FrameOutput> {
   const { run } = attempt
   const current = await run.guarded(attempt.db.file.findUnique({ where: { id: attempt.claim.fileId }, include: { connectedAccount: true } }))
-  if (!isCurrentSource(current, attempt.claim) || !isStageableSource(current) || await requiresRecoveryPresentation(current)) throw new Error('source unavailable')
+  if (!isCurrentSource(current, attempt.claim) || !isStageableSource(current) || await isPreviewPending(current)) throw new Error('source unavailable')
   return await run.guarded(renderRemoteClaim(attempt, { file, scratch }))
 }
 

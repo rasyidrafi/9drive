@@ -71,7 +71,6 @@ test('People HTTP grants and bytes use real private disk, current access and no 
     s3StorageConfig: { findMany: async () => { accountReads++; return [{ connectedAccountId: 'account', userId,
       status: 'active', bucket: 'fixture', region: 'us-east-1', endpoint: signingAllowed ? 'https://s3.example.test' : 'http://invalid.test',
       forcePathStyle: true, accessKeyIdEncrypted: encryptText('fixture'), secretAccessKeyEncrypted: encryptText('fixture') }] } },
-    mediaRecoveryJob: { findMany: async () => [] },
   }
   let storageCalls = 0
   const spies = [

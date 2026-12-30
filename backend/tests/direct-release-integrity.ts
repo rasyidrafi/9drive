@@ -47,7 +47,6 @@ export async function queueMismatchedUpload({ accountId, auth, base, call, png, 
     assert.ok(!('contentSha256' in exposed || 'pendingSha256' in exposed))
     const where = { fileId: id }
     assert.equal((await prisma.compressionJob.findFirstOrThrow({ where })).errorCode, mismatch)
-    assert.equal((await prisma.mediaRecoveryJob.findFirstOrThrow({ where })).reasonCode, mismatch)
     assert.equal((await prisma.mediaJob.findFirstOrThrow({ where })).status, 'cancelled')
     assert.equal((await call('/files/batch-download', { archiveId })).status, 'failed')
     for (const endpoint of ['download', 'share', 'preview-token', 'thumbnail']) {

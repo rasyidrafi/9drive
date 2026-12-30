@@ -11,8 +11,7 @@ const scheduler = await import('../src/modules/media/scheduler.js')
 const leases = await import('../src/modules/media/scheduler-lease.js')
 const source = await import('../src/modules/renditions/source.js')
 const signed = await import('../src/modules/workers/signed-input.js')
-const restrictions = await import('../src/modules/recovery/restrictions.js')
-const recovered = await import('../src/modules/media/recovered-input.js')
+const restrictions = await import('../src/modules/verification/restrictions.js')
 const artifacts = await import('../src/modules/s3/direct-artifact.js')
 const { serveInput } = await import('../src/modules/media/input.js')
 
@@ -102,29 +101,6 @@ test('never signs invalid ranges, unsupported providers, or failed inspections',
   f.inspect.mockRejectedValueOnce(new Error('source unavailable'))
   await assert.rejects(serveInput({ req: f.request, res: f.response }, access), /source unavailable/)
   assert.equal(f.sign.mock.calls.length, 0)
-})
-
-test('a repaired thumbnail binds ranges to the verified repair and refuses a changed publication', async () => {
-  const f = fixture()
-  f.setEtag(`recovery:${'a'.repeat(64)}:${'b'.repeat(64)}`)
-  const asset = { key: '.9drive-private/recovery-v1/fixture', digest: 'b'.repeat(64), bytes: 22, mime: 'image/png' }
-  const lookup = spyOn(recovered, 'pinnedRecoveryInput').mockResolvedValue(asset)
-  const ticket = { url: 'https://storage.invalid/repaired', etag: '"verified"' }
-  const sign = spyOn(artifacts, 'signArtifactInput').mockResolvedValue(ticket)
-  f.request.headers.range = 'bytes=18-'
-  await serveInput({ req: f.request, res: f.response }, access)
-  assert.equal(sign.mock.calls[0][1].range, 'bytes=18-21')
-  assert.equal(sign.mock.calls[0][1].key, asset.key)
-  assert.equal(lookup.mock.calls.length, 2)
-  assert.equal(f.sign.mock.calls.length, 0)
-  assert.equal(f.inspect.mock.calls.length, 0)
-  assert.deepEqual(f.output(), ticket)
-  const second = fixture()
-  second.setEtag(`recovery:${'a'.repeat(64)}:${'b'.repeat(64)}`)
-  lookup.mockResolvedValueOnce(asset).mockRejectedValueOnce(new Error('revoked'))
-  await assert.rejects(serveInput({ req: second.request, res: second.response }, access), /revoked/)
-  assert.equal(second.output(), undefined)
-  assert.equal(second.sign.mock.calls.length, 0)
 })
 
 test('storage generation rejection does not strand a valid thumbnail lease until expiry', async () => {

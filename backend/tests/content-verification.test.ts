@@ -7,10 +7,10 @@ import express from 'express'
 
 Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
-  MEDIA_RECOVERY_REMOTE_WORKER_ID: 'worker', MEDIA_RECOVERY_REMOTE_TASKS: 'image.recovery' })
+  TRANSFER_REMOTE_WORKER_ID: 'worker', TRANSFER_REMOTE_TASKS: 'image.transfer' })
 const { prisma } = await import('../src/config/prisma.js')
 const { acceptVerifiedDigest } = await import('../src/modules/uploads/content-verification.js')
-const pinned = { workerId: 'worker', ownerId: 'owner', credentialHash: 'credential', tasks: ['image.recovery'] }
+const pinned = { workerId: 'worker', ownerId: 'owner', credentialHash: 'credential', tasks: ['image.transfer'] }
 const digest = 'a'.repeat(64)
 function file(overrides: Partial<File> = {}): File {
   return { id: 'file', userId: 'owner', connectedAccountId: 'account', provider: 's3', providerFileId: 'object',
@@ -59,7 +59,7 @@ test('accepts evidence once but isolates a mismatched upload and blocks publicat
   const source = file({ pendingSha256: 'b'.repeat(64) })
   const writes = setup(source)
   const stopped: Record<string, unknown> = {}
-  for (const model of ['compressionJob', 'archiveJob', 'mediaRecoveryJob', 'aiJob', 'mediaJob', 'uploadSession'] as const) {
+  for (const model of ['compressionJob', 'archiveJob', 'aiJob', 'mediaJob', 'uploadSession'] as const) {
     const original = prisma[model].updateMany
     Reflect.set(prisma[model], 'updateMany', async ({ data, where }: { data: { status: string }; where: { userId: string } }) => {
       assert.equal(where.userId, source.userId)
@@ -71,7 +71,7 @@ test('accepts evidence once but isolates a mismatched upload and blocks publicat
   assert.equal(await acceptVerifiedDigest(source, { digest, pinned, detectedType: 'image/png' }), true)
   assert.equal(writes[0].where?.pendingSha256, source.pendingSha256)
   assert.deepEqual(writes[0].data, { status: 'integrity_failed', contentSha256: digest, verifyAfter: null })
-  assert.deepEqual(stopped, { compressionJob: 'failed', mediaRecoveryJob: 'UNAVAILABLE', aiJob: 'failed',
+  assert.deepEqual(stopped, { compressionJob: 'failed', aiJob: 'failed',
     uploadSession: 'integrity_failed', mediaJob: 'cancelled', archiveJob: 'failed' })
 })
 
@@ -114,7 +114,7 @@ test('rejects invalid digests, other providers and other owners', async () => {
 
 
 test('verification router leases a pinned source and rechecks before publishing, without reading content', async () => {
-  const direct = await import('../src/modules/recovery/direct-s3.js')
+  const direct = await import('../src/modules/verification/direct-s3.js')
   const { verificationRouter } = await import('../src/modules/uploads/verification-queue.js')
   const source = file({ updatedAt: new Date(), verifyAfter: new Date(Date.now() - 1000) })
   const writes = setup(source)
@@ -143,7 +143,7 @@ test('verification router leases a pinned source and rechecks before publishing,
   assert.ok(address && typeof address !== 'string')
   const origin = `http://127.0.0.1:${address.port}/verification`
   const post = (path: string, body: unknown, lease?: string) => fetch(`${origin}/${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', ...(lease ? { 'x-recovery-lease': lease } : {}) },
+    method: 'POST', headers: { 'content-type': 'application/json', ...(lease ? { 'x-transfer-lease': lease } : {}) },
     body: JSON.stringify(body),
   })
   const claim = await post('claim', {})

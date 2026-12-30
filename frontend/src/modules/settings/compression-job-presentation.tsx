@@ -130,7 +130,7 @@ export function CompressionJobDetails({ job }: { job: CompressionJob }) {
   return <>
     <CompressionJobProgress job={job} />
     {job.status === 'waiting' && <p role="status">Waiting for a matching worker. The original remains unchanged.</p>}
-    {job.partialFrames != null && <p role="status">Partial recovery: {job.partialFrames} verified frames. The remaining frames are missing.</p>}
+    {job.partialFrames != null && <p role="status">Incomplete output: {job.partialFrames} verified frames. The remaining frames are missing.</p>}
     {job.retainedCopy === true && <RetainedCopy id={job.id} />}
     <dl className="settings-compression-job-meta">
       <div><dt>Format</dt><dd>{job.mimeType}{job.outputMime === null ? '' : ` → ${job.outputMime}`}</dd></div>
@@ -152,9 +152,8 @@ export function CompressionJobDetails({ job }: { job: CompressionJob }) {
 export function CompressionJobRow({ job, children }: { job: CompressionJob; children?: ReactNode }) {
   const label = compressionJobLabel(job)
   const note = compressionJobProgressSummary(job)
-  const recoveryFailed = job.errorCode === 'RECOVERY_EXHAUSTED' && (job.status === 'skipped' || job.status === 'failed')
   const originalKept = job.status === 'skipped' && job.errorCode === 'INSUFFICIENT_SAVINGS'
-  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={recoveryFailed ? 'Recovery failed' : originalKept ? 'Original kept' : compressionStatusLabel(job.status)} tone={recoveryFailed ? 'failed' : job.status} note={note === '' ? undefined : note}>
+  return <SettingsJobRow fileId={job.fileId} file={label} task={compressionTaskLabel(job.task)} status={originalKept ? 'Original kept' : compressionStatusLabel(job.status)} tone={job.status} note={note === '' ? undefined : note}>
     <CompressionJobDetails job={job} />
     {children}
   </SettingsJobRow>

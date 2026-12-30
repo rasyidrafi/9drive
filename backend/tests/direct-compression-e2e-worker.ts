@@ -1,6 +1,6 @@
 import { CompressionWorkerClient } from '../src/modules/compressor/client.js'
 import { processCompressionJob } from '../src/modules/compressor/runner.js'
-import { runVerification } from '../src/modules/recovery/direct-verification.js'
+import { runVerification } from '../src/modules/verification/direct-verification.js'
 
 const client = new CompressionWorkerClient(process.env.DIRECT_COMPRESSION_E2E_API!, process.env.DIRECT_COMPRESSION_E2E_TOKEN!)
 const signal = new AbortController().signal

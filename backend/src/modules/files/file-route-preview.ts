@@ -1,11 +1,8 @@
-import { requiresRecoveryPresentation } from '../recovery/restrictions.js'
 import type { Request, Response } from 'express'
 import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailVersion } from '../media/delivery.js'
-import { recoveryStatus } from '../recovery/status.js'
-import { lookupRecoveryPresentation } from '../recovery/delivery.js'
 import { directPlaybackUrl } from '../renditions/direct.js'
 import { deliverMedia, deliverMedium } from '../renditions/delivery.js'
 import { issueOriginalAttachment, issuePreview, resolveOriginalAttachment, resolvePreview } from '../renditions/session.js'
@@ -48,13 +45,6 @@ export async function deliverFileMedium(req: AuthRequest, res: Response) {
   return await deliverMedium(file, res)
 }
 
-async function previewRecovery(file: Parameters<typeof lookupRecoveryPresentation>[0], enabled: boolean) {
-  if (!enabled) return { restricted: await requiresRecoveryPresentation(file) }
-  const presentation = await lookupRecoveryPresentation(file)
-  if (presentation !== undefined) return { presentation, restricted: true }
-  return { recoveryState: await recoveryStatus(file), restricted: await requiresRecoveryPresentation(file) }
-}
-
 export async function createPreviewToken(req: AuthRequest, res: Response) {
   const user = authenticatedUser(req)
   const file = await prisma.file.findFirstOrThrow({
@@ -66,7 +56,7 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
       connectedAccount: { status: 'connected' },
     },
   })
-  const { presentation, recoveryState, restricted } = await previewRecovery(file, req.query.recovery === '1')
+  const restricted = file.pendingSha256 !== null
   const preview = issuePreview(file, user.sessionId)
   const video = file.mimeType.startsWith('video/')
   const directUrl = !restricted && video && file.provider === 's3' ? await directPlaybackUrl(file) : undefined
@@ -75,18 +65,6 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
     .set(cacheControl, 'no-store')
     .json({
       ...preview,
-      ...(presentation
-        ? {
-            recovery: {
-              path: `${preview.path}/recovery/${presentation.artifactKey}`,
-              mimeType: presentation.outputMime,
-              outcome: presentation.outcome,
-              coverage: presentation.coverage,
-              version: presentation.artifactKey,
-            },
-          }
-        : {}),
-      recoveryState,
       animationDelaysMs: restricted ? undefined : file.animationDelaysMs ?? undefined,
       directUrl,
     })

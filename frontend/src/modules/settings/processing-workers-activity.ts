@@ -163,7 +163,6 @@ export function parseProcessingOverviewResponse(value: unknown): ProcessingOverv
 }
 
 export function processingJobStatusLabel(status: string, errorCode?: string | null): string {
-  if (errorCode === 'RECOVERY_EXHAUSTED' && (status === 'skipped' || status === 'failed')) return 'Recovery failed'
   if (errorCode === 'INSUFFICIENT_SAVINGS' && status === 'skipped') return 'Original kept'
   return jobStatusLabels.get(status) ?? status
 }

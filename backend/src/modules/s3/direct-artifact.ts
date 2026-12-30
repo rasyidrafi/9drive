@@ -131,9 +131,7 @@ async function checkedGeneration(file: ArtifactSource, { options, store, checksu
   options: Retrieval; store: Storage; checksum: string
 }) {
   const head = await inspectMetadata(store, options.key)
-  const recovery = options.key.startsWith('.9drive-private/recovery-v1/')
-  const generation = checkHead(head, { options, checksum, multipart: recovery, read: true })
-  if (recovery && head.Metadata?.sha256 !== undefined && head.Metadata.sha256 !== options.digest) mismatch()
+  const generation = checkHead(head, { options, checksum, multipart: false, read: true })
   if (options.key.startsWith('.9drive-private/archives/')) {
     if (!options.archiveGeneration || !sameReadGeneration(generation, options.archiveGeneration)) mismatch()
   } else await requireArtifactGeneration(file, { ...options, ...generation })
@@ -205,7 +203,6 @@ export async function signArtifactGet(file: ArtifactSource, options: Retrieval &
       ? proof.generation : await checkedGeneration(file, { options, store, checksum })
     return signedStorageUrl(await getSignedUrl(store.client, new GetObjectCommand({ Bucket: store.bucket, Key: options.key,
       VersionId: version ?? undefined, ResponseContentType: options.mime, ResponseCacheControl: 'private, no-store',
-      ...(options.key.startsWith('.9drive-private/recovery-v1/') && { ResponseContentDisposition: 'inline' }),
       ...(options.mime === 'application/zip' ? { ResponseContentDisposition: 'attachment; filename="9drive.zip"' } : {}) }),
       signingWindow(options.expiresAt))).href
   } finally { store.release() }

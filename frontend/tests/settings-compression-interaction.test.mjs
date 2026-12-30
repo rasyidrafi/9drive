@@ -71,14 +71,12 @@ test('history distinguishes retained partial output, failure, no savings, and wa
   await render('#compression-history')
   jobs = [
     { ...item('partial', 'completed'), retainedCopy: true, partialFrames: 12 },
-    { ...item('recovery', 'failed'), errorCode: 'RECOVERY_EXHAUSTED' },
     { ...item('savings', 'skipped'), errorCode: 'INSUFFICIENT_SAVINGS' },
     { ...item('capacity', 'waiting'), errorCode: null },
   ]
   await act(async () => button('Refresh').click())
-  assert.match(container.textContent, /Recovery failed/)
   assert.match(container.textContent, /Original kept/)
-  assert.match(container.textContent, /Partial recovery: 12 verified frames/)
+  assert.match(container.textContent, /Incomplete output: 12 verified frames/)
   assert.match(container.textContent, /Waiting for a matching worker/)
   assert.match(container.textContent, /Original preserved/)
   const download = button('Download compressed copy')
@@ -92,12 +90,12 @@ test('partial review results cannot be submitted for bulk replacement', async ()
   await render('#compression-review')
   jobs = [{ ...item('partial'), partialFrames: 8 }]
   await act(async () => container.querySelector('nav[aria-label="Compression"] a[aria-current]').click())
-  assert.match(container.textContent, /Partial recovery · 8 verified frames/)
+  assert.match(container.textContent, /Incomplete output · 8 verified frames/)
   await act(async () => container.querySelector('input[aria-label="Select partial.jpg"]').click())
   await act(async () => button('Replace selected').click())
   await act(async () => button('Replace originals').click())
   assert.ok(!calls.some(call => call.method === 'POST' && call.path.endsWith('/replace')))
-  assert.match(container.textContent, /Partial recovery cannot replace the original/)
+  assert.match(container.textContent, /Incomplete output cannot replace the original/)
 })
 
 test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {

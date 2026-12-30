@@ -16,9 +16,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const database = process.env.RECOVERY_TEST_DATABASE_URL
-if (database) { const url = new URL(database); assert.equal(url.hostname, '127.0.0.1'); assert.match(url.pathname, /^\/recovery_job_test\w*$/) }
-Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/recovery_job_test', FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_ENABLED: 'false', MEDIA_RECOVERY_ENFORCE_RESTRICTIONS: 'true', TRUSTED_COMPRESSION_WORKER_ID: 'a7f302ce-0704-4cd9-b9a7-2729f102745e' })
+const database = process.env.TRANSFER_TEST_DATABASE_URL
+if (database) { const url = new URL(database); assert.equal(url.hostname, '127.0.0.1'); assert.match(url.pathname, /^\/transfer_job_test\w*$/) }
+Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/transfer_job_test', FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4), AI_ENABLED: 'false', TRUSTED_COMPRESSION_WORKER_ID: 'a7f302ce-0704-4cd9-b9a7-2729f102745e' })
 const { prisma } = await import('../src/config/prisma.js')
 afterAll(async () => { await prisma.$disconnect() })
 const sha = (body: Buffer) => createHash('sha256').update(body).digest('hex')
@@ -33,29 +33,6 @@ async function multipartVideo(root: string) {
     '-preset', 'ultrafast', '-crf', '9', '-threads', '1', '-bf', '0', '-pix_fmt', 'yuv420p', path])
   return { name, mime: 'video/mp4', path, body: await readFile(path), result: 'healthy' } as const
 }
-
-function wrapMovie(original: Buffer): Buffer {
-  const movie = Buffer.from(original)
-  const stts = movie.indexOf('stts') + 4
-  assert.equal(movie.readUInt32BE(stts + 4), 1)
-  assert.equal(movie.readUInt32BE(stts + 8), 932)
-  const total = 51_829_551_774n
-  const step = Number(total / 932n), remainder = Number(total % 932n)
-  const extra = Buffer.alloc(8)
-  extra.writeUInt32BE(remainder, 0); extra.writeUInt32BE(step + 1, 4)
-  movie.writeUInt32BE(2, stts + 4); movie.writeUInt32BE(932 - remainder, stts + 8); movie.writeUInt32BE(step, stts + 12)
-  const mdhd = movie.indexOf('mdhd') + 4
-  assert.equal(movie.readUInt32BE(mdhd), 0)
-  movie.writeUInt32BE(1_000_000_000, mdhd + 12); movie.writeUInt32BE(Number(total % (1n << 32n)), mdhd + 16)
-  for (const [box, duration] of [['mvhd', 16], ['tkhd', 20], ['elst', 8]] as const) movie.writeUInt32BE(290, movie.indexOf(box) + 4 + duration)
-  for (const box of ['trak', 'mdia', 'minf', 'stbl', 'stts']) {
-    const pos = movie.indexOf(box) - 4
-    movie.writeUInt32BE(movie.readUInt32BE(pos) + extra.length, pos)
-  }
-  movie.writeUInt32BE(2_458_974_315, movie.indexOf('moov') - 4)
-  return Buffer.concat([movie.subarray(0, stts + 16), extra, movie.subarray(stts + 16)])
-}
-
 
 test.skipIf(!database)('browser upload and external compressor publish through direct S3', async () => {
   const sharp = (await import('sharp')).default
@@ -175,10 +152,6 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         }
         if (req.method === 'GET' && req.headers['if-match'] === etag(data) &&
           url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes('if-match')) verifiedKeys.add(objectKey)
-        if (req.method === 'GET' && req.headers.range && objectKey.startsWith('.9drive-private/recovery-v1/')) {
-          const headers = url.searchParams.get('X-Amz-SignedHeaders')?.split(';') ?? []
-          if (!headers.includes('range') || !headers.includes('if-match') || req.headers['if-match'] !== etag(data)) return res.writeHead(403).end()
-        }
         const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
         const start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1
         if (start > end) return res.writeHead(416).end()
@@ -228,7 +201,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     const base = `http://127.0.0.1:${httpAddress.port}`
     if (release) ui = await serveRelease(join(release, 'frontend'), httpAddress.port)
     const controlEnv = { ...process.env, RENDITION_ROOT: join(root, 'receipts'), RENDITION_STORYBOARD: 'true', RENDITION_POLL_MS: '200',
-      RENDITION_RETRY_BASE_MS: '1000', FRONTEND_URL: ui?.origin ?? 'http://localhost', APP_HOST: '127.0.0.1', APP_PORT: String(onoPort), MEDIA_RECOVERY_REMOTE_WORKER_ID: 'a7f302ce-0704-4cd9-b9a7-2729f102745e', MEDIA_RECOVERY_REMOTE_TASKS: 'image.recovery,video.recovery', MEDIA_RECOVERY_COORDINATOR_PORT: String(coordinatorPort), MEDIA_RECOVERY_TLS_CERT: cert, MEDIA_RECOVERY_TLS_KEY: key, MEDIA_RECOVERY_ENABLED: 'true' }
+      RENDITION_RETRY_BASE_MS: '1000', FRONTEND_URL: ui?.origin ?? 'http://localhost', APP_HOST: '127.0.0.1', APP_PORT: String(onoPort), TRANSFER_REMOTE_WORKER_ID: 'a7f302ce-0704-4cd9-b9a7-2729f102745e', TRANSFER_REMOTE_TASKS: 'image.transfer,video.transfer', TRANSFER_COORDINATOR_PORT: String(coordinatorPort), TRANSFER_TLS_CERT: cert, TRANSFER_TLS_KEY: key }
     const ono = spawn(runtime, ['src/server.ts'], { cwd: controlDir, env: controlEnv, stdio: ['ignore', 'ignore', 'pipe'] })
     children.push(ono)
     let onoReady = false
@@ -266,13 +239,12 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     if (lossless) assert.equal(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=profile', '-of', 'default=noprint_wrappers=1:nokey=1', moviePath], { encoding: 'utf8' }).trim(), 'High 4:4:4 Predictive')
     const large = ui && process.env.DIRECT_E2E_MULTIPART === '1' ? await multipartVideo(root) : undefined
     const cases = lossless ? [
-      { name: 'lossless-repairable.mp4', mime: 'video/mp4', body: wrapMovie(movie), result: 'repaired' },
+      { name: 'lossless.mp4', mime: 'video/mp4', body: movie, result: 'healthy' },
     ] as const : [
       { name: 'healthy.png', mime: 'image/png', body: png, result: 'healthy' },
-      { name: 'repairable.png', mime: 'application/octet-stream', body: png.subarray(0, -12), result: 'repaired' },
+      { name: 'truncated.png', mime: 'image/png', body: png.subarray(0, -12), result: 'irreparable' },
       { name: 'irreparable.png', mime: 'image/png', body: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), result: 'irreparable' },
       { name: 'healthy.mp4', mime: 'video/mp4', body: movie, result: 'healthy' },
-      { name: 'repairable.mp4', mime: 'image/jpeg', body: wrapMovie(movie), result: 'repaired' },
       { name: 'irreparable.mp4', mime: 'application/octet-stream', body: Buffer.from('000000186674797069736f6d0000020069736f6d69736f32', 'hex'), result: 'irreparable' },
       ...(large ? [large] : []),
     ] as const
@@ -287,7 +259,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       assert.equal(uploaded.status, 'completed')
       const file = await prisma.file.findUniqueOrThrow({ where: { id: init.sessionId } })
       assert.deepEqual(objects.get(file.providerFileId), fixture.body)
-      const expectedMode = fixture.name === 'repairable.mp4' ? 'review' : 'replace'
+      const expectedMode = fixture.name === 'healthy.mp4' ? 'review' : 'replace'
       await call('/compression/policy', { automatic: false, imageMiB: 5, videoMiB: 100, mode: expectedMode, ...(expectedMode === 'replace' ? { confirmDeleteOriginal: true } : {}) }, 'PATCH')
       const queued = await call('/compression/jobs', { fileIds: [file.id], folderIds: [], expectedMode })
       assert.equal(queued.queued, 1, fixture.name)
@@ -300,7 +272,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       assert.equal(await prisma.compressionJob.count({ where: { status: 'queued' } }), cases.length)
     }
     const checkIntegrity = ui && !lossless ? await queueMismatchedUpload({ accountId: account.id, auth, base, call, png, prisma }) : undefined
-    const coordinator = spawn(runtime, ['src/recovery-direct-coordinator.ts'], { cwd: controlDir, env: controlEnv, stdio: ['ignore', 'ignore', 'pipe'] })
+    const coordinator = spawn(runtime, ['src/transfer-direct-coordinator.ts'], { cwd: controlDir, env: controlEnv, stdio: ['ignore', 'ignore', 'pipe'] })
     children.push(coordinator)
     const directCoordinatorUrl = `https://127.0.0.1:${coordinatorPort}`
     let coordinatorReady = false
@@ -321,10 +293,10 @@ test.skipIf(!database)('browser upload and external compressor publish through d
     const proxyAddress = proxy.address(); assert.ok(proxyAddress && typeof proxyAddress !== 'string')
     const coordinatorUrl = `https://127.0.0.1:${proxyAddress.port}`
     if (ui && workers) {
-      const recoveryScratch = join(root, 'recovery')
-      await mkdir(recoveryScratch, { mode: 0o700 })
-      children.push(spawn(runtime, ['src/recovery-direct-worker.ts'], { cwd: join(workers, 'recovery-direct'),
-        env: { ...workerEnv, MEDIA_RECOVERY_REMOTE_TOKEN: token, MEDIA_RECOVERY_REMOTE_URL: coordinatorUrl, MEDIA_RECOVERY_DIRECTORY: recoveryScratch },
+      const transferScratch = join(root, 'transfer')
+      await mkdir(transferScratch, { mode: 0o700 })
+      children.push(spawn(runtime, ['src/transfer-direct-worker.ts'], { cwd: join(workers, 'transfer-direct'),
+        env: { ...workerEnv, TRANSFER_REMOTE_TOKEN: token, TRANSFER_REMOTE_URL: coordinatorUrl, TRANSFER_DIRECTORY: transferScratch },
         stdio: ['ignore', 'ignore', 'pipe'] }))
       children.push(spawn(runtime, ['src/scripts/compression-worker.ts'], { cwd: join(workers, 'compression'),
         env: { ...workerEnv, COMPRESSION_API_URL: base + '/worker/v2/compression', COMPRESSION_WORKER_TOKEN: token, COMPRESSION_VIDEO_ENABLED: 'true', COMPRESSION_CONCURRENCY: '1', VIDEO_ENCODER: process.env.FIXTURE_ENCODER ?? 'libx264', VIDEO_THREADS: '2' },
@@ -355,11 +327,11 @@ test.skipIf(!database)('browser upload and external compressor publish through d
         assert.deepEqual(objects.get(file.providerFileId), fixture.body, `${fixture.name} original changed`)
         console.log(`irreparable ${fixture.mime}: ${job.status}/${job.errorCode}`)
         assert.equal(job.status, 'failed', fixture.name)
-        assert.equal(job.errorCode, 'RECOVERY_EXHAUSTED', fixture.name)
+        assert.ok(['INVALID_CONTAINER', 'DECODE_FAILED', 'NORMALIZATION_FAILED', 'UNSUPPORTED_TYPE', 'INVALID_INPUT'].includes(job.errorCode ?? ''), fixture.name)
         assert.equal(job.objectId, null)
         continue
       }
-      if (!ui && fixture.name === 'repairable.mp4') {
+      if (!ui && fixture.name === 'healthy.mp4') {
         assert.equal(job.status, 'review', `${fixture.name}: ${job.status} ${job.errorCode}`)
         assert.deepEqual(objects.get(file.providerFileId), fixture.body, 'original must remain until explicit approval')
         await call(`/compression/jobs/${job.id}/replace`, {})
@@ -385,7 +357,7 @@ test.skipIf(!database)('browser upload and external compressor publish through d
       const proof = api.find(entry => entry.path === `/worker/v2/compression/jobs/${job.id}/complete`)
       assert.ok(proof, `${fixture.name} has no worker completion proof`)
       const attestation = JSON.parse(proof.request.toString())
-      assert.equal(attestation.repaired, fixture.result === 'repaired', `${fixture.name} recovery attestation`)
+      assert.equal(attestation.repaired, false, `${fixture.name} original input attestation`)
       assert.equal(attestation.sourceDigest, sha(fixture.body))
       assert.equal(attestation.outputDigest, sha(output))
       assert.equal(attestation.normalized, true)

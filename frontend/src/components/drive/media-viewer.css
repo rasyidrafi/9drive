@@ -37,7 +37,6 @@
 .media-stage[data-zoomed=true] .media-image-layer { cursor: grab; }
 .media-stage[data-zoomed=true] .media-image-layer:active { cursor: grabbing; }
 .media-placeholder { position: absolute; inset: 12%; background: #ffffff0d; border-radius: 12px; animation: folio-pulse 1.5s ease alternate infinite; }
-.media-recovery-notice { position: absolute; z-index: 5; top: 12px; padding: 6px 12px; border-radius: 8px; background: #171a19ed; font-size: 12px; }
 .media-info { position: absolute; bottom: 12px; padding: 5px 12px; font-size: 12px; background: #000b; border-radius: 8px; }
 .media-info button, .media-error button { text-decoration: underline; text-underline-offset: 3px; }
 .media-error { position: absolute; z-index: 4; bottom: 48px; padding: 8px 12px; border-radius: 8px; background: #171a19ed; }

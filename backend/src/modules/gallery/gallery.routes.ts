@@ -8,7 +8,6 @@ import {
   requireAuth,
 } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
-import { ownerPresentations, type PresentationSource } from '../files/file-route-presentation.js'
 import { galleryEvidence } from '../files/search.js'
 import { isCurrentSourceCompressed, type ThumbnailSource, thumbnailVersion } from '../media/version.js'
 import { galleryResidentGrants } from '../media/thumbnail-batch.js'
@@ -90,7 +89,7 @@ function escapeLikeTerm(term: string): string {
   return term.replace(/[!%_]/g, (character) => `!${character}`)
 }
 
-type GalleryRow = ThumbnailSource & PresentationSource & {
+type GalleryRow = ThumbnailSource & {
   sizeBytes: bigint
   id: string
   name: string
@@ -253,14 +252,6 @@ function toGalleryFile(file: GalleryRow) {
   }
 }
 
-async function galleryFiles(userId: string, rows: GalleryRow[]) {
-  const presentations = await ownerPresentations(userId, rows)
-  return rows.map(file => {
-    const presentation = presentations.get(file.id)
-    return { ...toGalleryFile(file), ...(presentation && { presentation }) }
-  })
-}
-
 galleryRouter.get('/', async (req: AuthRequest, res) => {
   const query = galleryQuerySchema.parse(req.query)
   const userId = authenticatedUser(req).id
@@ -272,16 +263,16 @@ galleryRouter.get('/', async (req: AuthRequest, res) => {
     const total = Number(count.total)
     const pageNumber = Math.min(query.page, Math.max(1, Math.ceil(total / query.limit)))
     const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page: pageNumber }))
-    const [files, thumbnailGrants] = await Promise.all([galleryFiles(userId, rows),
-      galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, rows.map(row => row.id))])
+    const files = rows.map(toGalleryFile)
+    const thumbnailGrants = await galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, rows.map(row => row.id))
     return res.json({ files, total, page: pageNumber, nextCursor: null, thumbnailGrants })
   }
   const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
 
   const hasMore = rows.length > query.limit
   const page = hasMore ? rows.slice(0, query.limit) : rows
-  const [files, thumbnailGrants] = await Promise.all([galleryFiles(userId, page),
-    galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, page.map(row => row.id))])
+  const files = page.map(toGalleryFile)
+  const thumbnailGrants = await galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, page.map(row => row.id))
   return res.json({
     files, thumbnailGrants,
     nextCursor: hasMore ? nextCursor(page[page.length - 1], query.order) : null,

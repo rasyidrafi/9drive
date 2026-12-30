@@ -9,7 +9,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import express from 'express'
 
 Object.assign(process.env, {
-  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost', MEDIA_RECOVERY_ENABLED: 'true',
+  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 const { prisma } = await import('../src/config/prisma.js')
@@ -52,7 +52,7 @@ test('local WebP listing, grant and bytes use one proof snapshot without storage
         return authorized ? [file] : []
       },
     },
-    mediaJob: { findMany: async () => [job] }, mediaRecoveryJob: { findMany: async () => [] },
+    mediaJob: { findMany: async () => [job] },
     privateArtifact: { findMany: async () => { proofQueries++; return [proof] } },
     s3StorageConfig: { findMany: async () => { accountReads++; throw Error('unexpected signing config read') } },
   }
@@ -181,106 +181,4 @@ test('local WebP listing, grant and bytes use one proof snapshot without storage
   assert.ok(hints > 0)
   assert.equal(accountReads, 0)
   assert.ok(proofQueries > 0)
-})
-
-
-test('a recovered local cover requires its exact current recovery pin before and after disk I/O', async () => {
-  const data = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64')
-  const digest = createHash('sha256').update(data).digest('hex')
-  const key = thumbnailKey({ id: 'recovered-job', lease: 'worker', digest })
-  const file = { id: 'recovered-photo', userId: 'owner', provider: 's3', providerFileId: 'source', connectedAccountId: 'account',
-    sizeBytes: 500n, mimeType: 'image/png', checksum: 'source', contentSha256: 'a'.repeat(64),
-    thumbnailOverrideVersion: null, thumbnailOverrideSource: null, thumbnailOverride: null }
-  const recovery = { fileId: file.id, sourceVersion: sourceVersion(file), sourceSha256: file.contentSha256,
-    previewRestricted: true, status: 'READY', outcome: 'REPAIRED', reasonCode: null as string | null,
-    artifactKey: 'b'.repeat(64), outputMime: 'image/png', outputBytes: 200n, outputDigest: 'c'.repeat(64), coverageSummary: null }
-  const job = { id: 'recovered-job', sourceEtag: `recovery:${recovery.artifactKey}:${recovery.outputDigest}`,
-    outputBytes: data.length, outputKey: key, profileVersion: 1, sourceVersion: sourceVersion(file), fileId: file.id, task: 'image.thumbnail' }
-  const proof = { userId: 'owner', fileId: file.id, accountId: 'account', objectKey: key, bytes: BigInt(data.length), digest,
-    verifiedEtag: '"current"', verifiedVersion: null, verifyAfter: null, deleteAfter: null }
-  let signingReads = 0
-  const tx = {
-    file: { findMany: async () => [file] }, mediaJob: { findMany: async () => [job] },
-    mediaRecoveryJob: { findMany: async () => [recovery] }, privateArtifact: { findMany: async () => [proof] },
-    s3StorageConfig: { findMany: async () => { signingReads++; throw Error('unexpected signing config read') } },
-  }
-  const lookup = spyOn(prisma, '$queryRaw').mockImplementation((() => { throw Error('unexpected repair job lookup') }) as never)
-  const storage = spyOn(S3Client.prototype, 'send').mockImplementation((() => { throw Error('unexpected storage operation') }) as never)
-  const transaction = spyOn(prisma, '$transaction').mockImplementation((async (fn: (db: unknown) => Promise<unknown>) => fn(tx)) as never)
-  const session = spyOn(prisma.userSession, 'findUnique').mockImplementation((async () => ({ revokedAt: null, expiresAt: new Date(Date.now() + 60000) })) as never)
-  const root = await mkdtemp(join(tmpdir(), '9drive-recovery-replica-'))
-  const disk = await ReplicaDisk.create({ root, kind: 'gallery', budget: { bytes: 1024 * 1024, floor: 0 } })
-  const uninstall = installReplicaDisk(disk, { read: true, write: false })
-  const app = express().use(express.json()).use('/files', fileRouter).use(errorMiddleware)
-  const server = app.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  onTestFinished(async () => {
-    server.closeAllConnections(); server.close(); uninstall()
-    lookup.mockRestore(); storage.mockRestore(); transaction.mockRestore(); session.mockRestore()
-    await rm(root, { recursive: true, force: true })
-  })
-  const address = server.address()
-  assert.ok(address && typeof address !== 'string')
-  const base = `http://127.0.0.1:${address.port}`
-  const headers = { Authorization: 'Bearer ' + signAccessToken({ sub: 'owner', sid: 'session' }), 'Content-Type': 'application/json' }
-  const post = (path: string, items: unknown[]) => fetch(base + path, { method: 'POST', headers, body: JSON.stringify({ items }) })
-  const [cover] = await resolveGalleryCovers({ db: tx as never, scope: { userId: 'owner', sessionId: 'session' },
-    targets: [{ userId: 'owner', kind: 'gallery', id: file.id }] })
-  assert.ok(cover)
-  assert.equal(cover.task, 'image.thumbnail')
-  assert.equal(await disk.put({ cover, bytes: data, current: async () => true }), true)
-  const version = `${thumbnailVersion(file)}.${recovery.artifactKey}`
-  const grantResponse = await post('/files/batch/thumbnails', [{ id: file.id, version }])
-  assert.equal(grantResponse.status, 200)
-  const grant = (await grantResponse.json() as { items: any[] }).items[0]
-  assert.equal(grant.local, true)
-  assert.equal(grant.version, version)
-  assert.equal(grant.revision, cover.revision)
-  assert.equal(grant.url, undefined)
-  const request = { id: file.id, version, revision: grant.revision }
-  const get = await fetch(base + `/files/${file.id}/thumbnail?v=${version}`, { headers, redirect: 'manual' })
-  assert.equal(get.status, 200)
-  assert.deepEqual(Buffer.from(await get.arrayBuffer()), data)
-  assert.equal(lookup.mock.calls.length, 0, 'a recovered local GET skips the repair job lookup')
-  const local = await post('/files/batch/thumbnail-bytes', [request])
-  assert.equal(local.status, 200)
-  const body = Buffer.from(await local.arrayBuffer())
-  assert.equal(body.readUInt32BE(0), data.length)
-  assert.deepEqual(body.subarray(4), data)
-  assert.equal(signingReads, 0)
-  assert.equal(storage.mock.calls.length, 0)
-
-  const matchingPin = job.sourceEtag
-  job.sourceEtag = `recovery:${recovery.artifactKey}:${'e'.repeat(64)}`
-  const unpinned = await post('/files/batch/thumbnails', [{ id: file.id, version }])
-  assert.equal((await unpinned.json() as { items: any[] }).items[0].state, 'resolve')
-  assert.equal(Buffer.from(await (await post('/files/batch/thumbnail-bytes', [request])).arrayBuffer()).readUInt32BE(0), 0)
-  job.sourceEtag = matchingPin
-
-  const originalKey = recovery.artifactKey
-  const read = disk.read.bind(disk)
-  const changedDuringRead = spyOn(disk, 'read').mockImplementation(async current => {
-    const bytes = await read(current)
-    recovery.artifactKey = 'd'.repeat(64)
-    return bytes
-  })
-  const raced = await post('/files/batch/thumbnail-bytes', [request])
-  assert.equal(Buffer.from(await raced.arrayBuffer()).readUInt32BE(0), 0)
-  changedDuringRead.mockRestore()
-  const stale = await post('/files/batch/thumbnails', [{ id: file.id, version }])
-  const staleGrant = (await stale.json() as { items: any[] }).items[0]
-  assert.equal(staleGrant.state, 'denied')
-  assert.equal(staleGrant.stale, true)
-  assert.equal(Buffer.from(await (await post('/files/batch/thumbnail-bytes', [request])).arrayBuffer()).readUInt32BE(0), 0)
-  recovery.artifactKey = originalKey
-  assert.deepEqual(Buffer.from(await (await post('/files/batch/thumbnail-bytes', [request])).arrayBuffer()).subarray(4), data)
-  recovery.status = 'UNAVAILABLE'
-  recovery.outcome = 'UNAVAILABLE'
-  recovery.reasonCode = 'AMBIGUOUS_PRESENTATION'
-  const restricted = await post('/files/batch/thumbnails', [{ id: file.id, version }])
-  assert.equal((await restricted.json() as { items: any[] }).items[0].state, 'denied')
-  assert.equal(Buffer.from(await (await post('/files/batch/thumbnail-bytes', [request])).arrayBuffer()).readUInt32BE(0), 0)
-  assert.equal(signingReads, 0)
-  assert.equal(storage.mock.calls.length, 0)
-  assert.equal(lookup.mock.calls.length, 0)
 })

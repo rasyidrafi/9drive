@@ -45,7 +45,6 @@ function renderJob(overrides = {}) {
 test('skipped jobs explain stable normalization details and preserve legacy fallback', () => {
   for (const [code, text] of [
     ['INVALID_CONTAINER', 'container is invalid'],
-    ['RECOVERY_FAILED', 'could not be recovered'],
     ['DECODE_FAILED', 'could not be decoded'],
     ['RESOURCE_LIMIT_EXCEEDED', 'resource limit'],
     ['INSUFFICIENT_DISK_SPACE', 'enough disk space'],
@@ -57,19 +56,6 @@ test('skipped jobs explain stable normalization details and preserve legacy fall
   }
 })
 
-test('exhausted recovery is presented as failed for terminal jobs without mislabeling active retries', () => {
-  for (const status of ['skipped', 'failed']) {
-    const html = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status, errorCode: 'RECOVERY_EXHAUSTED' } }))
-    assert.match(html, /Recovery failed/)
-    assert.match(html, /Automatic recovery could not verify a usable image or video/)
-    assert.match(html, /The original is unchanged/)
-    assert.doesNotMatch(html, />Skipped</)
-  }
-  const active = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status: 'leased', errorCode: 'RECOVERY_EXHAUSTED' } }))
-  assert.doesNotMatch(active, /Recovery failed/)
-  const skipped = renderToStaticMarkup(createElement(CompressionJobRow, { job: { ...job, status: 'skipped', errorCode: 'INPUT_SIZE' } }))
-  assert.match(skipped, />Skipped</)
-})
 
 test('job details show API timestamps and compute elapsed processing only from processing timestamps', () => {
   const html = renderJob({

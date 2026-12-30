@@ -1,14 +1,13 @@
 import { integrityFailed, rejectUploadPublication } from './integrity.js'
-import type { VerifiedType } from '../recovery/verified-type.js'
+import type { VerifiedType } from '../verification/verified-type.js'
 import { DirectStorageUnsupported } from '../s3/direct-requirements.js'
 import { compressionTaskFor, enqueueAutomaticInTransaction } from '../compression/queue.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { sourceVersion } from '../media/version.js'
 import { UPLOAD_MEDIA_PRIORITY } from './publication.js'
-import { recoveryEnabled, sourceVerifiedInTransaction } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from '../recovery/remote-auth.js'
+import { authorizeVerification, type PinnedTransferWorker } from '../verification/remote-auth.js'
 
 function currentVersion(file: File): Prisma.FileWhereInput {
   const { id, userId, connectedAccountId, provider, providerFileId, sizeBytes, checksum, mimeType,
@@ -20,7 +19,7 @@ function currentVersion(file: File): Prisma.FileWhereInput {
   }
 }
 
-type Proof = { digest: string; pinned: PinnedRecoveryWorker; detectedType?: VerifiedType }
+type Proof = { digest: string; pinned: PinnedTransferWorker; detectedType?: VerifiedType }
 
 function correctedType(file: File, type: VerifiedType | undefined) {
   if (!type || file.compressedVersion !== null || file.mimeType.toLowerCase() === type) return undefined
@@ -36,7 +35,6 @@ async function updateQueues(tx: Prisma.TransactionClient, { previous, file }: { 
   await tx.compressionJob.updateMany({ where: { ...identity, status: 'queued', leaseHash: null, objectId: null },
     data: task ? { sourceVersion: sourceVersion(file), task, mimeType: file.mimeType }
       : { status: 'failed', errorCode: 'NOT_VISUAL_MEDIA', completedAt: new Date() } })
-  if (task) await tx.mediaRecoveryJob.updateMany({ where: { ...identity, status: 'WAITING_SOURCE' }, data: { status: 'SUPERSEDED' } })
   await tx.mediaJob.updateMany({ where: { ...identity, status: { in: ['queued', 'leased'] } },
     data: { status: 'cancelled', leaseHash: null, leaseExpiresAt: null, completedAt: new Date() } })
   if (task) {
@@ -57,22 +55,10 @@ async function quarantine(tx: Prisma.TransactionClient, { where, file, digest }:
   return true
 }
 
-async function scheduleRecovery(tx: Prisma.TransactionClient, { previous, verified, detectedType }: {
-  previous: File; verified: File; detectedType?: VerifiedType
-}) {
-  if (detectedType === undefined || compressionTaskFor(detectedType)) {
-    await sourceVerifiedInTransaction(tx, { file: verified, enabled: recoveryEnabled() })
-    return
-  }
-  await tx.mediaRecoveryJob.updateMany({ where: { userId: previous.userId, fileId: previous.id,
-    sourceVersion: sourceVersion(previous), status: 'WAITING_SOURCE' },
-    data: { status: 'NOT_MEDIA', outcome: 'NOT_MEDIA', reasonCode: 'NOT_VISUAL_MEDIA' } })
-}
-
 export async function acceptVerifiedDigest(file: File, { digest, pinned, detectedType }: Proof) {
   if (file.provider !== 's3' || !/^[a-f0-9]{64}$/.test(digest)) return false
   return await prisma.$transaction(async tx => {
-    if (!await authorizeRecoveryPublication(tx, { pinned, ownerId: file.userId })) return false
+    if (!await authorizeVerification(tx, { pinned, ownerId: file.userId })) return false
     const where = { ...currentVersion(file), verifyAfter: file.verifyAfter }
     if (file.pendingSha256 !== null && file.pendingSha256 !== digest) return await quarantine(tx, { where, file, digest })
     const mimeType = correctedType(file, detectedType)
@@ -86,7 +72,6 @@ export async function acceptVerifiedDigest(file: File, { digest, pinned, detecte
       lastError: new DirectStorageUnsupported().message }, data: { lastError: null } })
     const verified = await tx.file.findUniqueOrThrow({ where: { id: file.id } })
     if (mimeType) await updateQueues(tx, { previous: file, file: verified })
-    await scheduleRecovery(tx, { previous: file, verified, detectedType })
     return true
   })
 }

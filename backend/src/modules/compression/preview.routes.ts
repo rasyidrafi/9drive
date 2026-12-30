@@ -8,7 +8,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { withS3 } from './s3-object.js'
 import { validationFingerprint } from './worker-proof.js'
-import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { review } from './publication.js'
 
 const redirectStatus = 307

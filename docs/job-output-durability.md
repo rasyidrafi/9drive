@@ -1,5 +1,9 @@
 # Job output durability
 
+**Compute once, reuse for the lifetime of the authorized content.** Verified full-file compression of the same photo or video must not discard completed analysis, face crops, referenced inference frames, automatic thumbnails or the selected manual frame. Keep exact frame digests and execution provenance. A new frame selection requires new work only when no valid matching publication or request exists. Position changes are metadata. Browser eviction or a new authorization must not trigger server recomputation.
+
+Never reuse across unrelated uploads, owners or incompatible outputs. Recheck access, consent and proof on delivery. Repair only missing or invalid artifacts. Explicit reanalysis, erasure and revoked access take precedence. Playback must serve the current media, never substitute a previous original.
+
 Keep owner/file-scoped source identity, the execution contract and the published artifact reference separate. A deployment, worker retry or queue priority change must not by itself authorize a stale result. The opt-in, verified finished-WebP [thumbnail replica](storage/thumbnail-replicas.md) permits bounded local thumbnail delivery. Other media transfers use direct storage paths. Do not use completed queue records as the sole reference to a published asset; ordinary scheduler or renderer changes must not invalidate a valid reference. Outputs are immutable S3 objects; MySQL stores references, digests and job state, not media bodies. The API checks current ownership, source generation, lease and applicable consent before publication or issuing a short-lived delivery URL.
 
 | Path | Durable state and constraints |
@@ -8,7 +12,7 @@ Keep owner/file-scoped source identity, the execution contract and the published
 | Canonical AI frames | `ai_canonical_previews` stores receipts for digest-bound frame objects. Active jobs and published observations can retain references; the TTL and owner quota apply to unreferenced entries. Preserve the corresponding private S3 objects as well as MySQL metadata. |
 | Automatic and manual thumbnails | Completion and override records refer to S3 output receipts. Workers render on their own host. Authorized delivery can use an optional verified local thumbnail replica or a direct S3 grant. A missing artifact is repaired or remains unavailable. |
 | Playback renditions and archives | Trusted workers upload artifacts directly to S3. The API validates receipts and current source state before publishing a reference. ZIP archives are temporary; configure the prescribed S3 lifecycle for their prefix. |
-| AI results and compression | AI results retain their execution provenance and consent scope; profile retirement can intentionally exclude results and vector scope. Do not relabel old outputs for a new model. A trusted compression worker verifies input and output and submits proof; publication checks the proof and S3 metadata under the current job and source fence. Replacement can retire the source when recovery retention is not enabled. |
+| AI results and compression | AI results retain their execution provenance and consent scope; profile retirement can intentionally exclude results and vector scope. Do not relabel old outputs for a new model. A trusted compression worker verifies input and output and submits proof; publication checks the proof and S3 metadata under the current job and source fence. Verified replacement retires the original after publication. |
 | Upload verification | Browser and API clients upload directly to S3. An external trusted verifier computes the full-object digest; the API compares the receipt and metadata without reading the file body. |
 
 ## Migration and regression checks

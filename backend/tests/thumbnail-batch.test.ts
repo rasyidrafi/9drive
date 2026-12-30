@@ -5,7 +5,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import express from 'express'
 
 Object.assign(process.env, {
-  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost', MEDIA_RECOVERY_ENABLED: 'true',
+  DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 const { prisma } = await import('../src/config/prisma.js')
@@ -33,10 +33,7 @@ async function setup() {
   const proof = { userId: 'owner', fileId: file.id, accountId: 'account', objectKey: key, bytes: 123n, digest,
     verifiedEtag: '"current"', verifiedVersion: null as string | null, verifiedModifiedAt: new Date('2024-01-01T00:00:00Z') as Date | null,
     verifyAfter: null as Date | null, deleteAfter: null as Date | null }
-  const recovery = { fileId: file.id, sourceVersion: sourceVersion(file), sourceSha256: file.contentSha256,
-    status: 'READY', outcome: 'NORMAL', previewRestricted: false, artifactKey: 'c'.repeat(64), outputDigest: 'd'.repeat(64),
-    outputMime: 'image/png', outputBytes: 200n }
-  const state = { file, job, proof, recovery, authorized: true, revoked: false, fileQueries: 0 }
+  const state = { file, job, proof, authorized: true, revoked: false, fileQueries: 0 }
   const storageRead = spyOn(S3Client.prototype, 'send').mockImplementation((() => { throw Error('unexpected storage request') }) as typeof S3Client.prototype.send)
   const session = spyOn(prisma.userSession, 'findUnique').mockImplementation((async () => ({
     revokedAt: state.revoked ? new Date() : null, expiresAt: new Date(Date.now() + 60_000),
@@ -58,7 +55,6 @@ async function setup() {
       return state.authorized && where.id.in.includes(file.id) ? [file] : []
     } },
     mediaJob: { findMany: async () => [job] },
-    mediaRecoveryJob: { findMany: async () => [recovery] },
     privateArtifact: { findMany: async () => [proof] },
     s3StorageConfig: { findMany: async () => [storage] },
   })) as never)
@@ -181,8 +177,8 @@ test('unverified, foreign and deleting receipts never grant cache access or skip
   await request([{ id: 'photo', owner: 'foreign' }], 400)
 })
 
-test('manual overrides, repaired thumbnails and stale publications cannot share authorization', async () => {
-  const { state: { file, job, proof, recovery }, lookup, request } = await setup()
+test('manual overrides and stale publications cannot share authorization', async () => {
+  const { state: { file, proof }, lookup, request } = await setup()
   const original = await lookup()
   const version = 'e'.repeat(64)
   const override = processingObjectKey({ jobId: '11111111-2222-4333-8444-555555555555', name: 'thumbnail.webp', digest })
@@ -193,16 +189,5 @@ test('manual overrides, repaired thumbnails and stale publications cannot share 
   const manual = await lookup(original.revision)
   assert.notEqual(manual.revision, original.revision)
   assert.ok(new URL(manual.url).pathname.endsWith(override))
-  recovery.outcome = 'REPAIRED'
-  assert.equal((await lookup(manual.revision)).state, 'resolve')
-  job.sourceEtag = 'recovery:' + recovery.artifactKey + ':' + recovery.outputDigest
-  proof.objectKey = key
-  const repaired = await lookup(manual.revision)
-  assert.equal(repaired.version, thumbnailVersion(file) + '.' + recovery.artifactKey)
-  assert.ok(new URL(repaired.url).pathname.endsWith(key))
-  recovery.artifactKey = 'f'.repeat(64)
-  assert.equal((await request([{ id: file.id, version: repaired.version }]))[0].state, 'denied')
-  recovery.previewRestricted = true
-  recovery.status = 'UNAVAILABLE'
-  assert.equal((await lookup(repaired.revision)).state, 'denied')
+  assert.equal((await request([{ id: file.id, version: original.version }]))[0].state, 'denied')
 })

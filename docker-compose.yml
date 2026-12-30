@@ -40,10 +40,8 @@ services:
       APP_PORT: 4000
       <<: &direct-control
         TRUSTED_COMPRESSION_WORKER_ID: ${TRUSTED_COMPRESSION_WORKER_ID:?Set trusted external compression worker IDs}
-        MEDIA_RECOVERY_ENABLED: "true"
-        MEDIA_RECOVERY_ENFORCE_RESTRICTIONS: "true"
-        MEDIA_RECOVERY_REMOTE_WORKER_ID: ${MEDIA_RECOVERY_REMOTE_WORKER_ID:?Set trusted processing worker ID}
-        MEDIA_RECOVERY_REMOTE_TASKS: image.recovery,video.recovery
+        TRANSFER_REMOTE_WORKER_ID: ${TRANSFER_REMOTE_WORKER_ID:?Set trusted processing worker ID}
+        TRANSFER_REMOTE_TASKS: image.transfer,video.transfer
         AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
         AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       # Dispatcher metadata and S3 receipts only.
@@ -144,10 +142,10 @@ services:
 
   # Native loopback binding also works here. The external worker reaches it
   # through an SSH tunnel. Only the MySQL socket is shared with this service.
-  recovery-coordinator:
+  transfer-coordinator:
     <<: *core-worker
     network_mode: host
-    entrypoint: ["bun", "src/recovery-direct-coordinator.ts"]
+    entrypoint: ["bun", "src/transfer-direct-coordinator.ts"]
     cpus: 1.0
     mem_limit: 1g
     pids_limit: 96
@@ -159,13 +157,13 @@ services:
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
-      MEDIA_RECOVERY_TLS_CERT: /coordinator/server.crt
-      MEDIA_RECOVERY_TLS_KEY: /coordinator/server.key
+      TRANSFER_TLS_CERT: /coordinator/server.crt
+      TRANSFER_TLS_KEY: /coordinator/server.key
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10737418240}
     volumes:
       - mysql_socket:/var/run/mysqld:ro
       - type: bind
-        source: ${MEDIA_RECOVERY_TLS_DIRECTORY:-/etc/9drive/coordinator}
+        source: ${TRANSFER_TLS_DIRECTORY:-/etc/9drive/coordinator}
         target: /coordinator
         read_only: true
         bind: {create_host_path: false}

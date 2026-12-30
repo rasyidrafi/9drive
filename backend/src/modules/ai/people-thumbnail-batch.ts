@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto'
-import { recoveryDeliveryEnabled, recoveryRestrictionsEnabled } from '../../config/recovery.js'
-import { mediaSourceSelect, sourceVersion } from '../media/version.js'
-import { recoveryPublication } from '../recovery/publication.js'
+import { mediaSourceSelect } from '../media/version.js'
 import { browserGrants, type BrowserArtifact } from '../s3/browser-artifacts.js'
 import { maxFaceBytes, type Cover, type Resolution, type Resolver } from '../thumbnail-replicas/contract.js'
 import { localAvailable, readsEnabled } from '../thumbnail-replicas/service.js'
@@ -18,10 +16,6 @@ const fileSelect = { ...mediaSourceSelect, status: true, deletedAt: true, pendin
   connectedAccount: { select: { id: true, userId: true, provider: true, status: true,
     s3StorageConfig: { select: { userId: true, status: true } } } } } as const
 type SourceFile = Prisma.FileGetPayload<{ select: typeof fileSelect }>
-const presentationFields = { fileId: true, sourceVersion: true, previewRestricted: true, sourceSha256: true,
-  status: true, outcome: true, reasonCode: true, artifactKey: true, outputMime: true,
-  outputBytes: true, outputDigest: true, coverageSummary: true } as const
-type Presentation = Prisma.MediaRecoveryJobGetPayload<{ select: typeof presentationFields }>
 
 function hasActiveAccount(file: SourceFile, userId: string) {
   const account = file.connectedAccount
@@ -32,33 +26,6 @@ function hasActiveAccount(file: SourceFile, userId: string) {
 function hasActiveFile(file: SourceFile, userId: string) {
   return file.userId === userId && file.provider === 's3' && file.status === 'active' && file.deletedAt === null &&
     file.pendingSha256 === null && hasActiveAccount(file, userId)
-}
-
-function isRestricted(file: SourceFile, rows: Presentation[]) {
-  return rows.some(row => row.fileId === file.id && row.sourceVersion === sourceVersion(file) &&
-    (row.previewRestricted || (row.sourceSha256 !== null && row.sourceSha256 === file.contentSha256)))
-}
-
-function publicationPin(file: SourceFile, row: Presentation) {
-  const publication = recoveryPublication(row)
-  if (publication === undefined || publication.outputMime !== file.mimeType) return undefined
-  return `recovery:${publication.artifactKey}:${publication.outputDigest}`
-}
-
-function pinForRow(file: SourceFile, row: Presentation) {
-  if (row.fileId !== file.id || row.sourceVersion !== sourceVersion(file) || row.status !== 'READY' ||
-    row.sourceSha256 === null || row.sourceSha256 !== file.contentSha256 ||
-    (row.outcome !== 'REPAIRED' && row.outcome !== 'PARTIAL')) return undefined
-  return publicationPin(file, row)
-}
-
-function recoveryPinFor(file: SourceFile, rows: Presentation[]) {
-  if (file.contentSha256 === null || file.contentSha256 === '' || !recoveryDeliveryEnabled()) return undefined
-  for (const row of rows) {
-    const pin = pinForRow(file, row)
-    if (pin !== undefined) return pin
-  }
-  return undefined
 }
 
 function validReceipt(receipt: BrowserArtifact['receipt']) {
@@ -81,23 +48,13 @@ export async function resolvePeopleAccess({ db, scope, targets }: Resolution) {
     provider: 's3', status: 'active', deletedAt: null, pendingSha256: null,
     connectedAccount: { userId: scope.userId, provider: 's3', status: 'connected', s3StorageConfig: { userId: scope.userId, status: 'active' } } },
     select: fileSelect })
-  const restricted = recoveryRestrictionsEnabled() && files.length ? await db.mediaRecoveryJob.findMany({ where: {
-    userId: scope.userId, OR: files.map(file => ({ fileId: file.id, sourceVersion: sourceVersion(file) })),
-    AND: [{ OR: [{ previewRestricted: true }, { status: 'READY', outcome: { in: ['REPAIRED', 'PARTIAL'] } },
-      { status: 'UNAVAILABLE', outcome: 'UNAVAILABLE', reasonCode: 'AMBIGUOUS_PRESENTATION' }] }],
-  }, select: presentationFields, orderBy: [{ policyVersion: 'desc' }, { completedAt: 'desc' }] }) : []
   return targets.map((target, index) => {
     const source = sources.at(index)
     if (!eligible.at(index) || !source) return undefined
     const file = files.find(row => row.id === source.fileId && row.userId === scope.userId)
     if (!file || !hasActiveFile(file, scope.userId)) return undefined
-    const restrictedFile = isRestricted(file, restricted)
-    const recoveryPin = restrictedFile ? recoveryPinFor(file, restricted) : undefined
-    if (restrictedFile && recoveryPin === undefined) return undefined
-    const token = digest(recoveryPin === undefined
-      ? [scope.userId, target.id, source, file.connectedAccountId]
-      : [scope.userId, target.id, source, file.connectedAccountId, recoveryPin])
-    return { source, file, token, ...(recoveryPin === undefined ? {} : { recoveryPin }) }
+    const token = digest([scope.userId, target.id, source, file.connectedAccountId])
+    return { source, file, token }
   })
 }
 
@@ -112,8 +69,7 @@ export async function resolvePeoplePublications({ db, scope, targets, delivery }
     if (!current) return undefined
     const { source, file } = current
     const identity = cropIdentityKey({ userId: scope.userId, fileId: file.id, sourceVersion: source.sourceVersion,
-      digest: source.digest, box: parseBox(source.box),
-      ...('recoveryPin' in current ? { recoveryPin: current.recoveryPin } : {}) })
+      digest: source.digest, box: parseBox(source.box) })
     const row = receipts.find(item => item.userId === scope.userId && item.faceId === target.id && item.profileId === source.profileId)
     const transient = source.transient ? transientReceipt({ userId: scope.userId, faceId: target.id, source, cropKey: identity }) : undefined
     const receipt = source.transient ? transient : row && row.identity === identity && row.proof === digest(source.digest)

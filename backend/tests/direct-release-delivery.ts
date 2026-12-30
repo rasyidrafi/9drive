@@ -100,57 +100,23 @@ async function getRendition(fixture: Fixture, route: string, processes: ChildPro
   }
 }
 
-async function waitForRepair(fixture: Fixture, name: string) {
-  const { prisma, ownerId } = fixture
-  const file = await prisma.file.findFirstOrThrow({ where: { userId: ownerId, name } })
-  const where = { userId: ownerId, fileId: file.id, sourceSha256: file.contentSha256, status: 'READY', outcome: 'REPAIRED' }
-  // WHY: Leave the coordinator running for at least one 60-second capacity deferral.
-  const deadline = Date.now() + 90_000
-  while (Date.now() < deadline && !await prisma.mediaRecoveryJob.count({ where })) await delay(200)
-  const repair = await prisma.mediaRecoveryJob.findFirst({ where })
-  if (!repair) {
-    const states = await prisma.mediaRecoveryJob.findMany({ where: { fileId: file.id, userId: ownerId },
-      select: { status: true, stage: true, reasonCode: true, outcome: true, attempt: true } })
-    assert.fail(`Missing verified repair for ${name} ${JSON.stringify(states)}`)
-  }
-  assert.ok(repair.artifactKey && repair.outputDigest)
-  return { file, repair }
-}
-
-async function recoveredThumbnail(fixture: Fixture, { name, worker, width }: { name: string; worker: ChildProcess; width: number }) {
-  const { prisma, ownerId } = fixture
-  const { file, repair } = await waitForRepair(fixture, name)
-  const { thumbnailVersion } = await import('../src/modules/media/version.js')
-  const route = '/files/' + file.id + '/thumbnail?v=' + thumbnailVersion(file) + '.'
-  const stale = await fetch(fixture.base + route + '0'.repeat(64),
-    { redirect: 'manual', headers: { authorization: 'Bearer ' + fixture.auth } })
-  assert.equal(stale.status, 409)
-  assert.equal(stale.headers.get('location'), null)
-  await stale.body?.cancel()
-  const url = await getRendition(fixture, route + repair.artifactKey, [worker], width)
-  const pin = `recovery:${repair.artifactKey}:${repair.outputDigest}`
-  const job = await prisma.mediaJob.findFirstOrThrow({ where: { userId: ownerId, fileId: file.id, status: 'completed',
-    sourceVersion: repair.sourceVersion, sourceEtag: pin } })
-  assert.ok(job.outputKey && url.pathname.endsWith(job.outputKey))
-}
-
 async function verifyGalleryCovers({ call }: Fixture) {
   const gallery = await call('/gallery', undefined, 'GET')
-  const repaired = gallery.files.find((file: { name: string }) => file.name === 'repairable.png')
-  assert.equal(repaired?.presentation?.outcome, 'REPAIRED')
-  const { album } = await call('/library/albums', { name: 'Recovery previews' })
-  await call('/library/albums/' + album.id + '/files', { fileIds: [repaired.id], action: 'add' }, 'PATCH')
+  const selected = gallery.files.find((file: { mimeType: string }) => file.mimeType.startsWith('image/'))
+  assert.ok(selected && !selected.presentation)
+  const { album } = await call('/library/albums', { name: 'Gallery covers' })
+  await call('/library/albums/' + album.id + '/files', { fileIds: [selected.id], action: 'add' }, 'PATCH')
   const library = await call('/library/albums', undefined, 'GET')
   const cover = library.albums.find((item: { id: string }) => item.id === album.id)
-  assert.equal(cover?.coverFileId, repaired.id)
-  assert.equal(cover.coverThumbnailVersion, repaired.thumbnailVersion + '.' + repaired.presentation.version)
+  assert.equal(cover?.coverFileId, selected.id)
+  assert.equal(cover.coverThumbnailVersion, selected.thumbnailVersion)
   const numbered = await call('/gallery?page=1&albumId=' + album.id, undefined, 'GET')
   assert.equal(numbered.files.length, 1)
-  assert.deepEqual(numbered.files[0].presentation, repaired.presentation)
-  const { items } = await call('/files/batch/thumbnails', { items: [{ id: repaired.id, version: cover.coverThumbnailVersion }] })
+  assert.deepEqual(numbered.files[0].presentation, selected.presentation)
+  const { items } = await call('/files/batch/thumbnails', { items: [{ id: selected.id, version: cover.coverThumbnailVersion }] })
   assert.equal(items[0].state, 'ready')
   assert.equal(items[0].version, cover.coverThumbnailVersion)
-  console.log('Verified Gallery, numbered album and batch authorization share the exact recovered thumbnail')
+  console.log('Verified Gallery, numbered album and batch authorization share the current thumbnail')
 }
 
 async function verifyRenditions(fixture: Fixture, route: string, videoId: string) {
@@ -165,11 +131,9 @@ async function verifyRenditions(fixture: Fixture, route: string, videoId: string
   children.push(thumbnail)
   const thumb = await getRendition(fixture, route + '/thumbnail', [thumbnail])
   assert.ok(thumb.pathname.includes('/.9drive-private/thumb/'))
-  await recoveredThumbnail(fixture, { name: 'repairable.png', worker: thumbnail, width: 384 })
-  await recoveredThumbnail(fixture, { name: 'repairable.mp4', worker: thumbnail, width: 64 })
   await stop(thumbnail)
   await verifyGalleryCovers(fixture)
-  console.log('Direct thumbnails decoded from original, repaired PNG and repaired MP4')
+  console.log('Direct thumbnail decoded from primary file')
   const processor = spawn(runtime, ['src/scripts/processing-worker.ts'], { cwd: join(workers, 'processing'),
     env: { ...workerEnv, WORKER_TASKS: 'image.rendition,video.rendition,video.frame', WORKER_URL: base + '/worker/v2/processing', WORKER_TOKEN: token }, stdio: 'ignore' })
   const dispatcher = spawn(runtime, ['src/modules/renditions/worker.ts', 'image'], { cwd: controlDir, env: controlEnv, stdio: 'ignore' })
@@ -239,8 +203,7 @@ export async function verifyReleaseDelivery(fixture: Fixture) {
     assert.ok(Date.now() < deadline, 'MPEG-4 verification timed out')
     await delay(250)
   }
-  await Promise.all(['repairable.png', 'repairable.mp4'].map(name => waitForRepair(fixture, name)))
-  await stop(children.find(child => child.spawnargs[1] === 'src/recovery-direct-worker.ts')!)
-  await stop(children.find(child => child.spawnargs[1] === 'src/recovery-direct-coordinator.ts')!)
+  await stop(children.find(child => child.spawnargs[1] === 'src/transfer-direct-worker.ts')!)
+  await stop(children.find(child => child.spawnargs[1] === 'src/transfer-direct-coordinator.ts')!)
   await verifyRenditions(fixture, route, videoId)
 }

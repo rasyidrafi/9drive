@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { DeleteObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
-const database = process.env.RECOVERY_TEST_DATABASE_URL
+const database = process.env.TRANSFER_TEST_DATABASE_URL
 if (database) {
   const url = new URL(database)
   assert.equal(url.protocol, 'mysql:')
   assert.equal(url.hostname, '127.0.0.1')
-  assert.equal(url.pathname, '/recovery_job_test')
+  assert.equal(url.pathname, '/transfer_job_test')
 }
-Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/recovery_job_test',
+Object.assign(process.env, { DATABASE_URL: database ?? 'mysql://unused:unused@127.0.0.1:1/transfer_job_test',
   JWT_ACCESS_SECRET: randomUUID(), TOKEN_ENCRYPTION_KEY: randomUUID(), FRONTEND_URL: 'http://localhost' })
 
 test.skipIf(!database)('only permanent deletion releases private copies, journal retries safely and a restored file wins', async () => {
@@ -20,7 +20,6 @@ test.skipIf(!database)('only permanent deletion releases private copies, journal
   const { signArtifactPut } = await import('../src/modules/s3/direct-artifact.js')
   const { registerArtifact, cleanPrivateArtifacts } = await import('../src/modules/s3/private-artifacts.js')
   const { reconcile } = await import('../src/modules/compression/object-journal.js')
-  const { recoveryObjectKey } = await import('../src/modules/recovery/direct-key.js')
   const { enqueueArchive } = await import('../src/modules/archive/metadata.js')
   const user = await prisma.user.create({ data: { name: 'fixture', email: randomUUID()+'@example.invalid', passwordHash: 'unused' } })
   const userId = user.id
@@ -48,7 +47,7 @@ test.skipIf(!database)('only permanent deletion releases private copies, journal
   }
   const digest = 'b'.repeat(64)
   const artifact = { bytes: 100, digest, mime: 'image/webp', expiresAt: new Date(Date.now() + 60_000) }
-  const keys = ['.9drive-private/thumb/a/'+digest+'.webp', '.9drive-private/processing/b/frame-1.webp/'+digest, recoveryObjectKey(source, digest)]
+  const keys = ['.9drive-private/thumb/a/'+digest+'.webp', '.9drive-private/processing/b/frame-1.webp/'+digest, '.9drive-private/processing/b/frame-2.webp/'+digest]
   const unaffected = '.9drive-private/thumb/b/'+digest+'.webp'
   for (const key of keys) await signArtifactPut(source, { ...artifact, key })
   await signArtifactPut(other, { ...artifact, key: unaffected })

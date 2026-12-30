@@ -1,5 +1,4 @@
-import { recoveredPin, thumbnailPresentationPin } from './recovered-input.js'
-import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { MediaJob } from '@prisma/client'
 import { profileVersion } from './profile.js'
@@ -99,11 +98,6 @@ async function readOverride(file: QueueSource & ThumbnailSource, kind: 'thumbnai
   return url
 }
 
-function matchesPresentation(job: JobSnapshot | null, pin: string | null) {
-  const source = job?.sourceEtag
-  return recoveredPin(source) ? source === pin : pin === null
-}
-
 // DESIGN: The caller must authorize both the active file and its preview capability.
 export async function getOverridePoster(file: QueueSource & ThumbnailSource, version: string): Promise<string> {
   assertThumbnailVersion(file, version)
@@ -113,13 +107,12 @@ export async function getOverridePoster(file: QueueSource & ThumbnailSource, ver
   return await readOverride(file, 'poster')
 }
 
-export async function getThumbnail(file: QueueSource & ThumbnailSource, { snapshot, recoveryVersion }: {
-  snapshot?: JobSnapshot | null; recoveryVersion?: string
+export async function getThumbnail(file: QueueSource & ThumbnailSource, { snapshot }: {
+  snapshot?: JobSnapshot | null
 } = {}): Promise<string | null> {
   try {
-    const pin = await thumbnailPresentationPin(file)
-    if (recoveryVersion !== undefined && !pin?.startsWith(`recovery:${recoveryVersion}:`)) throw staleThumbnail()
-    return await resolveThumbnail(file, { snapshot, pin })
+    await assertOriginalPreviewAllowed(file)
+    return await resolveThumbnail(file, { snapshot })
   } catch (error) {
     if (!(error instanceof HttpError) || error.code !== 'ARTIFACT_VERIFYING') throw error
     await assertThumbnailCurrent(file)
@@ -127,22 +120,20 @@ export async function getThumbnail(file: QueueSource & ThumbnailSource, { snapsh
   }
 }
 
-async function resolveThumbnail(file: QueueSource & ThumbnailSource, { snapshot, pin }: {
-  snapshot?: JobSnapshot | null; pin: string | null
+async function resolveThumbnail(file: QueueSource & ThumbnailSource, { snapshot }: {
+  snapshot?: JobSnapshot | null
 }): Promise<string | null> {
-  // WHY: Manual frames are generated from the original and must never bypass a repair.
-  if (pin === null && activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
+  if (activeThumbnailOverride(file) !== undefined) return await readOverride(file, 'thumbnail')
   const task = taskFor(file.mimeType)
   if (!task) throw new HttpError(HTTP.UNSUPPORTED_MEDIA_TYPE, 'MEDIA_UNSUPPORTED', 'Unsupported thumbnail format.')
   const identity = { fileId: file.id, task, sourceVersion: sourceVersion(file) }
   const { artifact, job } = await thumbnailPublication({ identity, userId: file.userId, snapshot })
-  if (artifact && matchesPresentation(job, pin)) {
+  if (artifact) {
     const url = await signArtifactGet(file, artifact).catch((error: unknown) => {
       if (!artifactNeedsRepair(error)) throw error
       return null
     })
     await assertThumbnailCurrent(file)
-    if (await thumbnailPresentationPin(file) !== pin) throw staleThumbnail()
     if (url !== null) return url
   }
   if (job?.status === 'failed') {

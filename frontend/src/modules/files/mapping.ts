@@ -11,7 +11,6 @@ export type BackendFile = {
   id: string
   name: string
   mimeType: string
-  presentation?: FileItem['presentation']
   compressed?: boolean
   sizeBytes: string
   mediaWidth?: number | null
@@ -56,7 +55,6 @@ export function mapFile(file: BackendFile): FileItem {
     thumbnailPositionY: file.thumbnailPositionY,
     name: file.name,
     mimeType: file.mimeType,
-    presentation: file.presentation,
     compressed: file.compressed,
     integrityError: file.integrityError,
     verificationPending: file.verificationPending,

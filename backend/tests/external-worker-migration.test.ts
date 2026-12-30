@@ -2,11 +2,11 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { PrismaClient } from '@prisma/client'
 
-const database = process.env.RECOVERY_TEST_DATABASE_URL
+const database = process.env.TRANSFER_TEST_DATABASE_URL
 test.skipIf(!database)('the previous populated schema upgrades to external workers without losing user choices', async () => {
   const url = new URL(database!)
   assert.equal(url.hostname, '127.0.0.1')
-  assert.equal(url.pathname, '/recovery_job_test')
+  assert.equal(url.pathname, '/transfer_job_test')
   const db = new PrismaClient({ datasourceUrl: database })
   try {
     const file = await db.file.findUniqueOrThrow({ where: { id: 'file' }, include: { thumbnailOverride: true } })
@@ -16,18 +16,7 @@ test.skipIf(!database)('the previous populated schema upgrades to external worke
     assert.equal(file.thumbnailOverride.requestSource, file.thumbnailOverrideSource)
     assert.equal(file.thumbnailOverride.requestTimestampMs, 1234)
     assert.equal(file.thumbnailOverride.requestId?.length, 64)
-    const old = await db.mediaRecoveryJob.findMany({ where: { fileId: file.id } })
-    assert.equal(old.length, 3)
-    for (const job of old) {
-      assert.equal(job.previewRestricted, job.id !== 'normal')
-      assert.equal(job.status, job.id === 'normal' ? 'WAITING_SOURCE' : 'QUEUED')
-      assert.equal(job.attempt, 0)
-      assert.equal(job.outcome, null)
-      assert.equal(job.outputDigest, null)
-      assert.equal(job.artifactKey, null)
-      assert.equal(job.completedAt, null)
-      assert.equal(job.coverageSummary, null)
-    }
+    assert.deepEqual(await db.$queryRaw`SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='media_recovery_jobs'`, [])
     const thumb = await db.mediaJob.findUniqueOrThrow({ where: { id: 'thumb' } })
     assert.equal(thumb.status, 'queued')
     assert.equal(thumb.outputKey, null)

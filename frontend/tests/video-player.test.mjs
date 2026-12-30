@@ -272,10 +272,10 @@ test('prefers HLS, lazily supplies the local HLS engine, and downloads the origi
   assert.ok(video().engine)
 })
 
-test('a recovered video keeps the original download separate from playback', async () => {
+test('a preview-only video keeps the original download separate from playback', async () => {
   let downloads = 0
-  await render({ src: '/preview/recovered', downloadUrl: null, onDownloadOriginal: () => { downloads++ }, title: 'Movie.mp4' })
-  assert.equal(source(), '/preview/recovered')
+  await render({ src: '/preview/preview-only', downloadUrl: null, onDownloadOriginal: () => { downloads++ }, title: 'Movie.mp4' })
+  assert.equal(source(), '/preview/preview-only')
   assert.ok(container.querySelector('a') === null)
   const download = [...container.querySelectorAll('button')].find(node => node.textContent.includes('Download original'))
   assert.ok(download)

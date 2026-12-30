@@ -4,8 +4,8 @@ import { Router, type Request } from 'express'
 import { z } from 'zod'
 import { prisma } from '../../config/prisma.js'
 import { HTTP } from '../../utils/http-status.js'
-import { pinVerificationSource } from '../recovery/direct-s3.js'
-import { authorizeRecoveryPublication, type PinnedRecoveryWorker } from '../recovery/remote-auth.js'
+import { pinVerificationSource } from '../verification/direct-s3.js'
+import { authorizeVerification, type PinnedTransferWorker } from '../verification/remote-auth.js'
 import { verifiedEtagSchema } from '../s3/direct-requirements.js'
 import { signArtifactPut, confirmArchiveArtifact } from '../s3/direct-artifact.js'
 import { sourceVersion } from '../media/version.js'
@@ -44,7 +44,7 @@ async function claim(userId: string) {
 }
 
 async function active(req: Request, userId: string) {
-  const values = req.headersDistinct['x-recovery-lease']
+  const values = req.headersDistinct['x-transfer-lease']
   if (values?.length !== 1 || !values[0]) unavailable()
   const now = new Date()
   const job = await prisma.archiveJob.findFirst({ where: { userId, leaseHash: tokenHash(values[0]), status: 'running',
@@ -76,7 +76,7 @@ async function sign(job: ArchiveJob, body: unknown) {
   return signed
 }
 
-async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: PinnedRecoveryWorker; verifiedEtag?: string }) {
+async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: PinnedTransferWorker; verifiedEtag?: string }) {
   const files = await archiveSources(job)
   const { ticket, generation } = await confirmArchiveArtifact(destination(job, files), { ...archiveArtifact(job), expiresAt: job.leaseUntil, verifiedEtag })
   if (ticket) {
@@ -84,7 +84,7 @@ async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: Pinn
     return ticket
   }
   await prisma.$transaction(async tx => {
-    if (!await authorizeRecoveryPublication(tx, { pinned, ownerId: job.userId })) unavailable()
+    if (!await authorizeVerification(tx, { pinned, ownerId: job.userId })) unavailable()
     const count = await tx.file.count({ where: { userId: job.userId, status: 'active', deletedAt: null,
       connectedAccount: { userId: job.userId, status: 'connected' }, OR: files.map(file => ({ id: file.id, updatedAt: file.updatedAt,
         contentSha256: file.contentSha256, pendingSha256: null, providerFileId: file.providerFileId, connectedAccountId: file.connectedAccountId })) } })
@@ -96,7 +96,7 @@ async function publish(job: ArchiveJob, { pinned, verifiedEtag }: { pinned: Pinn
   return undefined
 }
 
-export function archiveRouter(pinned: PinnedRecoveryWorker) {
+export function archiveRouter(pinned: PinnedTransferWorker) {
   const router = Router()
   const { ownerId } = pinned
   router.post('/claim', async (_req, res) => {

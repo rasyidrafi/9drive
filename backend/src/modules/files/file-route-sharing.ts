@@ -7,7 +7,7 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { hashToken, randomToken } from '../../utils/crypto.js'
 import { HTTP } from '../../utils/http-status.js'
 import { getAuthedGoogleClient } from '../google/google.service.js'
-import { assertOriginalPreviewAllowed } from '../recovery/restrictions.js'
+import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { fileDto } from './file-dto.js'
 
 const SHARE_TOKEN_BYTES = 32

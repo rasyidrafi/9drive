@@ -7,7 +7,6 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { createAuditLog } from '../../utils/audit.js'
 import { getAuthedGoogleClient, syncGoogleAppFolderFiles } from '../google/google.service.js'
 import { fileDto } from './file-dto.js'
-import { ownerPresentations } from './file-route-presentation.js'
 
 const MAX_FILE_NAME_LENGTH = 255
 
@@ -31,8 +30,7 @@ export async function getFile(req: AuthRequest, res: Response) {
     where: { id: String(req.params.id), userId: authenticatedUser(req).id },
     include: FILE_VIEW_INCLUDE,
   })
-  const presentation = (await ownerPresentations(authenticatedUser(req).id, [file])).get(file.id)
-  return res.json({ file: { ...fileDto(file), ...(presentation ? { presentation } : {}) } })
+  return res.json({ file: fileDto(file) })
 }
 
 export async function updateFile(req: AuthRequest, res: Response) {

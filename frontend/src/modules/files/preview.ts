@@ -28,7 +28,7 @@ export type MediaFile = FileItem & { id: string; thumbnailVersion: string }
 export function isMediaPreviewFile(file: FileItem): file is MediaFile {
   if (file.integrityError !== undefined || file.verificationPending || (file.id ?? '') === '') return false
   if ((file.thumbnailVersion ?? '') === '') return false
-  const kind = getPreviewKind(file.presentation?.mimeType ?? file.mimeType)
+  const kind = getPreviewKind(file.mimeType)
   return kind === 'image' || kind === 'video'
 }
 
@@ -52,7 +52,7 @@ function previewTarget(options: PreviewOptions, previewId: string | null) {
 }
 
 function previewKindFor(file: FileItem | undefined) {
-  return file === undefined ? null : getPreviewKind(file.presentation?.mimeType ?? file.mimeType)
+  return file === undefined ? null : getPreviewKind(file.mimeType)
 }
 
 type PrefetchOptions = {

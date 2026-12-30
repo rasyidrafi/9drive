@@ -1,5 +1,4 @@
 import { requestVerification } from '../uploads/verification-admission.js'
-import { retryRecoveryForUpgrade } from '../recovery/job.js'
 import type { File, Prisma } from '@prisma/client'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { isCurrentSourceCompressed, sourceVersion } from '../media/version.js'
@@ -242,7 +241,7 @@ async function queueSelection(tx: Prisma.TransactionClient, selection: ManualSel
   return { queued, skipped: missing + candidates.size - queued }
 }
 
-function matchesRecoverySource(file: CompressionFile | null, job: { task: string; originalBytes: bigint; version: string }) {
+function matchesQueuedSource(file: CompressionFile | null, job: { task: string; originalBytes: bigint; version: string }) {
   return file && eligibleTask(file) === job.task && file.sizeBytes === job.originalBytes && sourceVersion(file) === job.version
 }
 
@@ -258,7 +257,7 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
       provider: 's3', pendingSha256: null, connectedAccount: { userId, provider: 's3', status: 'connected' },
       user: { status: 'active' } } })
     if (!file || !/^[a-f0-9]{64}$/.test(file.contentSha256 ?? '')) return false
-    if (!matchesRecoverySource(file, { task, originalBytes, version })) return false
+    if (!matchesQueuedSource(file, { task, originalBytes, version })) return false
     const policy = await tx.compressionPolicy.findUnique({ where: { userId } })
     if ((policy?.mode ?? defaults.mode) !== mode) return false
     const { count } = await tx.compressionJob.updateMany({
@@ -266,7 +265,6 @@ export async function reopenConfirmedJob(snapshot: { id: string; updatedAt: Date
       data: { ...resetAttempt, ...attemptTiming(true), status: 'queued', attempt: 0, availableAt: new Date(), errorCode: null },
     })
     if (!count) return false
-    await retryRecoveryForUpgrade(tx, file)
     await delayAi({ tx, userId, fileId })
     return true
   })

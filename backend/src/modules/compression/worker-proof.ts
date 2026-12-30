@@ -1,6 +1,5 @@
 import type { Prisma } from '@prisma/client'
 import { createHash } from 'node:crypto'
-import { requestQuotaRefresh } from '../s3/quota-holds.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { lockWorker, parseStoredTasks } from './auth.js'
 import { reviewPeriod } from './policy.js'
@@ -32,7 +31,6 @@ export async function handoffValidated(job: Job, proof: Proof) {
     job.file.pendingSha256 !== null || job.status !== 'leased' || !hasValue(job.workerId)) conflict()
   if (proof.partialFrames !== undefined) conflict()
   const partialFrames = null
-  const retain = job.mode === 'replace'
   const workerId = job.workerId
   const original = await inspectSource(job)
   const output = await inspectOutput(job)
@@ -43,22 +41,14 @@ export async function handoffValidated(job: Job, proof: Proof) {
     const changed = await tx.compressionJob.updateMany({ where: { ...leaseWhere(job), sourceVersion: job.sourceVersion, sha256: proof.outputDigest,
       file: { userId: job.userId, status: 'active', deletedAt: null, providerFileId: original.id, contentSha256: proof.sourceDigest,
         pendingSha256: null, connectedAccount: { userId: job.userId, status: 'connected' } } },
-      data: { status: retain ? 'completed' : 'review', mode: retain ? 'derivative' : job.mode,
-        completedAt: retain ? new Date() : null, normalized: proof.normalized,
+      data: { status: 'review', mode: job.mode === 'replace-v2' ? 'replace-v2' : 'review',
+        completedAt: null, normalized: proof.normalized,
         partialFrames, workerProof: validationFingerprint({ ...job, partialFrames }, output.etag), processingFinishedAt: new Date(), leaseHash: null,
         leaseExpiresAt: null, outputEtag: output.etag, outputModifiedAt,
-        expiresAt: retain ? null : new Date(Date.now() + reviewPeriod) } })
+        expiresAt: new Date(Date.now() + reviewPeriod) } })
     if (!changed.count) conflict()
     const saved = await tx.compressionObject.updateMany({ where: { id: row.id, state: 'uploading', session: row.session, etag: output.etag },
-      data: { state: retain ? 'retained' : 'staged', session: null } })
+      data: { state: 'staged', session: null } })
     if (!saved.count) conflict()
-    if (retain) {
-      const charged = await tx.storageAccount.updateMany({
-        where: { connectedAccountId: row.accountId },
-        data: { usedBytes: { increment: output.size }, availableBytes: { decrement: output.size } },
-      })
-      if (!charged.count) conflict()
-      await requestQuotaRefresh(tx, row.accountId)
-    }
   })
 }

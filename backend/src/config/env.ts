@@ -12,7 +12,6 @@ const DEFAULT_UPLOAD_GIB = 10
 
 const envSchema = z.object({
   TRUSTED_COMPRESSION_WORKER_ID: z.string().trim().refine(value => value.split(',').every(id => /^[a-zA-Z0-9_-]{1,48}$/.test(id))).optional(),
-  MEDIA_RECOVERY_ENABLED: z.string().optional().transform(value => value === 'true'),
   AI_ENABLED: z
     .string()
     .optional()

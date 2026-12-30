@@ -8,10 +8,9 @@ import type { StageMediaState } from './media-viewer-stage-state'
 
 const thumbnailConflictStatus = 409
 
-export function useStagePaths(file: Media, recovery?: Media['presentation']) {
+export function useStagePaths(file: Media) {
   const presentation = useThumbnailPresentation(file)
-  const thumbnail = thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion ?? file.thumbnailVersion,
-    presentation: recovery })
+  const thumbnail = thumbnailPath({ id: file.id, thumbnailVersion: presentation.thumbnailVersion ?? file.thumbnailVersion })
   const medium = mediumPath(file)
   return { presentation, thumbnail, medium }
 }

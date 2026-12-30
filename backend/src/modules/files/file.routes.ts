@@ -1,7 +1,6 @@
 import { Router } from 'express'
 import { authenticatedUser, requireAuth } from '../../middleware/auth.middleware.js'
 import { privateResponse } from '../../middleware/private-response.middleware.js'
-import { deliverRecovery } from '../recovery/delivery.js'
 import { getFileAvailability } from './file-route-availability.js'
 import { moveBatchFiles, trashBatchFiles, verifiedUploads } from './file-route-batch.js'
 import { downloadBatchFiles } from './file-route-batch-download.js'
@@ -37,7 +36,6 @@ const cacheGuard = privateResponse({ vary: ['Authorization'] })
 
 fileRouter.get('/original-attachment/:token', redirectOriginalAttachment)
 fileRouter.get('/preview/:token', redirectPreview)
-fileRouter.get('/preview/:token/recovery/:artifactKey', deliverRecovery)
 fileRouter.get('/preview/:token/*asset', deliverPreviewAsset)
 fileRouter.use('/:id/thumbnail', cacheGuard)
 fileRouter.use('/batch/thumbnails', cacheGuard)

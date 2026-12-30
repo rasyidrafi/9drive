@@ -103,7 +103,7 @@ type StorageRequest = { key: string; method: string }
 type ThumbnailSession = BrowserSession & { requests: StorageRequest[]; batches(): number }
 
 async function visibleCovers(page: Page) {
-  for (const [name, width] of [['healthy.png', 384], ['repairable.png', 384], ['repairable.mp4', 64]] as const) {
+  for (const [name, width] of [['healthy.png', 384], ['healthy.mp4', 64]] as const) {
     const card = page.locator('article').filter({ has: page.getByText(name, { exact: true }) })
     await card.scrollIntoViewIfNeeded()
     const image = card.locator('.private-thumbnail[data-ready="true"] img')
@@ -169,7 +169,7 @@ export async function verifyBrowserThumbnails(input: ThumbnailSession) {
     assert.ok(input.batches() > batches, 'reload did not reauthorize')
     assert.equal(repeats.filter(r => r.method === 'GET').length, 0, 'reload downloaded a cached thumbnail')
     assert.equal(repeats.filter(r => r.method === 'HEAD').length, 0, 'reload issued a thumbnail HEAD')
-    console.log('Chromium displayed original and recovered thumbnails with zero S3 GET/HEAD on reauthorized refresh')
+    console.log('Chromium displayed primary thumbnails with zero S3 GET/HEAD on reauthorized refresh')
     await previewVideo(page, input)
   })
   assert.equal(uploads, 0)

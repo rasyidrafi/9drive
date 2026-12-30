@@ -1,6 +1,5 @@
 import { FileArchive, FileText, Film, Image, Music, Presentation, Sheet } from 'lucide-react'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
-import type { FilePresentation } from '@/data/drive-data'
 import { thumbnailPath } from '@/lib/thumbnail-policy'
 import { thumbnailObjectPosition, useThumbnailPresentation } from '@/lib/thumbnail-presentation'
 
@@ -14,7 +13,6 @@ const compactLabelFontSize = 20
 const labelFontSize = 32
 
 type CoverFile = {
-  presentation?: FilePresentation
   integrityError?: string
   verificationPending?: boolean
   thumbnailVersion?: string | null
@@ -66,7 +64,7 @@ function coverThumbnailPath({ file, thumbnailVersion, suppressThumbnail }: {
   const mime = file.mimeType ?? ''
   if (!/^(image\/(jpeg|png|webp|gif|heic|heif|avif)|video\/(mp4|quicktime|webm))$/i.test(mime)) return undefined
   if (thumbnailVersion === null) return undefined
-  return thumbnailPath({ id: file.id, thumbnailVersion, presentation: file.presentation }) || undefined
+  return thumbnailPath({ id: file.id, thumbnailVersion }) || undefined
 }
 
 export function FileCover({ file, showVideoIcon = true, suppressThumbnail = false }: { file: CoverFile; showVideoIcon?: boolean; suppressThumbnail?: boolean }) {

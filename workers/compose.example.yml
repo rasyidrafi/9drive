@@ -117,12 +117,12 @@ services:
   # Forward 127.0.0.1:19417 on this trusted worker host to 127.0.0.1:9417
   # on the coordinator host. The private processing token must be owned by
   # uid 10001 with mode 0600. Only the public certificate is mounted here.
-  worker-recovery:
-    image: 9drive-worker-recovery:local
+  worker-transfer:
+    image: 9drive-worker-transfer:local
     build:
       context: ../backend
       dockerfile: ../workers/Dockerfile
-      target: recovery-direct
+      target: transfer-direct
     restart: unless-stopped
     network_mode: host
     read_only: true
@@ -133,17 +133,17 @@ services:
     mem_limit: 2g
     pids_limit: 128
     volumes:
-      - recovery_scratch:/var/lib/9drive/scratch
+      - transfer_scratch:/var/lib/9drive/scratch
       - type: bind
-        source: ${MEDIA_RECOVERY_CA_FILE:-./secrets/recovery.crt}
+        source: ${TRANSFER_CA_FILE:-./secrets/transfer.crt}
         target: /coordinator.crt
         read_only: true
         bind: {create_host_path: false}
     tmpfs:
       - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     environment:
-      MEDIA_RECOVERY_REMOTE_URL: https://127.0.0.1:19417
-      MEDIA_RECOVERY_REMOTE_TOKEN_FILE: /run/secrets/processing-worker
+      TRANSFER_REMOTE_URL: https://127.0.0.1:19417
+      TRANSFER_REMOTE_TOKEN_FILE: /run/secrets/processing-worker
       NODE_EXTRA_CA_CERTS: /coordinator.crt
     secrets:
       - processing-worker
@@ -157,6 +157,6 @@ secrets:
     file: ${PROCESSING_WORKER_SECRET_FILE:-./secrets/processing-worker}
 
 volumes:
-  recovery_scratch:
+  transfer_scratch:
   processing_scratch:
   compression_scratch:

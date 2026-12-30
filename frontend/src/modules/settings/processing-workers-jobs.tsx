@@ -113,7 +113,7 @@ function ProcessingJobRow({
       <div className="settings-processing-job-head">
         <p className="font-semibold">
           {processingTaskLabel(job.task)}{' '}
-          <span className="settings-processing-badge" data-status={job.errorCode === 'RECOVERY_EXHAUSTED' && job.status === 'skipped' ? 'failed' : job.status}>
+          <span className="settings-processing-badge" data-status={job.status}>
             {processingJobStatusLabel(job.status, job.errorCode)}
           </span>
         </p>

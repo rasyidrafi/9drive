@@ -11,14 +11,12 @@ type CropIdentityParts = {
   sourceVersion: string
   digest: string
   box: readonly number[]
-  recoveryPin?: string | null
 }
 
 // WHY: Observation IDs, policy epochs and publication times fence access, not the pixels.
 export function cropIdentityKey(parts: CropIdentityParts): string {
   return createHash('sha256').update(JSON.stringify([
     CROP_RENDERER_VERSION, parts.userId, parts.fileId, parts.sourceVersion, parts.digest, [...parts.box],
-    ...(parts.recoveryPin != null ? [parts.recoveryPin] : []),
   ])).digest('hex')
 }
 

@@ -413,31 +413,6 @@ test('acknowledgements reject failed HEAD, source revocation and lease loss with
   await assert.rejects(readFile(receipt), { code: 'ENOENT' })
 })
 
-test('input and output signing recheck recovery authorization before returning a ticket', async () => {
-  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const originalRecovery = prisma.mediaRecoveryJob.findMany
-  const originalConfig = prisma.s3StorageConfig.findFirstOrThrow
-  let restricted = false
-  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => restricted ? [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }] : [])
-  Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', async (...args: unknown[]) => {
-    restricted = true
-    return await Reflect.apply(originalConfig, prisma.s3StorageConfig, args)
-  })
-  try {
-    assert.equal((await heartbeat()).status, 200)
-    const lease = (await claim()).json().job.leaseToken as string
-    assert.notEqual((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease })).status, 200)
-    restricted = false
-    assert.notEqual((await ticket(lease, 'frame.webp', 3)).status, 200, 'a revoked recovery decision must prevent output ticket delivery')
-  } finally {
-    Reflect.set(prisma.mediaRecoveryJob, 'findMany', originalRecovery)
-    Reflect.set(prisma.s3StorageConfig, 'findFirstOrThrow', originalConfig)
-    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
-  }
-})
-
 test('AI output signing fails if its producer is revoked during presigning', async () => {
   const { env } = await import('../src/config/env.js')
   const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
@@ -566,21 +541,14 @@ test('AI range preview requires worker capability, live producer and signed rang
   assert.equal((await call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: `bytes=0-3` })).status, 416)
 })
 
-test('revoked source or recovery access prevents new direct range tickets', async () => {
+test('revoked source access prevents new direct range tickets', async () => {
   const { env } = await import('../src/config/env.js')
   const { registerRange, discardRange } = await import('../src/modules/workers/processing-range.js')
   const { registerPreviewCheck, discardPreviewCheck } = await import('../src/modules/workers/processing-source.js')
   const previous = env.AI_ENABLED
-  const oldEnforce = process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-  const findRecovery = prisma.mediaRecoveryJob.findMany
   env.AI_ENABLED = true
-  process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = 'true'
-  let restricted = false
-  Reflect.set(prisma.mediaRecoveryJob, 'findMany', async () => restricted ? [{ sourceSha256: 'digest', file: { contentSha256: 'digest' } }] : [])
   onTestFinished(() => {
-    env.AI_ENABLED = previous; Reflect.set(prisma.mediaRecoveryJob, 'findMany', findRecovery)
-    if (oldEnforce === undefined) delete process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS
-    else process.env.MEDIA_RECOVERY_ENFORCE_RESTRICTIONS = oldEnforce
+    env.AI_ENABLED = previous
     discardRange(JOB_ID); discardPreviewCheck(JOB_ID)
   })
   sourceFile = { ...fileForInput(4n), mimeType: 'video/mp4' }
@@ -594,9 +562,6 @@ test('revoked source or recovery access prevents new direct range tickets', asyn
   const lease = (await claim()).json().job.leaseToken as string
   const get = () => call('GET', `/jobs/${JOB_ID}/input`, { token: TOKEN, lease, range: 'bytes=0-3' })
   assert.equal((await get()).status, 200)
-  restricted = true
-  assert.notEqual((await get()).status, 200)
-  restricted = false
   sourceFile = { ...sourceFile, providerFileId: 'replacement' }
   assert.notEqual((await get()).status, 200)
 })

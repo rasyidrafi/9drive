@@ -31,13 +31,13 @@ async function freePort() {
 describe.skipIf(!testDatabase)('thumbnail replicas with disposable MySQL', () => {
   test('hydrates through authenticated ingress, survives restart and revalidates proofs and session', async () => {
     const root = await mkdtemp(join(tmpdir(), 'thumbnail-mysql-'))
-    const keys = ['FRONTEND_URL', 'JWT_ACCESS_SECRET', 'TOKEN_ENCRYPTION_KEY', 'MEDIA_RECOVERY_ENABLED',
+    const keys = ['FRONTEND_URL', 'JWT_ACCESS_SECRET', 'TOKEN_ENCRYPTION_KEY',
       'THUMBNAIL_REPLICA_ROOT', 'THUMBNAIL_GALLERY_READ', 'THUMBNAIL_GALLERY_WRITE', 'THUMBNAIL_PEOPLE_READ',
       'THUMBNAIL_PEOPLE_WRITE', 'THUMBNAIL_GALLERY_MIB', 'THUMBNAIL_FREE_MIB', 'THUMBNAIL_REPLICA_PORT',
       'THUMBNAIL_REPLICA_WORKERS', 'THUMBNAIL_HYDRATE_EXISTING'] as const
     const previous = new Map(keys.map(key => [key, process.env[key]]))
     Object.assign(process.env, { FRONTEND_URL: 'http://localhost', JWT_ACCESS_SECRET: 'test-only-secret-'.repeat(3),
-      TOKEN_ENCRYPTION_KEY: 'test-only-secret-'.repeat(3), MEDIA_RECOVERY_ENABLED: 'false', THUMBNAIL_REPLICA_ROOT: root,
+      TOKEN_ENCRYPTION_KEY: 'test-only-secret-'.repeat(3), THUMBNAIL_REPLICA_ROOT: root,
       THUMBNAIL_GALLERY_READ: 'true', THUMBNAIL_GALLERY_WRITE: 'true', THUMBNAIL_PEOPLE_READ: 'false',
       THUMBNAIL_PEOPLE_WRITE: 'false', THUMBNAIL_GALLERY_MIB: '16', THUMBNAIL_FREE_MIB: '1', THUMBNAIL_HYDRATE_EXISTING: 'false' })
     const [{ prisma }, { encryptText }, { signAccessToken }, { tokenHash }, { sourceVersion }, { thumbnailKey },

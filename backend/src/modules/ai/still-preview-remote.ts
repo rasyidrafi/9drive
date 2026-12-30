@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { pinnedRecoveryPresentation } from '../media/recovered-input.js'
 import { sourceVersion } from '../media/version.js'
 import { readReceipt } from '../renditions/remote-artifacts.js'
 import { dispatch } from '../workers/dispatch.js'
@@ -22,7 +21,6 @@ export type RemotePreviewOptions = {
   signal: AbortSignal
   authorize: () => Promise<boolean>
   dispatch?: PreviewDispatch
-  recoveryPin?: string | null
 }
 export type WebpReceipt = { key: string; bytes: number; digest: string; mime: 'image/webp' }
 export type PreviewFrame = WebpReceipt & { timestampMs: number }
@@ -62,28 +60,16 @@ async function receipts(context: Receipts, options: RemotePreviewOptions): Promi
 }
 
 export async function remotePreviewFrames(options: RemotePreviewOptions): Promise<PreviewFrame[]> {
-  const { file, mimeType, task, edge, singleFrame, signal, recoveryPin } = options
-  const size = recoveryPin != null
-    ? (await pinnedRecoveryPresentation(file, recoveryPin)).bytes
-    : Number(file.sizeBytes)
+  const { file, mimeType, task, edge, singleFrame, signal } = options
+  const size = Number(file.sizeBytes)
   const video = isVideo(mimeType)
-  const pinnedCurrent = async () => {
-    if (recoveryPin == null) return true
-    try {
-      await pinnedRecoveryPresentation(file, recoveryPin)
-      return true
-    } catch {
-      return false
-    }
-  }
   const check = async () => !signal.aborted && await options.authorize() &&
-    await previewSourceUnchanged(file) && await pinnedCurrent()
+    await previewSourceUnchanged(file)
   if (file.provider !== 's3' || !await check()) throw unavailable()
   let frames: PreviewFrame[] | undefined
   await (options.dispatch ?? dispatch)({
     task: 'ai.preview', userId: file.userId, signal, check,
-    sourceRef: { id: file.id, size, version: sourceVersion(file),
-      ...(recoveryPin != null ? { recoveryPin } : {}) },
+    sourceRef: { id: file.id, size, version: sourceVersion(file) },
     ...(video ? { rangeSource: { size } } : {}),
     params: { mediaTask: task, edge, mimeType, singleFrame, adaptiveFace: options.adaptiveFace ?? false,
       ...(video ? { inputMode: 'range', sizeBytes: size } : {}) },
