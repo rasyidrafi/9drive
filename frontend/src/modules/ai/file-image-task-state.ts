@@ -22,7 +22,7 @@ export function supportsMediaResults(
   if (mime.startsWith('image/') || supportedVideoTypes.has(mime)) return true
   return file?.kind === 'image'
 }
-export type FramePerson = { id: string; personId: string | null; name: string | null; profileId: string; revision: number; ignored: boolean }
+export type FramePerson = { id: string; personId: string | null; name: string | null; profileId: string; revision: number; ignored: boolean; representativeFrameIndex?: number }
 export type DetectionFrame = Pick<DetailBox, 'score' | 'box'> & { frameIndex: number; timestampMs: number; person?: FramePerson }
 
 export type DetectionGroup = {

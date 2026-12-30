@@ -153,6 +153,9 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         assert.match(sql, /i.user_id=c.user_id AND i.id=c.identity_id/)
         assert.match(sql, /r.completed_at=s.version.*r.source_version = SHA2/)
         assert.match(sql, /a.file_id=\? AND a.result_id IN .* AND s.available=TRUE AND COALESCE\(i.hidden,FALSE\)=FALSE/)
+        assert.match(sql, /CASE WHEN a\.sample_index>=0 THEN CAST\(a\.sample_index AS CHAR\)/)
+        assert.match(sql, /JSON_TYPE\(JSON_EXTRACT\(r\.result, CONCAT\('\$\.faces\[', a\.slot, '\]\.frameIndex'\)\)\) = 'INTEGER'/)
+        assert.match(sql, /END AS representativeFrameIndex/)
         const [userId] = values
         const [fileId, resultId] = values.slice(-2)
         return (filePeople.get(resultId) ?? []).filter(row => row.userId === userId && row.fileId === fileId && row.visible)
@@ -198,7 +201,7 @@ Reflect.set(prisma, '$transaction', async (run: (tx: Row) => Promise<unknown>, o
         fileLocks.add(values[0])
         return [{ id: values[0] }]
       }
-      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND deleted_at IS NULL AND \(mime_type LIKE 'image\/%' OR mime_type LIKE 'video\/%'\)/)
+      assert.match(sql, /FROM files WHERE user_id = \? AND status = 'active' AND deleted_at IS NULL AND provider = 's3' AND pending_sha256 IS NULL AND \(mime_type LIKE 'image\/%' OR mime_type LIKE 'video\/%'\)/)
       assert.match(sql, /ORDER BY id ASC LIMIT \? FOR SHARE$/)
       const [userId, ...rest] = values
       const limit = Number(rest.pop())
@@ -825,4 +828,52 @@ test('file results are private read-only summaries without biometric or embeddin
   file.checksum = 'updated content'
   const stale = await call('GET', path)
   assert.ok(stale.body.tasks.every(({ jobs }: Row) => jobs.every((job: Row) => job.resultId === null && job.output === null && !job.multiFrame)))
+})
+
+test('file face results carry each face representative frame index across frames and omit invalid values', async () => {
+  const file = addFile()
+  const face = faceGrant
+  const frameDigests = [0, 150, 330, 510, 690].map(timestampMs => ({ digest: 'b'.repeat(64), timestampMs }))
+  const spatial = { frameIndex: 0, box: [0, 0, 1, 1], score: 0.7 }
+  const faces = [
+    { ...spatial, observations: [spatial, { ...spatial, frameIndex: 1, score: 0.4 }], vector: faceVector(0.6, 0.8), quality: faceQuality },
+    { ...spatial, frameIndex: 2, observations: [{ ...spatial, frameIndex: 2 }, { ...spatial, frameIndex: 3, score: 0.5 }], vector: faceVector(0.8, 0.6), quality: faceQuality },
+    { ...spatial, frameIndex: 3, vector: faceVector(1), quality: faceQuality },
+    { ...spatial, frameIndex: 4, vector: faceVector(0, 1), quality: faceQuality },
+  ]
+  const job = addJob({ task: 'face.analysis', result: { faces }, fileId: file.id, frameDigests, status: 'completed' })
+  const result = results.get(job.id)!
+  const base = { userId: file.userId, fileId: file.id, visible: true, ignored: 0, profileId: result.profileId, revision: 5 }
+  filePeople.set(result.id, [
+    { ...base, slot: 0, id: 'multi-face', frames: [0, 1], personId: 'cluster-multi', name: 'Multi', representativeFrameIndex: '1' },
+    { ...base, slot: 1, id: 'split-face', frames: [2, 3], personId: 'cluster-split', name: 'Split', representativeFrameIndex: 3 },
+    { ...base, slot: 2, id: 'bogus-face', frames: [3], personId: 'cluster-bogus', name: 'Bogus', representativeFrameIndex: 'bogus' },
+    { ...base, slot: 3, id: 'null-face', frames: [4], personId: 'cluster-null', name: 'Null', representativeFrameIndex: null },
+  ])
+  const response = await call('GET', `/files/${file.id}/results`)
+  assert.equal(response.status, 200)
+  const faceRow = response.body.tasks.find((row: Row) => row.task === face.task)
+  const [faceJob] = faceRow.jobs.filter((row: Row) => row.id === job.id)
+  const detections = faceJob.output.detections
+  assert.equal(detections.length, 4)
+  const multiPeople = detections[0].frames.map((frame: Row) => frame.person)
+  assert.deepEqual(multiPeople.map((person: Row) => person.id), ['multi-face', 'multi-face'])
+  for (const person of multiPeople) {
+    assert.equal(person.representativeFrameIndex, 1)
+    assert.ok(Object.hasOwn(person, 'representativeFrameIndex'))
+  }
+  const splitFrames = detections[1].frames
+  assert.deepEqual(splitFrames.map((frame: Row) => frame.frameIndex), [2, 3])
+  const splitPeople = splitFrames.map((frame: Row) => frame.person)
+  assert.deepEqual(splitPeople.map((person: Row) => person.id), ['split-face', 'split-face'])
+  for (const person of splitPeople) {
+    assert.equal(person.representativeFrameIndex, 3)
+    assert.ok(Object.hasOwn(person, 'representativeFrameIndex'))
+  }
+  const bogusPerson = detections[2].frames[0].person
+  assert.equal(bogusPerson.id, 'bogus-face')
+  assert.ok(!Object.hasOwn(bogusPerson, 'representativeFrameIndex'))
+  const nullPerson = detections[3].frames[0].person
+  assert.equal(nullPerson.id, 'null-face')
+  assert.ok(!Object.hasOwn(nullPerson, 'representativeFrameIndex'))
 })

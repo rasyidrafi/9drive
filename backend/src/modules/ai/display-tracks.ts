@@ -65,7 +65,10 @@ export function displayTracks(regions: Region[], samples: SampleTimes) {
   return [...new Set(tracks.values())].map(track => summarizeTrack(track, samples))
 }
 
-export type FaceDisplay = { id: string; personId: string | null; name: string | null; ignored: boolean; profileId: string; revision: number }
+export type FaceDisplay = {
+  id: string; personId: string | null; name: string | null; ignored: boolean; profileId: string; revision: number;
+  representativeFrameIndex: number | undefined
+}
 export type FaceDisplayBySlot = ReadonlyMap<number, ReadonlyMap<number, FaceDisplay>>
 
 export function displayFaceTracks(faces: Region[], { samples, people }: { samples: SampleTimes; people?: FaceDisplayBySlot }) {

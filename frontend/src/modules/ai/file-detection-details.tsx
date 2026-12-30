@@ -72,8 +72,11 @@ type RowActions = { show?: Show; edit: (target: FrameTarget, mode: EditMode) => 
 function FaceCrop({ person, frameIndex, name }: { person: DetectionFrame['person']; frameIndex: number; name: string }) {
   const size = 'size-[60px] shrink-0 rounded-lg'
   if (person?.ignored) return <span className={`${size} grid place-items-center bg-inset text-dim`} role="img" aria-label="Ignored face"><EyeOff size={18} aria-hidden="true" /></span>
-  return person ? <Thumbnail id={person.id} frameIndex={frameIndex} alt={`${name} thumbnail`} className={size} />
-    : <span className={`${size} bg-inset`} aria-hidden="true" />
+  if (!person) return <span className={`${size} bg-inset`} aria-hidden="true" />
+  const representative = person.representativeFrameIndex !== undefined && person.representativeFrameIndex === frameIndex
+  return representative
+    ? <Thumbnail id={person.id} alt={`${name} thumbnail`} className={size} />
+    : <Thumbnail id={person.id} frameIndex={frameIndex} alt={`${name} thumbnail`} className={size} />
 }
 
 function FaceActions({ target, actions, caption, row }: { target?: FrameTarget; actions: RowActions; caption: string; row: Row }) {

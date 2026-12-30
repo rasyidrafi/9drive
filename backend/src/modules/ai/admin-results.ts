@@ -87,14 +87,19 @@ async function ownedTaskFile(
   return file
 }
 
-type FaceDisplayRow = Omit<FaceDisplay, 'ignored'> & { resultId: string; slot: number; frames: unknown; ignored: boolean | number }
+type FaceDisplayRow = Omit<FaceDisplay, 'ignored' | 'representativeFrameIndex'> & {
+  resultId: string; slot: number; frames: unknown; ignored: boolean | number; representativeFrameIndex: number | string | null
+}
 
 async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileId, ids }: { userId: string; fileId: string; ids: string[] }) {
   const byResult = new Map<string, Map<number, Map<number, FaceDisplay>>>()
   if (ids.length === 0) return byResult
   const rows = await tx.$queryRaw<FaceDisplayRow[]>(Prisma.sql`
     SELECT a.result_id AS resultId, a.slot, a.id, a.frames, a.ignored, a.profile_id AS profileId, ps.revision,
-      c.id AS personId, NULLIF(TRIM(i.name), '') AS name
+      c.id AS personId, NULLIF(TRIM(i.name), '') AS name,
+      CASE WHEN a.sample_index>=0 THEN CAST(a.sample_index AS CHAR)
+        WHEN JSON_TYPE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) = 'INTEGER'
+        THEN JSON_UNQUOTE(JSON_EXTRACT(r.result, CONCAT('$.faces[', a.slot, '].frameIndex'))) END AS representativeFrameIndex
     ${fromObservations}
     JOIN ai_people_states ps ON ps.user_id=a.user_id AND ps.enabled=TRUE
     JOIN ai_vector_policies vp ON vp.user_id=a.user_id AND vp.face=TRUE
@@ -105,15 +110,23 @@ async function publishedFacePeople(tx: Prisma.TransactionClient, { userId, fileI
   return indexFacePeople(rows, byResult)
 }
 
+function parseRepresentativeFrameIndex(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined
+  const index = Number(value)
+  return Number.isSafeInteger(index) && index >= 0 ? index : undefined
+}
+
 function indexFacePeople(rows: FaceDisplayRow[], byResult: Map<string, Map<number, Map<number, FaceDisplay>>>) {
   for (const row of rows) {
     const { resultId, slot, frames, ignored, id, name, personId, profileId, revision } = row
     if (!Array.isArray(frames)) continue
+    const representativeFrameIndex = parseRepresentativeFrameIndex(row.representativeFrameIndex)
     const slots = byResult.get(resultId) ?? new Map<number, Map<number, FaceDisplay>>()
     const list = slots.get(slot) ?? new Map<number, FaceDisplay>()
     const assignment = Boolean(ignored) ? { personId: null, name: null } : { personId, name }
     for (const index of frames) if (typeof index === 'number' && Number.isSafeInteger(index) && index >= 0) {
-      list.set(index, { id, ...assignment, profileId, revision, ignored: Boolean(ignored) })
+      list.set(index, { id, ...assignment, profileId, revision, ignored: Boolean(ignored), representativeFrameIndex })
     }
     slots.set(slot, list)
     byResult.set(resultId, slots)
