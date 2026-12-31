@@ -23,6 +23,11 @@ printf '%s\n' "$1" > "$stage/REVISION"
   bun install --frozen-lockfile
   VITE_API_URL=/api bun run build:ai
   cp -R dist "$stage/frontend"
+  # WHY: Files copied from the git export (PWA icons, favicon, licenses) keep
+  # their 0600 mode through `cp -R`; on Ono nginx runs as www-data (neither
+  # root nor nineapp) and 403s them, breaking PWA installability and the
+  # service-worker precache. Built assets are already world-readable.
+  chmod -R a+rX "$stage/frontend"
 )
 (
   cd backend
