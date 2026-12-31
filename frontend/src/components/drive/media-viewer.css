@@ -99,30 +99,30 @@
 .media-player-host { display: contents; }
 .media-player-host:fullscreen { display: block; background: black; color: white; }
 .media-player-host:fullscreen > :is(header, .media-details, .media-ambient) { display: none; }
-.media-player-host:fullscreen .media-stage { isolation: isolate; margin: 0; width: 100%; height: 100%; }
+.media-player-host:fullscreen .media-stage { margin: 0; width: 100%; height: 100%; }
+.media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host) .media-stage { isolation: isolate; }
 .media-viewer .media-player-host:fullscreen :is(.media-prev, .media-next) {
-  z-index: 2;
   width: 44px;
   height: 44px;
   background: rgb(28 28 28 / 80%);
   backdrop-filter: blur(12px);
   box-shadow: inset 0 0 0 1px #ffffff24;
-  touch-action: manipulation;
 }
 .media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host) > :is(.media-prev, .media-next) {
+  z-index: 2;
+  touch-action: manipulation;
   --media-nav-fade: 50ms;
   transition-property: background, filter, opacity, scale, visibility;
   transition-duration: 100ms, var(--media-nav-fade), var(--media-nav-fade), var(--media-nav-fade), var(--media-nav-fade);
   transition-timing-function: cubic-bezier(0, 0, .2, 1);
   @media (prefers-reduced-motion: reduce) { --media-nav-fade: 25ms; }
 }
-/* WHY: Follow the rendered control bar for both video and canvas-backed animation. */
-.media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host):has(.folio-video-media .video-controls-content:not([data-visible])) > :is(.media-prev, .media-next) {
+/* WHY: Follow the control bar, but let visibility end hit testing after the fade or an active press. */
+.media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host):has(.folio-video-media .video-controls-content:not([data-visible])) > :is(.media-prev, .media-next):not(:active) {
   --media-nav-fade: 100ms;
   opacity: 0;
   scale: .95;
   visibility: hidden;
-  pointer-events: none;
   @media (pointer: fine) and (prefers-reduced-motion: no-preference) {
     --media-nav-fade: 300ms;
     filter: blur(8px);
