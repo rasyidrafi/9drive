@@ -3,7 +3,7 @@ import { z } from 'zod'
 export const MAX_EMBEDDING_COMPONENTS = 2048
 export const MAX_FACES = 16
 export const MAX_ACTIVE_PROFILES = 32
-export const MAX_ADAPTIVE_FACE_FRAMES = 12
+export const MAX_ADAPTIVE_FACE_FRAMES = 16
 const MAX_PROFILE_ARTIFACTS = 16
 const MAX_PROFILE_LABEL_LENGTH = 80
 

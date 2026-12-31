@@ -5,7 +5,7 @@ const TIME_QUARTILES = 4 // DESIGN: Fit ranking measures occupied timeline quart
 
 export const MAX_FACE_FRAME_BYTES = 2_097_152 // DESIGN: 2 MiB maximum per selected WebP.
 export const MAX_FACE_BINARY_BYTES = 8_912_896 // DESIGN: 8.5 MiB maximum combined WebP bytes.
-export const MAX_ADAPTIVE_FACE_CANDIDATES = 12 // DESIGN: Twelve candidates require at most 4095 non-empty masks.
+export const MAX_ADAPTIVE_FACE_CANDIDATES = 16 // DESIGN: Sixteen candidates require at most 65535 non-empty masks.
 
 export type EncodedFaceCandidate = {
   encoded: Buffer

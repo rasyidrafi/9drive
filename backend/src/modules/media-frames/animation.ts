@@ -5,8 +5,8 @@ import { webpFrameInput } from './webp-frame-input.js'
 import { convertIcc, iccPngChunk, parseWebp } from './animation-webp.js'
 import { sequenceFrames } from './sequence.js'
 import { MAX_INPUT_PIXELS } from './still.js'
-import { adaptiveFaceMaxCandidates, limitAdaptiveTargets, maxAnimationFrames, maxDecodedPixels, maxImageBytes,
-  planAdaptiveTargets, planTimeline, previewEdge } from './timeline.js'
+import { adaptiveFaceMaxCandidates, adaptiveFaceMaxDecodedPixels, limitAdaptiveTargets, maxAnimationFrames,
+  maxDecodedPixels, maxImageBytes, planAdaptiveTargets, planTimeline, previewEdge } from './timeline.js'
 import type { Frame } from './types.js'
 
 const BACKGROUND = 2
@@ -137,18 +137,25 @@ async function renderFullFrame(render: Render, frame: DeltaFrame): Promise<Frame
     time: frame.start / (render.timelineDuration ?? animation.duration), timestampMs: frame.start }
 }
 
-function targetBudget(animation: Animation, hasProfile: boolean): { reachable: number; pixelUnits: number } {
+function targetBudget(animation: Animation, { hasProfile, enlarged = hasProfile }: {
+  hasProfile: boolean; enlarged?: boolean
+}): { reachable: number; pixelUnits: number } {
   // WHY: Charge each delta a full canvas to bound native decode and compositing work.
-  const pixelUnits = Math.floor(maxDecodedPixels / (animation.width * animation.height))
+  // WHY: Face sampling treats animations like videos (enlarged budget, no
+  // WHY: short image-style frame cap); ICC reserve stays profile-bound.
+  const pixelBudget = enlarged ? adaptiveFaceMaxDecodedPixels : maxDecodedPixels
+  const pixelUnits = Math.floor(pixelBudget / (animation.width * animation.height))
   const iccReserve = { maxCandidates: 6, budgetDivisor: 10 }
   const reserve = hasProfile ? Math.min(iccReserve.maxCandidates, Math.max(2, Math.floor(pixelUnits / iccReserve.budgetDivisor))) : 0
-  const reachable = Math.min(animation.frames.length, maxAnimationFrames, pixelUnits - reserve)
+  const reachable = enlarged
+    ? Math.min(animation.frames.length, pixelUnits - reserve)
+    : Math.min(animation.frames.length, maxAnimationFrames, pixelUnits - reserve)
   if (reachable === 0) invalid()
   return { reachable, pixelUnits }
 }
 
 function targets(animation: Animation, hasProfile: boolean): Set<number> {
-  const { reachable, pixelUnits } = targetBudget(animation, hasProfile)
+  const { reachable, pixelUnits } = targetBudget(animation, { hasProfile })
   const wanted = new Set(planTimeline({ frames: animation.frames, duration: animation.duration, limit: reachable }))
   const count = pixelUnits - reachable
   if (!hasProfile || wanted.size <= count) return wanted
@@ -161,15 +168,13 @@ function targets(animation: Animation, hasProfile: boolean): Set<number> {
 type AdaptivePlan = { anchors: Set<number>; reachable: number; duration: number; changeSlots: number }
 
 function adaptivePlan(animation: Animation, hasProfile: boolean): AdaptivePlan {
-  const { reachable, pixelUnits } = targetBudget(animation, hasProfile)
-  const timeline = planAdaptiveTargets({ frames: animation.frames, reachable })
+  const { reachable } = targetBudget(animation, { hasProfile, enlarged: true })
+  const timeline = planAdaptiveTargets({ frames: animation.frames })
   if (timeline.anchors.length === 0 || timeline.duration <= 0) invalid()
-  const anchors = hasProfile
-    ? limitAdaptiveTargets(timeline.anchors, pixelUnits - reachable)
-    : timeline.anchors
+  const anchors = limitAdaptiveTargets(timeline.anchors, adaptiveFaceMaxCandidates)
   if (anchors.length === 0) invalid()
   return { anchors: new Set(anchors), reachable, duration: timeline.duration,
-    changeSlots: hasProfile ? 0 : Math.max(0, adaptiveFaceMaxCandidates - anchors.length) }
+    changeSlots: Math.max(0, adaptiveFaceMaxCandidates - anchors.length) }
 }
 
 type ChangeCandidate = { index: number; score: number; frame: Frame }
@@ -377,11 +382,11 @@ export type ManualAnimationOptions = {
 
 async function boundedDecode(render: Render, last: number): Promise<void> {
   const { animation, signal } = render
-  // DESIGN: Charge each delta a full canvas, matching the sampling bound.
+  // DESIGN: Charge each delta a full canvas, matching the enlarged sampling bound.
   for (let index = 0; index <= last; index++) {
     checkAbort(signal)
     if (performance.now() >= render.stopAt) throw new Error('animation decode timed out')
-    if ((index + 1) * animation.width * animation.height > maxDecodedPixels) {
+    if ((index + 1) * animation.width * animation.height > adaptiveFaceMaxDecodedPixels) {
       throw new Error('animation decode budget exceeded')
     }
     const frame = animation.frames.at(index) ?? invalid()

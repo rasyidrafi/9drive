@@ -186,7 +186,7 @@ test('each real image embedding preset has an exact dimension and unit norm', ()
 
 test('spatial results require an issued frame, not just an in-range number', () => {
   const face = { box: [0, 0, 1, 1], score: 1, vector: faceVector(1), quality: faceQuality }
-  for (const frameIndex of [undefined, -1, 0.5, 12]) {
+  for (const frameIndex of [undefined, -1, 0.5, 16]) {
     assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex }] }).success, false)
   }
   const structurallyValid = resultSchema.parse({ faces: [{ ...face, frameIndex: 4 }] })
@@ -219,9 +219,10 @@ test('adaptive frame manifests and face observations require the exact pinned pr
     assert.equal(parseFrameSamplesForProfile(samples(count)).length, count <= 4 ? count : 0)
     assert.equal(parseFrameSamplesForProfile(samples(count), adaptive).length, count)
   }
-  assert.deepEqual(parseFrameSamples(samples(13)), [])
+  assert.equal(parseFrameSamples(samples(13)).length, 13)
+  assert.deepEqual(parseFrameSamples(samples(17)), [])
   const adaptiveFramePolicy = {
-    ...adaptiveTuple, maxFrames: 12, sampling: 'face-adaptive-v2', adapter: 'yunet-edgeface-s-gamma-v1',
+    ...adaptiveTuple, maxFrames: 16, sampling: 'face-adaptive-v2', adapter: 'yunet-edgeface-s-gamma-v1',
     releaseLock: 'edgeface-release-v2',
   }
   assert.deepEqual(parseFrameSamplesForProfile(samples(5), { ...adaptiveFramePolicy, maxFrames: 5 }), [],
@@ -233,7 +234,7 @@ test('adaptive frame manifests and face observations require the exact pinned pr
   assert.doesNotThrow(() => validateProfileResult(adaptive, completion))
   assert.equal(validFrameReferences(completion, { frameDigests: samples(12), profile: adaptive }), true)
   assert.equal(validFrameReferences(completion, { frameDigests: samples(11), profile: adaptive }), false, 'indices cannot exceed a short manifest')
-  assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex: 12 }] }).success, false)
+  assert.equal(resultSchema.safeParse({ faces: [{ ...face, frameIndex: 16 }] }).success, false)
   assert.equal(resultSchema.safeParse({ objects: [{ frameIndex: 4, box, score: 1, label: 'tree' }] }).success, false)
 
   const observations = Array.from({ length: 12 }, (_, frameIndex) => ({ frameIndex, box, score: frameIndex === 11 ? 1 : 0.9 }))
@@ -298,6 +299,6 @@ test('frame samples parse strictly: chronological objects only, malformed lists 
     [{ digest: 'short', timestampMs: 0 }], [{ digest: 'A'.repeat(64), timestampMs: 0 }],
     [{ digest, timestampMs: -1 }], [{ digest, timestampMs: 0.5 }], [{ digest, timestampMs: '0' }],
     [{ digest, timestampMs: 0, extra: 1 }], [{ digest, timestampMs: 100 }, { digest, timestampMs: 50 }],
-    Array(13).fill({ digest, timestampMs: 0 }),
+    Array(17).fill({ digest, timestampMs: 0 }),
   ]) assert.deepEqual(parseFrameSamples(invalid), [], JSON.stringify(invalid))
 })

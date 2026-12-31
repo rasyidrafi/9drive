@@ -10,8 +10,11 @@ export const maxSamples = 8
 export const previewEdge = 384
 export { maxAnimationFrames, maxImageBytes } from './limits.js'
 export const maxDecodedPixels = 160_000_000
+// WHY: Adaptive face sampling composites sequentially to full coverage;
+// WHY: it needs a larger decode budget than posters and manual frames.
+export const adaptiveFaceMaxDecodedPixels = 960_000_000
 
-export const adaptiveFaceMaxCandidates = 12
+export const adaptiveFaceMaxCandidates = 16
 
 const PRESENTATION_WINDOWS = 5
 const REACHABLE_POSITIONS = {
@@ -24,8 +27,6 @@ const REACHABLE_POSITIONS = {
   beforeMidpoint: 0.4,
 }
 const BOUNDARY_TOLERANCE_ULPS = 4
-const ADAPTIVE_BUCKETS = 6
-const ADAPTIVE_BUCKET_CENTER = 0.5
 
 // DESIGN: Callers composite intervening deltas before emitting selected canvases.
 export function planTimeline({
@@ -61,15 +62,13 @@ export function planTimeline({
   return [...indices].sort((left, right) => left - right)
 }
 
-export function planAdaptiveTargets({ frames, reachable }: {
+export function planAdaptiveTargets({ frames }: {
   frames: readonly DisplayTime[]
-  reachable: number
 }): { anchors: number[]; duration: number } {
-  const count = Math.min(frames.length, Math.max(0, Math.floor(reachable)))
+  const count = frames.length
   if (count === 0) return { anchors: [], duration: 0 }
 
-  const prefix = frames.slice(0, count)
-  const last = prefix.at(-1)
+  const last = frames.at(-1)
   if (!last || !Number.isFinite(last.start) || !Number.isFinite(last.duration) || last.duration <= 0) {
     return { anchors: [], duration: 0 }
   }
@@ -79,10 +78,13 @@ export function planAdaptiveTargets({ frames, reachable }: {
     return { anchors: Array.from({ length: count }, (_unused, index) => index), duration }
   }
 
+  // WHY: Space anchors evenly across the full duration (unit-agnostic: the
+  // WHY: DisplayTime unit varies by container) so brief appearances between
+  // WHY: sparse percent targets are not missed.
+  const step = duration / (adaptiveFaceMaxCandidates - 1)
   const anchors = new Set([0, count - 1])
-  for (let bucket = 0; bucket < ADAPTIVE_BUCKETS; bucket++) {
-    const time = ((bucket + ADAPTIVE_BUCKET_CENTER) * duration) / ADAPTIVE_BUCKETS
-    anchors.add(displayAtOrBefore(prefix, time))
+  for (let time = step; time < duration; time += step) {
+    anchors.add(displayAtOrBefore(frames, time))
   }
   return { anchors: [...anchors].sort((left, right) => left - right), duration }
 }

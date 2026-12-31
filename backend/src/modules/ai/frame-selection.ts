@@ -14,7 +14,7 @@ import { MAX_INPUT_FRAMES } from './input-rendition.js'
 
 const RANKING_EDGE = 384
 const MAX_MEAN_CHANNEL_DIFFERENCE = 2
-const MAX_FACE_DELIVERY_FRAMES = 8
+const MAX_FACE_DELIVERY_FRAMES = 16
 
 function pixels(frame: Frame) {
   return sharp(frame.rgba, { raw: { width: frame.width, height: frame.height, channels: 4 } })

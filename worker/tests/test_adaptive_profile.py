@@ -17,7 +17,7 @@ from nine_drive_worker.faces import FRAME_LINKERS, QUALITY_FIELDS, link_frames
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE_FILE = ROOT / "contracts/ai/profiles.json"
-V2_DIGEST = "26c5f12dd4fd843f86f9fb5e336b643bd482fee083f58f10153f279250d9f131"
+V2_DIGEST = "320490d71b467073f26e27a4cbff4080d1f74f708a1d692b938c1b400392b3f1"
 
 
 def profile_rows():
@@ -37,7 +37,7 @@ class AdaptiveProfileTests(unittest.TestCase):
         approved = profiles._shape(v2)
         self.assertEqual(approved.key, KEY)
         self.assertEqual(approved.digest, V2_DIGEST)
-        self.assertEqual((approved.max_frames, approved.max_faces, approved.dimension), (12, 16, 512))
+        self.assertEqual((approved.max_frames, approved.max_faces, approved.dimension), (16, 16, 512))
         self.assertEqual(approved.adapter, ADAPTER)
 
         changes = (

@@ -44,17 +44,17 @@ const animationOptions = (onReachableDisplays?: (count: number) => void) => ({
   onReachableDisplays,
 })
 
-test('adaptive timeline anchors use the reachable prefix and half-open displays', () => {
+test('adaptive timeline anchors span the full duration at spaced targets', () => {
   const frames = Array.from({ length: 30 }, (_, index) => ({ start: index * 100, duration: 100 }))
-  const full = planAdaptiveTargets({ frames, reachable: 24 })
-  assert.deepEqual(full.anchors, [0, 2, 6, 10, 14, 18, 22, 23])
-  assert.equal(full.duration, 2400)
+  const full = planAdaptiveTargets({ frames })
+  assert.deepEqual(full.anchors, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 29])
+  assert.equal(full.duration, 3000)
 
-  const short = planAdaptiveTargets({ frames, reachable: 4 })
+  const short = planAdaptiveTargets({ frames: frames.slice(0, 4) })
   assert.deepEqual(short.anchors, [0, 1, 2, 3])
   assert.equal(short.duration, 400)
-  assert.deepEqual(limitAdaptiveTargets(full.anchors, 2), [0, 23])
-  assert.deepEqual(limitAdaptiveTargets(full.anchors, 4), [0, 6, 18, 23])
+  assert.deepEqual(limitAdaptiveTargets(full.anchors, 2), [0, 29])
+  assert.deepEqual(limitAdaptiveTargets(full.anchors, 4), [0, 10, 20, 29])
 })
 
 test('adaptive sampling returns each short display and reports its reachable count', async () => {
@@ -79,7 +79,7 @@ test('adaptive change ranking keeps local changes, exact holds and the final dis
   let reachable = 0
   const frames = await animationFrames(gif(3, 3, parts), { mime: 'image/gif', signal: new AbortController().signal,
     options: animationOptions(count => { reachable = count }) })
-  const expectedIndices = [0, 1, 2, 3, 4, 5, 6, 7, 10, 13, 16, 17]
+  const expectedIndices = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17]
   assert.equal(reachable, 18)
   assert.deepEqual(frames.map(frame => frame.timestampMs), expectedIndices.map(index => index * 100))
   assert.deepEqual([...frames[2]!.rgba.subarray(32, 36)], [0, 255, 0, 255])
@@ -105,15 +105,15 @@ test('adaptive GIF composition applies restore-previous and background disposal'
   assert.deepEqual([...backgroundCleared.rgba.subarray((7 * 8 + 7) * 4, (7 * 8 + 8) * 4)], [0, 0, 255, 255])
 })
 
-test('adaptive timestamps normalize over the reachable prefix, not unreachable displays', async () => {
+test('adaptive timestamps normalize over the full parsed duration', async () => {
   const parts = Array.from({ length: 300 }, () => ({ x: 0, y: 0, width: 1, height: 1,
     pixels: [3], delay: 100 }))
   let reachable = 0
   const frames = await animationFrames(gif(1, 1, parts), { mime: 'image/gif', signal: new AbortController().signal,
     options: animationOptions(count => { reachable = count }) })
-  assert.equal(reachable, 240)
-  assert.equal(frames.at(-1)?.timestampMs, 23_900)
-  assert.equal(frames.at(-1)?.time, 23_900 / 24_000)
+  assert.equal(reachable, 300)
+  assert.equal(frames.at(-1)?.timestampMs, 29_900)
+  assert.equal(frames.at(-1)?.time, 29_900 / 30_000)
 })
 
 test('adaptive decoding does not return a partial timeline for a corrupt delta', async () => {

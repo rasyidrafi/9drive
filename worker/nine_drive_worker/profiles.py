@@ -18,7 +18,7 @@ PINNED_TASKS = frozenset(('face.analysis', 'image.embedding'))
 MODEL_PART = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._/-]{0,95}')
 MAX_DIMENSION = 2048
 MAX_PROFILES = 32
-MAX_PROFILE_FRAMES = 12
+MAX_PROFILE_FRAMES = 16
 MAX_FACE_TRACKS = 16
 _MAX_ARTIFACTS = 16
 _MAX_LABEL_UNITS = 80
@@ -91,7 +91,7 @@ def _valid_face(row):
         return False
     if _tuple(row) == _ADAPTIVE_FACE_KEY:
         return (
-            row['sampling'] == 'face-adaptive-v2' and row['maxFrames'] == 12 and row['maxFaces'] == 16
+            row['sampling'] == 'face-adaptive-v2' and row['maxFrames'] == MAX_PROFILE_FRAMES and row['maxFaces'] == 16
             and row['dimension'] == 512 and row['video'] is True
             and row['adapter'] == 'yunet-edgeface-s-gamma-v1'
             and row['peoplePolicy'] == 'edgeface-s-heuristic-v1'

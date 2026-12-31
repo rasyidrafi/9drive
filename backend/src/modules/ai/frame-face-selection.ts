@@ -18,8 +18,8 @@ const REC709_RED = 0.2126
 const REC709_GREEN = 0.7152
 const REC709_BLUE = 0.0722
 const DETAIL_SCALE = 32
-const ADAPTIVE_FACE_LIMIT = 8
-const ADAPTIVE_FACE_CANDIDATE_LIMIT = 12
+const ADAPTIVE_FACE_LIMIT = 16
+const ADAPTIVE_FACE_CANDIDATE_LIMIT = 16
 
 function* tiles({ width, height }: Frame): Generator<Tile> {
   for (let top = 0; top < height; top += TILE_EDGE) {
@@ -200,7 +200,7 @@ export function selectAdaptiveFaceCandidates(
     return ordered
   }
 
-  // WHY: Keep the existing eight-frame priority; later candidates only replace frames rejected by byte limits.
+  // WHY: Priority picks first; later candidates only replace frames rejected by byte limits.
   const selected = selectFaceVideoCandidates(ordered, ADAPTIVE_FACE_LIMIT)
   const ranked = selectFaceVideoCandidates(ordered, ADAPTIVE_FACE_CANDIDATE_LIMIT)
   const pool = new Map<number, Candidate>()

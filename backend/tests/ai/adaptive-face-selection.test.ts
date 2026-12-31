@@ -49,9 +49,9 @@ test('reachable display count selects the short path before exact deduplication'
   const frames = Array.from({ length: 13 }, (_, index) => canvas(index * 100, index))
   const selected = await adaptive(frames, { video: false, reachableDisplays: 13 })
 
-  // All-dark canvases trigger the existing exposure fallback for long media.
-  assert.equal(selected.length, 1)
-  assert.equal(selected[0].timestampMs, 0)
+  assert.equal(selected.length, 13)
+  assert.deepEqual(selected.map(({ timestampMs }) => timestampMs),
+    Array.from({ length: 13 }, (_, index) => index * 100))
 })
 
 test('exact duplicates are removed before ranking every adaptive input', () => {
@@ -67,12 +67,12 @@ test('exact duplicates are removed before ranking every adaptive input', () => {
   assert.ok(!selected.some(({ index }) => index === 12))
 })
 
-test('adaptive video selects at most eight but delivers them chronologically', async () => {
+test('adaptive video selects at most sixteen but delivers them chronologically', async () => {
   const frames = Array.from({ length: 16 }, (_, index) => canvas(index * 100, 50 + index * 10)).reverse()
   const selected = await adaptive(frames, { video: true })
   const timestamps = selected.map(({ timestampMs }) => timestampMs)
 
-  assert.equal(selected.length, 8)
+  assert.equal(selected.length, 16)
   assert.deepEqual(timestamps, [...timestamps].sort((left, right) => left - right))
 })
 
@@ -85,7 +85,7 @@ test('wire fit enforces binary boundary and matches the input route JSON body si
     encoded(4, MAX_FACE_BINARY_BYTES - 4 * MAX_FACE_FRAME_BYTES, 1000),
   ]
   const fitted = fitAdaptiveFaceCandidates(boundary, {
-    maxFrames: 12,
+    maxFrames: 16,
     timelineStartMs: 0,
     timelineEndMs: 1000,
   })
@@ -96,7 +96,7 @@ test('wire fit enforces binary boundary and matches the input route JSON body si
 
   const overLimit = [...boundary.slice(0, 4), encoded(4, MAX_FACE_BINARY_BYTES - 4 * MAX_FACE_FRAME_BYTES + 1, 1000)]
   const reduced = fitAdaptiveFaceCandidates(overLimit, {
-    maxFrames: 12,
+    maxFrames: 16,
     timelineStartMs: 0,
     timelineEndMs: 1000,
   })

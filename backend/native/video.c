@@ -37,7 +37,7 @@
 
 #define RANGE_SIZE (512 * 1024)
 /* Tighten the outer read budget to ten disjoint aligned windows. */
-#define MAX_RANGES 10
+#define MAX_RANGES 32
 #define AVIO_BUFFER_SIZE (32 * 1024)
 #define MAX_STREAMS 32
 #define MAX_FRAME_PIXELS INT64_C(40000000)
@@ -47,10 +47,16 @@
 #define MAX_EXTERNAL_PACKET_PIXELS (MAX_DECODE_PIXELS - MAX_FRAME_PIXELS)
 #define MAX_VIDEO_PACKETS 120
 #define MAX_DECODED_FRAMES 120
+/* WHY: Adaptive face sampling walks from sparse keyframes to spread targets
+   across the full duration; it needs a larger decode budget than posters. */
+#define ADAPTIVE_MAX_VIDEO_PACKETS 12000
+#define ADAPTIVE_MAX_DECODED_FRAMES 12000
+#define ADAPTIVE_MAX_DEMUX_PACKETS 60000
+#define ADAPTIVE_MAX_DECODE_PIXELS INT64_C(60000000000)
 #define MAX_DEMUX_PACKETS 2048
 #define MAX_PACKET_BYTES (8 * 1024 * 1024)
-#define MAX_CANDIDATES 12
-#define MAX_ADAPTIVE_TARGETS 12
+#define MAX_CANDIDATES 16
+#define MAX_ADAPTIVE_TARGETS 16
 
 typedef struct {
     int64_t start;
@@ -94,6 +100,11 @@ typedef struct {
     int64_t last_frame_pts;
     int output_count;
     int output_limit;
+    int decoded_frame_limit;
+    int video_packet_limit;
+    int demux_packet_limit;
+    int64_t decode_pixel_limit;
+    int64_t external_pixel_limit;
     int report_dimensions;
     int64_t emitted_pts[MAX_CANDIDATES];
     int64_t start;
@@ -147,8 +158,15 @@ static int range_read(void *opaque, uint8_t *buffer, int requested)
         }
     }
     if (!window) {
-        if (input->count >= MAX_RANGES || input->input_closed || input->output_closed)
+        if (input->input_closed || input->output_closed)
             return AVERROR_EOF;
+        if (input->count >= MAX_RANGES) {
+            /* Evict the oldest window so later seeks can always fetch new ranges. */
+            av_freep(&input->windows[0].bytes);
+            memmove(&input->windows[0], &input->windows[1],
+                    (MAX_RANGES - 1) * sizeof(Window));
+            input->count--;
+        }
         left = input->size - start;
         length = left < RANGE_SIZE ? (int)left : RANGE_SIZE;
         window = &input->windows[input->count];
@@ -259,8 +277,8 @@ static int bounded_get_buffer(AVCodecContext *codec, AVFrame *frame, int flags)
     pixels = (int64_t)frame->width * frame->height;
     /* Count buffer requests, including frames delayed in the codec or thrown
        away by the next seek, not just frames returned to the application. */
-    if (s->allocated_frames >= MAX_DECODED_FRAMES ||
-        pixels > MAX_DECODE_PIXELS - s->allocated_pixels) {
+    if (s->allocated_frames >= s->decoded_frame_limit ||
+        pixels > s->decode_pixel_limit - s->allocated_pixels) {
         /* Decoder surface alignment can exhaust the budget before the visible
            packet area does. Refuse the allocation, but keep prior valid frames. */
         s->allocation_limit = 1;
@@ -629,8 +647,8 @@ static int next_frame(Sampler *s)
     int ret;
     for (;;) {
         int64_t frame_pixels, expected;
-        if (s->decode_fatal || s->allocation_limit || s->frames >= MAX_DECODED_FRAMES ||
-            s->pixels >= MAX_DECODE_PIXELS) return 0;
+        if (s->decode_fatal || s->allocation_limit || s->frames >= s->decoded_frame_limit ||
+            s->pixels >= s->decode_pixel_limit) return 0;
         av_frame_unref(s->frame);
         ret = avcodec_receive_frame(s->codec, s->frame);
         if (s->allocation_limit) return 0;
@@ -649,7 +667,7 @@ static int next_frame(Sampler *s)
                 s->external_height = s->frame->height;
             }
             frame_pixels = (int64_t)s->frame->width * s->frame->height;
-            if (frame_pixels > MAX_DECODE_PIXELS - s->pixels) return 0;
+            if (frame_pixels > s->decode_pixel_limit - s->pixels) return 0;
             s->pixels += frame_pixels;
             s->frames++;
             return 1;
@@ -658,8 +676,8 @@ static int next_frame(Sampler *s)
             if (ret != AVERROR_EOF) s->decode_fatal = 1;
             return 0;
         }
-        if (s->draining || s->packets >= MAX_VIDEO_PACKETS ||
-            s->demux_packets >= MAX_DEMUX_PACKETS) return 0;
+        if (s->draining || s->packets >= s->video_packet_limit ||
+            s->demux_packets >= s->demux_packet_limit) return 0;
         for (;;) {
             av_packet_unref(s->packet);
             ret = av_read_frame(s->format, s->packet);
@@ -675,7 +693,7 @@ static int next_frame(Sampler *s)
                 break;
             }
             s->demux_packets++;
-            if (s->demux_packets > MAX_DEMUX_PACKETS) return 0;
+            if (s->demux_packets > s->demux_packet_limit) return 0;
             if (s->packet->stream_index != s->stream_index || s->packet->size <= 0) continue;
             if (s->packet->size > MAX_PACKET_BYTES) {
                 s->decode_fatal = 1;
@@ -690,8 +708,8 @@ static int next_frame(Sampler *s)
             if (!valid_dimensions(s->codec->width, s->codec->height))
                 expected = MAX_FRAME_PIXELS;
             expected *= s->packet_factor;
-            if (s->packet_factor > MAX_VIDEO_PACKETS - s->packets) return 0;
-            if (expected > (s->external_decoder ? MAX_EXTERNAL_PACKET_PIXELS : MAX_DECODE_PIXELS)
+            if (s->packet_factor > s->video_packet_limit - s->packets) return 0;
+            if (expected > (s->external_decoder ? s->external_pixel_limit : s->decode_pixel_limit)
                            - s->packet_pixels) return 0;
             s->packets += s->packet_factor;
             s->packet_pixels += expected;
@@ -778,12 +796,12 @@ static int target_frame_limit(const Sampler *s, int remaining_targets)
     int limit = 20;
     int available;
     int64_t area, by_pixels, used_pixels = s->pixels;
-    int64_t pixel_limit = s->external_decoder ? MAX_EXTERNAL_PACKET_PIXELS : MAX_DECODE_PIXELS;
-    available = (MAX_DECODED_FRAMES - s->frames) / remaining_targets;
+    int64_t pixel_limit = s->external_decoder ? s->external_pixel_limit : s->decode_pixel_limit;
+    available = (s->decoded_frame_limit - s->frames) / remaining_targets;
     if (available < limit) limit = available;
-    available = (MAX_VIDEO_PACKETS - s->packets) / remaining_targets;
+    available = (s->video_packet_limit - s->packets) / remaining_targets;
     if (available < limit) limit = available;
-    available = (MAX_DECODED_FRAMES - s->allocated_frames) / remaining_targets;
+    available = (s->decoded_frame_limit - s->allocated_frames) / remaining_targets;
     if (available < limit) limit = available;
     area = valid_dimensions(s->codec->width, s->codec->height)
         ? (int64_t)s->codec->width * s->codec->height : MAX_FRAME_PIXELS;
@@ -817,13 +835,13 @@ static int adaptive_group_frame_limit(const Sampler *s, int remaining_groups)
 {
     int64_t available, by_packet_pixels, by_frame_pixels;
     int64_t area, used_pixels = s->pixels;
-    int64_t pixel_limit = s->external_decoder ? MAX_EXTERNAL_PACKET_PIXELS : MAX_DECODE_PIXELS;
+    int64_t pixel_limit = s->external_decoder ? s->external_pixel_limit : s->decode_pixel_limit;
     if (remaining_groups <= 0) return 0;
-    available = MAX_DECODED_FRAMES - s->frames;
-    if ((MAX_VIDEO_PACKETS - s->packets) / s->packet_factor < available)
-        available = (MAX_VIDEO_PACKETS - s->packets) / s->packet_factor;
-    if (MAX_DECODED_FRAMES - s->allocated_frames < available)
-        available = MAX_DECODED_FRAMES - s->allocated_frames;
+    available = s->decoded_frame_limit - s->frames;
+    if ((s->video_packet_limit - s->packets) / s->packet_factor < available)
+        available = (s->video_packet_limit - s->packets) / s->packet_factor;
+    if (s->decoded_frame_limit - s->allocated_frames < available)
+        available = s->decoded_frame_limit - s->allocated_frames;
     area = valid_dimensions(s->codec->width, s->codec->height)
         ? (int64_t)s->codec->width * s->codec->height : MAX_FRAME_PIXELS;
     if (s->allocated_pixels > used_pixels) used_pixels = s->allocated_pixels;
@@ -831,7 +849,7 @@ static int adaptive_group_frame_limit(const Sampler *s, int remaining_groups)
     if (area > 0) {
         int64_t packet_area = area * s->packet_factor;
         by_packet_pixels = packet_area > 0 ? (pixel_limit - used_pixels) / packet_area : 0;
-        by_frame_pixels = (MAX_DECODE_PIXELS - used_pixels) / area;
+        by_frame_pixels = (pixel_limit - used_pixels) / area;
         if (by_packet_pixels < available) available = by_packet_pixels;
         if (by_frame_pixels < available) available = by_frame_pixels;
     }
@@ -1018,18 +1036,22 @@ done:
 
 static int adaptive_targets(Sampler *s, AdaptiveTarget *targets)
 {
-    static const int percentages[] = { 0, 6, 12, 19, 32, 45, 52, 58, 72, 80, 89, 98 };
-    int count = 0, i;
+    int count = 0;
+    int64_t step, pts;
+    AVRational millisecond = { 1, 1000 };
     if (s->duration <= 0 || s->start > INT64_MAX - s->duration) return 0;
-    /* The opening decode already covers the zero-percent target. */
-    for (i = 1; i < (int)FF_ARRAY_ELEMS(percentages); i++) {
-        int64_t offset = av_rescale(s->duration, percentages[i], 100);
-        int64_t pts;
-        if (offset < 0 || offset > s->duration || s->start > INT64_MAX - offset) return 0;
-        pts = s->start + offset;
+    /* The opening decode already covers the zero target. Space the rest at
+       least two seconds apart, stretched so they span the full duration. */
+    step = av_rescale_q(INT64_C(2000), millisecond, s->stream->time_base);
+    if (step <= 0) return 0;
+    if (s->duration / (MAX_ADAPTIVE_TARGETS - 1) > step)
+        step = s->duration / (MAX_ADAPTIVE_TARGETS - 1);
+    for (pts = s->start + step; pts < s->start + s->duration &&
+         count < MAX_ADAPTIVE_TARGETS; pts += step) {
         if (count > 0 && targets[count - 1].pts == pts) continue;
         targets[count].pts = pts;
-        targets[count].percent = percentages[i];
+        targets[count].percent = (int)((pts - s->start) / (s->duration / 100 + 1));
+        if (targets[count].percent > 100) targets[count].percent = 100;
         targets[count].key_pos = sync_position(s->stream, pts);
         targets[count].visited = 0;
         count++;
@@ -1046,6 +1068,23 @@ static int sample_adaptive(Sampler *s)
     target_count = adaptive_targets(s, targets);
     if (!target_count) return 0;
     if (s->output_count > 0) remember_coverage(s, s->last_frame_pts, covered, &covered_count);
+    /* Matroska indexes load lazily on the first seek; without this seek every
+       target shares the last loaded entry and collapses into one group. */
+    {
+        int64_t mid = targets[target_count / 2].pts;
+        int j;
+        if (av_seek_frame(s->format, s->stream_index, mid, AVSEEK_FLAG_BACKWARD) >= 0) {
+            avcodec_flush_buffers(s->codec);
+            s->draining = 0;
+            s->key_packets = 0;
+            s->last_frame_pts = AV_NOPTS_VALUE;
+            s->seek_key_pos = sync_position(s->stream, mid);
+            for (j = 0; j < target_count; j++) {
+                int64_t refreshed = sync_position(s->stream, targets[j].pts);
+                if (refreshed >= 0) targets[j].key_pos = refreshed;
+            }
+        }
+    }
     while (s->output_count < s->output_limit && !s->decode_fatal && !s->allocation_limit) {
         AdaptiveGroup *selected;
         int group_count = build_adaptive_groups(targets, target_count, groups);
@@ -1106,8 +1145,8 @@ static int sample_adaptive(Sampler *s)
         if (sample_adaptive_group(s, targets, members, member_count, limit,
                                   covered, &covered_count) < 0) return -1;
         groups_visited++;
-        if (s->frames >= MAX_DECODED_FRAMES || s->packets >= MAX_VIDEO_PACKETS ||
-            s->pixels >= MAX_DECODE_PIXELS || s->allocated_frames >= MAX_DECODED_FRAMES)
+        if (s->frames >= s->decoded_frame_limit || s->packets >= s->video_packet_limit ||
+            s->pixels >= s->decode_pixel_limit || s->allocated_frames >= s->decoded_frame_limit)
             break;
     }
     return 0;
@@ -1168,6 +1207,11 @@ int main(int argc, char **argv)
     target_count = FF_ARRAY_ELEMS(poster_targets);
     batch_count = adaptive_face ? FF_ARRAY_ELEMS(face_batches) : 4;
     sampler.output_limit = adaptive_face ? MAX_CANDIDATES : 8;
+    sampler.decoded_frame_limit = adaptive_face ? ADAPTIVE_MAX_DECODED_FRAMES : MAX_DECODED_FRAMES;
+    sampler.video_packet_limit = adaptive_face ? ADAPTIVE_MAX_VIDEO_PACKETS : MAX_VIDEO_PACKETS;
+    sampler.demux_packet_limit = adaptive_face ? ADAPTIVE_MAX_DEMUX_PACKETS : MAX_DEMUX_PACKETS;
+    sampler.decode_pixel_limit = adaptive_face ? ADAPTIVE_MAX_DECODE_PIXELS : MAX_DECODE_PIXELS;
+    sampler.external_pixel_limit = sampler.decode_pixel_limit - MAX_FRAME_PIXELS;
     signal(SIGPIPE, SIG_IGN);
     av_log_set_level(AV_LOG_QUIET);
     av_max_alloc(64U * 1024 * 1024);
@@ -1249,8 +1293,8 @@ int main(int argc, char **argv)
             int64_t target = sampler.start + av_rescale(sampler.duration, poster_targets[i], 100);
             int64_t key_pos = sync_position(sampler.stream, target);
             int limit = target_frame_limit(&sampler, target_count - i);
-            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
-                sampler.pixels >= MAX_DECODE_PIXELS) break;
+            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= sampler.decoded_frame_limit || sampler.packets >= sampler.video_packet_limit ||
+                sampler.pixels >= sampler.decode_pixel_limit) break;
             if (key_pos >= 0 && key_pos == sampler.seek_key_pos &&
                 sampler.last_frame_pts == target && sampler.frame->data[0]) {
                 /* The previous bounded decode already reached this target. */
@@ -1280,8 +1324,8 @@ int main(int argc, char **argv)
                 rc = 1;
                 goto done;
             }
-            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= MAX_DECODED_FRAMES || sampler.packets >= MAX_VIDEO_PACKETS ||
-                sampler.pixels >= MAX_DECODE_PIXELS) break;
+            if (sampler.decode_fatal || sampler.allocation_limit || sampler.frames >= sampler.decoded_frame_limit || sampler.packets >= sampler.video_packet_limit ||
+                sampler.pixels >= sampler.decode_pixel_limit) break;
         }
     }
 done:

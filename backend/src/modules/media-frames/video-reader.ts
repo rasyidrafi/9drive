@@ -16,13 +16,18 @@ const MAX_READ_BYTES = MAX_READ_KIB * BYTES_PER_KIB
 const MAX_IPC_READS = 4096
 const MAX_IPC_MIB = 64
 const MAX_IPC_BYTES = MAX_IPC_MIB * BYTES_PER_MIB
+// WHY: Adaptive face sampling seeks across the full file; its range traffic
+// WHY: legitimately exceeds the poster budget, so it gets its own envelope.
+const MAX_ADAPTIVE_IPC_READS = 16384
+const MAX_ADAPTIVE_IPC_MIB = 256
+const MAX_ADAPTIVE_IPC_BYTES = MAX_ADAPTIVE_IPC_MIB * BYTES_PER_MIB
 const FRAME_HEADER_FIELDS = 5
 const LINE_FEED = 10
 const ASCII_SPACE = 32
 const ASCII_TILDE = 126
 const RGBA_BYTES_PER_PIXEL = 4
 const DETAILED_EDGE = 1536
-const MAX_ADAPTIVE_FACE_SAMPLES = 12
+const MAX_ADAPTIVE_FACE_SAMPLES = 16
 const HELPER_EXIT_GRACE_MS = 500
 type VideoEdge = typeof previewEdge | typeof DETAILED_EDGE
 type RangeRequest = { offset: number; size: number }
@@ -175,19 +180,21 @@ function createRangeSession(source: VideoSource, process: ReturnType<typeof obse
   let protocolFailure = false
   const { read, total, signal } = source
   const { child, hasExited } = process
+  const maxIpcReads = source.adaptiveFace ? MAX_ADAPTIVE_IPC_READS : MAX_IPC_READS
+  const maxIpcBytes = source.adaptiveFace ? MAX_ADAPTIVE_IPC_BYTES : MAX_IPC_BYTES
 
   function allowRead(request: RangeRequest) {
     if (!isValidRange(request, total)) {
       protocolFailure = true
       return false
     }
-    if (++reads > MAX_IPC_READS) {
+    if (++reads > maxIpcReads) {
       budgetExceeded = true
       return false
     }
     ipcBytes += request.size
     // WHY: A decoder that already exited must not trigger a new provider read.
-    if (ipcBytes > MAX_IPC_BYTES) {
+    if (ipcBytes > maxIpcBytes) {
       budgetExceeded = true
       return false
     }
