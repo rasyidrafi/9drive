@@ -10,7 +10,7 @@ export type SourceKind = 'hls' | 'direct' | 'proxy'
 export type Settings = { volume: number; muted: boolean; rate: number }
 export type Snapshot = { time: number; playing: boolean }
 export type EngineProps = Omit<PreviewAssets, 'posterGrant'> & {
-  navigation: ReactNode; tools: ReactNode; subtitleTools: ReactNode
+  tools: ReactNode; subtitleTools: ReactNode
   loop: boolean
   captions?: string
   url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl?: string; tier: PlaybackTier
@@ -36,8 +36,6 @@ export type VideoPlayerProps = PreviewAssets & {
   resumeKey?: string
   driveUrl?: string
   onRefresh?: () => Promise<string>
-  onNext?: () => void
-  onPrevious?: () => void
   storyboard?: string
   accountId?: string
   directUrl?: string
@@ -173,9 +171,18 @@ type SelectSourceInput = {
 
 type PlaybackSource = { kind: SourceKind; currentUrl: string; pinned: boolean; blocked: boolean; showDrive: boolean }
 
-function sourceIsPlayable({ manifestState, safeOriginal, hlsUrl, remuxUrl }: SelectSourceInput): boolean {
+export function sourceIsPlayable({ manifestState, safeOriginal, hlsUrl, remuxUrl }: Pick<SelectSourceInput, 'manifestState' | 'safeOriginal' | 'hlsUrl' | 'remuxUrl'>): boolean {
   const published = manifestState === undefined || manifestState === 'ready' || manifestState === 'original'
   return published && (safeOriginal || hasText(hlsUrl) || hasText(remuxUrl))
+}
+
+export function isVideoPreparing(state: VideoPlayerProps['manifestState']) {
+  return state === 'loading' || state === 'pending'
+}
+
+export function videoPreparationStatus(state: VideoPlayerProps['manifestState']) {
+  if (isVideoPreparing(state)) return 'Video is preparing…'
+  return state === 'failed' ? 'Video preparation failed.' : 'Video preview is unavailable.'
 }
 
 export function selectSource(input: SelectSourceInput): PlaybackSource {

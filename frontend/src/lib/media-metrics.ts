@@ -13,7 +13,7 @@ const ERRORS = ['mediaAborted', 'mediaNetwork', 'mediaDecode', 'mediaUnsupported
 const TIMINGS = ['viewerOpen', 'viewerPaint', 'viewerReady', 'thumbnailPaint', 'imageLoad', 'imageDecode', 'imagePaint', 'videoMetadata', 'videoFirstFrame', 'videoPlayStart', 'videoSeek', 'videoStall', 'longTask']
 export type MetricSummary = { count: number; total: number; min: number | null; max: number | null; mean: number | null; p50: number | null; p95: number | null }
 export type ResourceSummary = { requests: number; cached: number; bytes: number; ttfb: MetricSummary; duration: MetricSummary }
-export type MediaMetricsSnapshot = { version: number; enabled: boolean; uptimeMs: number; counters: Record<string, number>; errors: Record<string, number>; timings: Record<string, MetricSummary>; resources: { total: ResourceSummary; image: ResourceSummary; video: ResourceSummary } }
+export type MediaMetricsSnapshot = { version: number; enabled: boolean; uptimeMs: number; counters: Record<string, number>; errors: Record<string, number>; timings: Record<string, MetricSummary>; resources: ReturnType<typeof summarizeResources> }
 export type MediaMetricsOptions = { enabled?: boolean; document?: Document; now?: () => number; exposeGlobal?: boolean }
 
 function histogram() {
@@ -74,9 +74,9 @@ export function mediaMetricsOptedIn() {
   } catch { return false }
 }
 
-const createResources = () => ({ total: resourceStats(), image: resourceStats(), video: resourceStats() })
+const createResources = () => ({ total: resourceStats(), image: resourceStats(), video: resourceStats(), hlsControl: resourceStats(), hlsAsset: resourceStats() })
 function summarizeResources(resources: ReturnType<typeof createResources>) {
-  return { total: resources.total.summary(), image: resources.image.summary(), video: resources.video.summary() }
+  return { total: resources.total.summary(), image: resources.image.summary(), video: resources.video.summary(), hlsControl: resources.hlsControl.summary(), hlsAsset: resources.hlsAsset.summary() }
 }
 function createRecorder(now: () => number) {
   const counters = new Map(COUNTERS.map(key => [key, 0]))
@@ -102,25 +102,61 @@ function createRecorder(now: () => number) {
   }
 }
 
-function resourceKind(initiator: string) {
-  if (initiator === 'img' || initiator === 'image') return 'image'
-  if (initiator === 'video' || initiator === 'audio' || initiator === 'media') return 'video'
+const SEGMENT_WINDOW = /^\/(?:api\/)?files\/preview\/[\w.-]+\/segments\/[a-f0-9]{64}\/\d{1,4}\/\d{1,8}$/
+const PRIVATE_HLS = /^\/(?:api\/)?files\/preview\/[\w.-]+\//
+const PUBLIC_HLS = /^\/(?:api\/)?public\/files\/[\w.-]+\/preview\//
+const HLS_FILE = /^(?:master\.m3u8|\d{1,4}p-(?:playlist\.m3u8|init\.mp4|segment-\d{4,8}\.m4s))$/
+const SIGNED_PROCESSING = '/.9drive-private/processing/'
+const SIGNED_ARTIFACT_COMPONENTS = 3
+const PROCESSING_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+const ARTIFACT_NAME = /^\d{1,4}p-(?:init\.mp4|segment-\d{4,8}\.m4s)$/
+const ARTIFACT_HASH = /^[a-f0-9]{64}$/
+
+function isSignedHls(pathname: string) {
+  const prefix = pathname.lastIndexOf(SIGNED_PROCESSING)
+  if (prefix < 0) return false
+  const parts = pathname.slice(prefix + SIGNED_PROCESSING.length).split('/')
+  const [id, file, hash] = parts
+  return parts.length === SIGNED_ARTIFACT_COMPONENTS && PROCESSING_ID.test(id) && ARTIFACT_NAME.test(file) && ARTIFACT_HASH.test(hash)
+}
+
+function hlsResourceKind(name: string) {
+  try {
+    const { protocol, pathname } = new URL(name)
+    if (protocol !== 'https:' && protocol !== 'http:') return null
+    if (SEGMENT_WINDOW.test(pathname)) return 'hlsControl'
+    const prefix = PRIVATE_HLS.exec(pathname) ?? PUBLIC_HLS.exec(pathname)
+    if (prefix && HLS_FILE.test(pathname.slice(prefix[0].length))) return pathname.endsWith('.m3u8') ? 'hlsControl' : 'hlsAsset'
+    if (isSignedHls(pathname)) return 'hlsAsset'
+  } catch { /* WHY: Ignore malformed resource names. */ }
   return null
+}
+
+function resourceKind({ initiatorType, name }: PerformanceResourceTiming) {
+  switch (initiatorType) {
+    case 'img': case 'image': return 'image'
+    case 'video': case 'audio': case 'media': return 'video'
+    case 'fetch': case 'xmlhttprequest': return hlsResourceKind(name)
+    default: return null
+  }
 }
 function sampleResources(entries: PerformanceEntryList, resources: ReturnType<typeof createResources>) {
   for (const entry of entries) {
     const resource = entry as PerformanceResourceTiming
-    const kind = resourceKind(resource.initiatorType)
+    const kind = resourceKind(resource)
     if (!kind) continue
     const sample = {
       bytes: typeof resource.transferSize === 'number' ? resource.transferSize : 0,
-      cached: typeof resource.transferSize === 'number' && resource.transferSize === 0,
+      // WHY: Cross-origin timing restrictions also zero transferSize, but hide body size.
+      cached: resource.transferSize === 0 && resource.encodedBodySize > 0,
       ttfb: resource.responseStart > 0 ? Math.max(0, resource.responseStart - resource.startTime) : null,
       duration: Number.isFinite(resource.duration) ? resource.duration : null,
     }
     resources.total.add(sample)
     if (kind === 'image') resources.image.add(sample)
     else resources.video.add(sample)
+    if (kind === 'hlsControl') resources.hlsControl.add(sample)
+    if (kind === 'hlsAsset') resources.hlsAsset.add(sample)
   }
 }
 function observePerformance(doc: Document, { recorder, isLive }: { recorder: ReturnType<typeof createRecorder>; isLive: () => boolean }) {

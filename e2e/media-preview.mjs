@@ -98,7 +98,8 @@ async function manifest(preview, required) {
     const value = await response.json()
     assert.ok(['ready', 'failed', 'pending', 'original'].includes(value.state), 'unknown rendition state')
     assert.notEqual(value.state, 'failed', 'rendition worker reported failure')
-    if (value.state !== 'ready') return null
+    // A poster or storyboard can publish while the requested playback asset is pending.
+    if (value.state !== 'ready' || value[required] === undefined) return null
     const url = relativeResource(preview, value[required], required)
     return { value, url }
   }, `${required} rendition`)
@@ -789,14 +790,32 @@ test('private and public HLS playlists, init and all segments are accessible and
   await checkRanges(publicHls.firstSegment.url, publicHls.firstSegment.data, 'public HLS segment')
 }, 240_000)
 
-test('private and anonymous public video play a frame, seek, and continue with warm HLS', async () => {
+test('private HLS preloads while the engine is still loading, then both viewers play and seek', async () => {
   await inspectHls(state.videoPrivate)
   await state.page.goto(origin + '/gallery')
   let privateHlsRequests = 0
   const privateRequests = request => { if (/\.(m3u8|m4s)(?:\?|$)|\/segments\//.test(request.url())) privateHlsRequests++ }
+  const hlsChunk = /\/assets\/hls(?:\.light)?-[^/?]+\.js(?:\?|$)/
+  const engineGate = Promise.withResolvers()
+  const startupParts = new Set()
+  let waitingForEngine = false
+  const delayEngine = async route => {
+    waitingForEngine = true
+    await engineGate.promise
+    await route.continue()
+  }
+  const startupResponse = response => {
+    if (!response.ok() || response.request().method() !== 'GET') return
+    const part = new URL(response.url()).pathname.match(/\/1080p-(init\.mp4|segment-0001\.m4s)\//)?.[1]
+    if (part) startupParts.add(part)
+  }
+  await state.page.route(hlsChunk, delayEngine, { times: 1 })
   state.page.on('request', privateRequests)
+  state.page.on('response', startupResponse)
   try {
     await state.page.getByRole('button', { name: 'Preview video: media-e2e.mp4' }).click()
+    await waitFor(() => waitingForEngine && startupParts.size === 2, 'direct startup downloads before HLS engine', 15_000)
+    engineGate.resolve()
     await verifyVideo(state.page, 'dialog video', 'private video')
     const quality = state.page.locator('dialog select[aria-label="Video quality"]')
     const video = state.page.locator('dialog video')
@@ -813,7 +832,12 @@ test('private and anonymous public video play a frame, seek, and continue with w
     await quality.waitFor({ state: 'hidden' })
     assert.ok(privateHlsRequests > 0, 'warm private 1080p playback should request HLS')
     await state.page.keyboard.press('Escape')
-  } finally { state.page.off('request', privateRequests) }
+  } finally {
+    engineGate.resolve()
+    await state.page.unroute(hlsChunk, delayEngine)
+    state.page.off('request', privateRequests)
+    state.page.off('response', startupResponse)
+  }
   let publicHlsRequests = 0
   const publicRequests = request => { if (/\.m3u8(?:\?|$)/.test(request.url())) publicHlsRequests++ }
   state.publicPage.on('request', publicRequests)
@@ -823,6 +847,138 @@ test('private and anonymous public video play a frame, seek, and continue with w
     assert.ok(publicHlsRequests > 0, 'warm public 1080p playback should request HLS')
   } finally { state.publicPage.off('request', publicRequests) }
 }, 180_000)
+
+test('private 1080p HLS crosses a fragment boundary and advances after seek with delayed storage', async () => {
+  await manifest(state.videoPrivate, 'hls')
+  const page = state.page
+  await page.goto(origin + '/gallery')
+  const open = page.getByRole('button', { name: 'Preview video: media-e2e.mp4' })
+  await open.waitFor()
+  const parts = new Set()
+  let originals = 0
+  const observe = request => {
+    const url = new URL(request.url())
+    if (url.origin === origin && /^\/api\/files\/preview\/[^/]+\/?$/.test(url.pathname)) originals++
+  }
+  // Add latency, not a bandwidth cap: sustained throughput below the fixed
+  // rendition bitrate cannot support uninterrupted playback indefinitely.
+  const storage = url => url.origin === 'https://s3:5000' && /\/1080p-segment-\d+\.m4s\//.test(url.pathname)
+  const slowRead = async route => {
+    if (route.request().method() === 'GET') {
+      await delay(900)
+      parts.add(new URL(route.request().url()).pathname.match(/segment-(\d+)/)[1])
+    }
+    await route.continue()
+  }
+  page.on('request', observe)
+  await page.route(storage, slowRead)
+  try {
+    await open.click()
+    const play = page.locator('dialog .video-skin .media-play-button:visible').first()
+    await play.waitFor()
+    const metrics = await play.evaluate(async button => {
+      const video = button.closest('.video-skin').querySelector('video')
+      video.muted = true
+      const start = performance.now()
+      let firstFrameMs = null
+      let rebuffers = 0
+      let crossedAt = null
+      let resumedAt = null
+      let seeking = false
+      const waiting = () => { if (firstFrameMs !== null && !seeking && !video.seeking) rebuffers++ }
+      video.addEventListener('waiting', waiting)
+      const frameAt = target => new Promise(resolve => {
+        const timer = setTimeout(() => { video.cancelVideoFrameCallback(id); resolve(null) }, 12_000)
+        const frame = (_, { mediaTime }) => {
+          firstFrameMs ??= Math.round(performance.now() - start)
+          if (mediaTime < target || video.seeking || video.paused || video.readyState < 2) {
+            id = video.requestVideoFrameCallback(frame)
+            return
+          }
+          clearTimeout(timer)
+          resolve(mediaTime)
+        }
+        let id = video.requestVideoFrameCallback(frame)
+      })
+      const crossed = frameAt(4.5) // Four-second fragments in the ten-second fixture.
+      button.click()
+      crossedAt = await crossed
+      if (crossedAt !== null && crossedAt < 7) {
+        seeking = true
+        video.addEventListener('seeked', () => { seeking = false }, { once: true })
+        video.currentTime = 8.25
+        resumedAt = await frameAt(9)
+      }
+      video.removeEventListener('waiting', waiting)
+      return { firstFrameMs, rebuffers, crossedAt, resumedAt, seeking, readyState: video.readyState,
+        height: video.videoHeight, mediaError: video.error?.code ?? null }
+    })
+    console.log('Delayed storage playback', JSON.stringify({ ...metrics, delayedParts: parts.size, originals }))
+    assert.equal(originals, 0, 'must not request Original')
+    assert.ok(parts.has('0001') && parts.has('0002') && parts.has('0003'), 'delay must cover all three storage fragments')
+    assert.equal(metrics.height, 1080)
+    assert.equal(metrics.mediaError, null)
+    assert.ok(metrics.crossedAt >= 4.5, 'present a frame beyond the first boundary within 12 seconds')
+    assert.ok(!metrics.seeking && metrics.resumedAt >= 9, 'present another 750 ms of playback after seeking within 12 seconds')
+  } finally {
+    page.off('request', observe)
+    await page.unroute(storage, slowRead)
+    await page.keyboard.press('Escape')
+  }
+}, 90_000)
+
+test('published private 720p plays across segment boundaries at 2.25 Mbps', async () => {
+  await manifest(state.videoPrivate, 'hls')
+  const page = state.page
+  await page.goto(origin + '/gallery')
+  await page.getByRole('button', { name: 'Preview video: media-e2e.mp4' }).click()
+  const video = page.locator('dialog video')
+  await waitFor(() => video.evaluate(el => el.videoHeight === 1080 && el.readyState >= 2), 'highest tier first frame')
+  await video.evaluate(el => { el.pause(); el.muted = true; el.currentTime = 0 })
+  await video.hover({ force: true })
+  await page.locator('dialog .video-controls-primary .folio-video-actions [aria-label=Settings]').click()
+  const cdp = await state.ownerContext.newCDPSession(page)
+  try {
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false, latency: 250, downloadThroughput: 281_250, uploadThroughput: 281_250,
+    })
+    await page.locator('dialog select[aria-label="Video quality"]').selectOption({ label: '720p' })
+    const metrics = await video.evaluate(async el => {
+      const start = performance.now()
+      let stalls = 0
+      let first720FrameMs = null
+      const waiting = () => { if (el.currentTime > 0.25 && !el.seeking) stalls++ }
+      el.addEventListener('waiting', waiting)
+      try {
+        // A paused Chromium video can retain the previous decoded frame until it plays again.
+        void el.play().catch(() => {})
+        const reached = await new Promise(resolve => {
+          let id = 0
+          const timer = setTimeout(() => { el.cancelVideoFrameCallback(id); resolve(false) }, 20_000)
+          function frame(_, { mediaTime }) {
+            if (el.videoHeight === 720 && !el.seeking) {
+              first720FrameMs ??= Math.round(performance.now() - start)
+              if (mediaTime >= 7.5) { clearTimeout(timer); resolve(true); return }
+            }
+            id = el.requestVideoFrameCallback(frame)
+          }
+          id = el.requestVideoFrameCallback(frame)
+        })
+        return { reached, stalls, first720FrameMs, elapsedMs: Math.round(performance.now() - start),
+          height: el.videoHeight, time: el.currentTime, readyState: el.readyState, mediaError: el.error?.code ?? null }
+      } finally { el.removeEventListener('waiting', waiting) }
+    })
+    console.log('Throttled 720p playback', JSON.stringify(metrics))
+    assert.equal(metrics.mediaError, null)
+    assert.ok(metrics.reached, 'play through the first four-second boundary at 2.25 Mbps')
+  } finally {
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+    await cdp.detach()
+    await page.keyboard.press('Escape')
+    const close = page.locator('dialog[open]').getByRole('button', { name: 'Close preview' })
+    if (await close.isVisible()) await close.click()
+  }
+}, 90_000)
 
 test('private thumbnail positions persist, a selected frame replaces both derivatives, and restore reverses it', async () => {
   const page = state.page

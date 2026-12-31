@@ -78,7 +78,7 @@
   /* Keep native scrolling and let high-contrast mode own the controls. */
   @media (forced-colors: none) {
     /* These controls stay dark even on a light page. */
-    .media-strip, .media-skin, .folio-video-popup {
+    .media-skin, .folio-video-popup {
       --scroll-thumb: var(--dark-dim);
       --scroll-hover: var(--dark-accent);
       --scroll-active: var(--dark-ink);

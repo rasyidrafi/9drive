@@ -5,20 +5,21 @@ import {
 } from 'react'
 import { video1080, video720 } from '@/lib/video-quality'
 import { Skeleton } from '../ui/skeleton'
-import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
+import { useThumbnailActions } from './video-thumbnail'
 import { useHlsPlayback } from './video-player-hls'
 import { useStoryboard } from './video-storyboard'
 import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import type { VideoPlayerSession } from './video-player-lifecycle'
 import {
-  hasText, type EngineProps, type VideoPlayerProps,
+  hasText, isVideoPreparing, videoPreparationStatus, type EngineProps,
 } from './video-player-utils'
 
 const MediaControls = lazy(() => import('./MediaControls'))
 
 export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
   const { nativeRef, hlsRef, url, kind, tier, fallback, handledSeek } = props
-  const storyboard = useStoryboard(props.storyboard, { playback: props.playback, spriteGrant: props.spriteGrant })
+  const storyboard = useStoryboard({ nativeRef, sourceKey: `${kind}:${url}`, url: props.storyboard,
+    playback: props.playback, spriteGrant: props.spriteGrant })
   const frames = useVideoFrameControls({ nativeRef, source: `${kind}:${url}`, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(nativeRef, {
     onAction: props.onThumbnailAction, sourceKey: `${kind}:${url}`, captureRef: props.captureRef,
@@ -48,15 +49,7 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
     onError: event => props.onError(event.currentTarget.error?.code),
   }
   if (fallback) return <div className="folio-video-fallback">
-    <div className="folio-video-native-surface"><video {...video}>
-      {hasText(props.captions) && <track key={props.captions} src={props.captions} kind="captions" label="Local subtitles" srcLang="und" default />}
-      {hasText(storyboard) && <track key={storyboard} src={storyboard} kind="metadata" label="thumbnails" default />}
-    </video>{frames.overlay}</div>
-    {frames.timeline}
-    <div className="folio-video-tools">{props.navigation}{props.subtitleTools}{props.tools}
-      {thumbnailAction && thumbnailActionLabels.map(([action, label]) =>
-        <button type="button" key={action} onClick={() => thumbnailAction(action)}>{label}</button>)}
-    </div>
+    <div className="folio-video-native-surface"><video {...video}>{tracks}</video>{frames.overlay}</div>
   </div>
   return <MediaControls downloadUrl={props.downloadUrl} onDownloadOriginal={props.onDownloadOriginal} title={props.title} video={{ ...video, children: tracks }}
     subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}
@@ -82,13 +75,6 @@ function SubtitleTools({ captions, captionError, captionInput, selectCaption }: 
     <input hidden ref={captionInput} type="file" accept=".vtt,text/vtt" aria-label="Local WebVTT file" onChange={selectCaption} />
     <button type="button" onClick={() => captionInput.current?.click()}>{hasText(captions) ? 'Replace subtitles' : 'Add subtitles'}</button>
     {captionError && <span role="alert">Choose a .vtt file up to 2 MiB.</span>}
-  </>
-}
-
-function NavigationTools({ onPrevious, onNext }: Pick<VideoPlayerProps, 'onPrevious' | 'onNext'>) {
-  return <>
-    {onPrevious !== undefined && <button type="button" onClick={onPrevious}>Previous</button>}
-    {onNext !== undefined && <button type="button" onClick={onNext}>Next</button>}
   </>
 }
 
@@ -137,18 +123,22 @@ function VideoTools({ session, loop, onToggleLoop }: { session: VideoPlayerSessi
 function DrivePanel({ embed, title, onPlayer }: { embed: string; title: string; onPlayer: () => void }) {
   // WHY: Cross-origin Drive previews need their Google session, not popups or top-level navigation.
   return <div className="folio-video-drive">
+    <div className="folio-video-drive-actions">
+      <button type="button" onClick={onPlayer}>Play with 9Drive</button>
+      <p>Google Drive uses your browser’s Google account. Playback may be unavailable if it lacks access.</p>
+    </div>
     <iframe src={embed} title={`Google Drive player: ${title}`} sandbox="allow-scripts allow-same-origin" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" />
-    <p>Google Drive uses your browser’s Google account. Playback may be unavailable if it lacks access.</p>
-    <button type="button" onClick={onPlayer}>Play with 9Drive</button>
   </div>
 }
 
-function LoadingFallback({ poster, status }: { poster?: string; status?: string }) {
+function LoadingFallback({ poster, status, onRetry }: { poster?: string; status?: string; onRetry?: () => void }) {
   const label = status ?? 'Loading video player…'
   return <div className="folio-video-loading">
     {hasText(poster) ? <img src={poster} alt="" referrerPolicy="no-referrer" /> : <Skeleton variant="preview" label={label} />}
-    {hasText(status) ? <span className="folio-video-preview-status" role="status">{status}</span>
-      : hasText(poster) && <span className="sr-only" role="status">{label}</span>}
+    {hasText(status) ? <div className="folio-video-preview-status">
+      <span role="status">{status}</span>
+      {onRetry !== undefined && <button type="button" onClick={onRetry}>Check preview</button>}
+    </div> : hasText(poster) && <span className="sr-only" role="status">{label}</span>}
   </div>
 }
 
@@ -198,15 +188,11 @@ function handlePlayerKeys(event: KeyboardEvent<HTMLElement>) {
   event.stopPropagation()
 }
 
-function waitingForPreview({ props }: VideoPlayerSession): boolean {
-  return props.manifestState === 'loading' || props.manifestState === 'pending'
-}
-
 function SessionPlayback({ session, engine, handledSeek }: { session: VideoPlayerSession; engine: EngineProps; handledSeek: RefObject<number | null> }) {
   const { props, sources, sourceActions, progress } = session
   if (sources.showDrive && hasText(sources.embed)) return <DrivePanel embed={sources.embed} title={props.title} onPlayer={() => sourceActions.choose('preview')} />
-  if (sources.blocked) return <LoadingFallback poster={sources.posterUrl} status={waitingForPreview(session)
-    ? 'Video is preparing…' : props.manifestState === 'failed' ? 'Video preparation failed.' : 'Video preview is unavailable.'} />
+  if (sources.blocked) return <LoadingFallback poster={sources.posterUrl} status={videoPreparationStatus(props.manifestState)}
+    onRetry={isVideoPreparing(props.manifestState) ? undefined : props.onRetryPreview} />
   return <PlayerBoundary key={progress.revision} fallback={<Playback {...engine} handledSeek={handledSeek} fallback />}>
     <Suspense fallback={<LoadingFallback poster={sources.posterUrl} />}>
       <Playback key={progress.revision} {...engine} handledSeek={handledSeek} />
@@ -217,19 +203,11 @@ function SessionPlayback({ session, engine, handledSeek }: { session: VideoPlaye
 function SessionMessage({ session, downloadUrl }: { session: VideoPlayerSession; downloadUrl?: string }) {
   const { props, selection, sources, progress, renewal, failures, sourceActions } = session
   const canLower = selection.choice === 'preview' && canSelect720(videoQualities(session))
-  return <VideoMessage error={progress.error} refreshing={renewal.refreshing} embed={sources.blocked ? undefined : sources.embed}
-    base={sources.blocked ? undefined : downloadUrl} title={props.title} onDownloadOriginal={props.onDownloadOriginal} onRetry={() => void failures.retry()}
-    onOriginal={!sources.blocked && selection.choice !== 'original' ? () => sourceActions.choose('original') : undefined}
-    on720={!sources.blocked && canLower ? () => sourceActions.choose('720') : undefined} onDrive={() => sourceActions.choose('drive')} />
-}
-
-function StandaloneTools({ session, navigation, tools }: { session: VideoPlayerSession; navigation: ReactNode; tools: ReactNode }) {
-  const { sources, props } = session
-  if (!sources.showDrive && !sources.blocked) return null
-  const retry = sources.blocked && !waitingForPreview(session) ? props.onRetryPreview : undefined
-  return <div className="folio-video-tools">{navigation}{tools}
-    {retry !== undefined && <button type="button" onClick={retry}>Check preview</button>}
-  </div>
+  if (sources.blocked) return null
+  return <VideoMessage error={progress.error} refreshing={renewal.refreshing} embed={sources.embed}
+    base={downloadUrl} title={props.title} onDownloadOriginal={props.onDownloadOriginal} onRetry={() => void failures.retry()}
+    onOriginal={selection.choice !== 'original' ? () => sourceActions.choose('original') : undefined}
+    on720={canLower ? () => sourceActions.choose('720') : undefined} onDrive={() => sourceActions.choose('drive')} />
 }
 
 export function PlayerSessionView({ session }: { session: VideoPlayerSession }) {
@@ -237,13 +215,12 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
   const [loop, setLoop] = useState(false)
   const handledSeek = useRef<number | null>(null)
   const toggleLoop = () => setLoop(value => !value)
-  const navigation = <NavigationTools onPrevious={props.onPrevious} onNext={props.onNext} />
   const tools = <VideoTools session={session} loop={loop} onToggleLoop={toggleLoop} />
   const subtitleTools = <SubtitleTools captions={captions.captions} captionError={captions.captionError}
     captionInput={captions.captionInput} selectCaption={captions.selectCaption} />
   const downloadUrl = props.downloadUrl === null ? undefined : props.downloadUrl ?? selection.base
   const engine: EngineProps = {
-    navigation, tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, onDownloadOriginal: props.onDownloadOriginal, captureRef: props.captureRef,
+    tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, onDownloadOriginal: props.onDownloadOriginal, captureRef: props.captureRef,
     url: sources.currentUrl, kind: sources.kind, captions: captions.captions, poster: sources.posterUrl, title: props.title,
     playback: props.playback, spriteGrant: props.spriteGrant,
     storyboard: sources.storyboardUrl, downloadUrl, tier: selection.choice === '720' ? video720 : video1080,
@@ -257,6 +234,5 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
       <SessionPlayback session={session} engine={engine} handledSeek={handledSeek} />
       <SessionMessage session={session} downloadUrl={downloadUrl} />
     </div>
-    <StandaloneTools session={session} navigation={navigation} tools={tools} />
   </section>
 }

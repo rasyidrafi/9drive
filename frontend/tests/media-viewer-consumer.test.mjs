@@ -116,7 +116,7 @@ test('viewer first paint checks availability without showing cached media or act
   assert.match(html, /Today/)
   assert.match(html, /<fieldset[^>]*disabled/)
   assert.match(html, /class="media-stage" role="status"/)
-  assert.match(html, /media-strip-placeholder/)
+  assert.doesNotMatch(html, /media-rail|media-strip|Media thumbnails/)
   assert.doesNotMatch(html, /private-thumbnail|<img|resource-skeleton/)
 })
 
@@ -137,19 +137,13 @@ test('pending People viewer keeps its cover action and omits file details', () =
   assert.match(html, /aria-label="Close preview"/)
 })
 
-test('delayed availability mounts and centers the rail while preserving focus and navigation', async () => {
+test('preview has no bottom rail and preserves navigation and focus as availability changes', async () => {
   const dom = new JSDOM('<button id="outside">Outside</button><main></main>', { url: 'http://localhost/' })
-  const originals = Object.fromEntries(['window', 'document', 'localStorage', 'HTMLElement', 'ResizeObserver', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
+  const originals = Object.fromEntries(['window', 'document', 'localStorage', 'HTMLElement', 'fetch', 'IS_REACT_ACT_ENVIRONMENT'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
   const requests = new Map()
-  const observers = []
   Object.assign(globalThis, {
     window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage, HTMLElement: dom.window.HTMLElement,
     IS_REACT_ACT_ENVIRONMENT: true,
-    ResizeObserver: class {
-      constructor(callback) { this.callback = callback; this.disconnected = false; observers.push(this) }
-      observe(element) { this.element = element }
-      disconnect() { this.disconnected = true }
-    },
     fetch: input => String(input).includes('/availability')
       ? new Promise(resolve => requests.set(String(input).match(/\/files\/([^/]+)\/availability/)[1], resolve))
       : Promise.resolve(new Response('', { status: 404 })),
@@ -175,22 +169,13 @@ test('delayed availability mounts and centers the rail while preserving focus an
   const host = document.querySelector('.media-player-host')
   document.querySelector('[aria-label="Close preview"]').focus()
   await act(async () => { requests.get('a')(Response.json({ available: true })); await new Promise(resolve => setTimeout(resolve, 0)) })
-  const strip = document.querySelector('.media-strip')
-  assert.ok(strip)
-  const observer = observers.find(item => item.element === strip)
-  assert.ok(observer)
+  assert.ok(document.querySelector('.media-rail, .media-strip') === null)
   assert.ok(document.activeElement === document.querySelector('[aria-label="Close preview"]'))
-  Object.defineProperties(strip, { clientWidth: { value: 100 }, scrollLeft: { value: 0, writable: true } })
-  const active = strip.querySelector('[aria-current=true]')
-  Object.defineProperties(active, { offsetLeft: { value: 90 }, offsetWidth: { value: 20 } })
-  observer.callback()
-  assert.equal(strip.scrollLeft, 50)
   await act(() => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
   assert.equal(index, 1)
-  assert.ok(observer.disconnected)
   assert.ok(document.querySelector('.media-player-host') === host)
   assert.ok(document.activeElement === document.querySelector('[aria-label="Close preview"]'))
-  assert.ok(document.querySelector('.media-strip-placeholder'))
+  assert.ok(document.querySelector('.media-rail, .media-strip-placeholder') === null)
   await act(async () => { requests.get('b')(Response.json({ available: false })); await new Promise(resolve => setTimeout(resolve, 0)) })
   assert.match(dialog.textContent, /File unavailable/)
   await act(() => document.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
@@ -247,7 +232,8 @@ test('viewer consumes cache leases for reduced thumbnails, prefetches directiona
   assert.match(prefetchSource, /for \(const lease of leases\) lease\.release\(\)/)
   assert.match(stageSourcesSource, /if \(current\.url\)/)
   assert.match(stageSourcesSource, /thumbnailPath\(\{ id: file\.id, thumbnailVersion: presentation\.thumbnailVersion/)
-  assert.match(controllerSource, /mediaKey = `\$\{file\.id\}:\$\{file\.thumbnailVersion\}:\$\{presentation\?\.version \?\? ''\}`/)
+  assert.match(controllerSource, /mediaKey = `\$\{file\.id\}:\$\{file\.thumbnailVersion\}`/)
+  assert.match(viewerSource, /key=\{availability\.generation\}/)
   assert.match(viewerSource, /key=\{viewer\.mediaKey\}/)
   assert.match(prefetchSource, /directionalPrefetchIndices\(\{ index, count, direction \}\)/)
   assert.doesNotMatch(allSources.join('\n'), /requestThumbnail|URL\.createObjectURL|URL\.revokeObjectURL/)

@@ -1,5 +1,7 @@
 export default class Hls {
-  static DefaultConfig = { loader: class {} }
+  static DefaultConfig = { loader: class {}, fragLoadPolicy: { default: {
+    timeoutRetry: { maxNumRetry: 4 }, errorRetry: { maxNumRetry: 6 },
+  } } }
   static isSupported() { return true }
   static Events = { MANIFEST_PARSED: 'manifest', LEVEL_SWITCHED: 'switch', ERROR: 'error' }
   static ErrorTypes = { NETWORK_ERROR: 'network' }

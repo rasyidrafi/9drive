@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Direction } from './media-viewer-types'
 
 export function useViewerDirection(index: number, count: number) {
@@ -66,32 +66,4 @@ export function useChoose({ index, count, hasMore, autoLoad, loadMore, select, r
     if (autoLoad && count - index <= prefetchLookahead) loadMore?.()
   }, [index, count, autoLoad, loadMore])
   return { choose, move }
-}
-
-export function useRailCenter({
-  rail,
-  fileId,
-  count,
-  index,
-  editingNow,
-}: {
-  rail: RefObject<HTMLDivElement | null>
-  fileId: string
-  count: number
-  index: number
-  editingNow: boolean
-}) {
-  useLayoutEffect(() => {
-    const element = rail.current
-    if (!element) return
-    const center = () => {
-      const active = element.querySelector<HTMLElement>('[aria-current=true]')
-      if (active)
-        element.scrollLeft = active.offsetLeft - (element.clientWidth - active.offsetWidth) / 2
-    }
-    center()
-    const observer = new ResizeObserver(center)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [count, editingNow, fileId, index, rail])
 }

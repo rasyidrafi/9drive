@@ -1,9 +1,9 @@
-import { lazy, Suspense, useCallback, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import type { MediaViewerController } from './media-viewer-controller'
 import { DetectionOverlay, MediaImageLayer } from './media-viewer-stage-image'
 import { animationMime, type StageRuntime, useStageRuntime } from './media-viewer-stage-runtime'
 import { ambientHeight, ambientWidth, layerRanks } from './media-viewer-stage-state'
-import { SharedVideoPlayer } from './SharedVideoPlayer'
+import { loadVideoPlayer, SharedVideoPlayer } from './SharedVideoPlayer'
 import { ThumbnailWorkflow } from './ThumbnailWorkflow'
 
 const AnimationPlayer = lazy(async () => ({
@@ -25,6 +25,11 @@ export function MediaStage({
   checking: boolean
 }) {
   const runtime = useStageRuntime({ file: viewer.file, zoom: viewer.zoom, checking })
+  useEffect(() => {
+    if (!runtime.video) return
+    // WHY: Overlap code loading with access checks; lazy retries via the player boundary.
+    void loadVideoPlayer().catch(() => undefined)
+  }, [runtime.video])
   const edit = viewer.editingNow ? viewer.editing : undefined
   return (
     <>
@@ -116,13 +121,6 @@ function videoSources(runtime: StageRuntime, access: NonNullable<StageRuntime['s
   }
 }
 
-function videoNavigation(viewer: MediaViewerController) {
-  return {
-    onPrevious: viewer.index > 0 ? () => viewer.move(-1) : undefined,
-    onNext: !viewer.last || !!viewer.hasMore ? () => viewer.move(1) : undefined,
-  }
-}
-
 function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
   const { state, manifestSources, manifestState, retryManifest, accountId, refresh } = runtime
   const access = state.access
@@ -130,7 +128,6 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
   return (
     <SharedVideoPlayer
       {...videoSources(runtime, access)}
-      {...videoNavigation(viewer)}
       captureRef={viewer.captureRef}
       onThumbnailAction={viewer.editThumbnail}
       src={access.url}

@@ -50,26 +50,21 @@
 /* Keep the poster out of grid track sizing: a portrait image can otherwise
    expand the implicit row beyond the player before Video.js mounts. */
 .folio-video-loading img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; }
-.folio-video-preview-status { position: relative; padding: 8px 12px; border-radius: 6px; background: #101813eb; text-align: center; }
-.folio-video-tools {
-  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px;
-  flex: none; padding: 6px; background: var(--surface); color: var(--ink); font: 500 12px/1.4 var(--ui, sans-serif);
-}
-.folio-video-tools:empty { display: none; }
+.folio-video-preview-status { position: relative; padding: 8px 12px; border-radius: 6px; background: #101813eb; color: #f5f5f5; text-align: center; }
+.folio-video-preview-status button { display: block; margin: 8px auto 0; }
 .folio-video-native-surface { position: relative; flex: 1; min-height: 0; }
 .folio-video-native-surface video { display: block; }
 .folio-video-frame-overlay { position: absolute; pointer-events: none; z-index: 1; }
 .folio-video-media .media-time-slider { position: relative; }
 .folio-video-detection-timeline { position: relative; flex: none; height: 24px; margin-inline: 12px; }
 .media-time-slider .folio-video-detection-timeline { position: absolute; inset: 0; height: auto; margin: 0; pointer-events: none; }
-.folio-video-tools button:disabled, .folio-video-popup button:disabled { opacity: .5; cursor: default; }
-.folio-video-tools label { display: inline-flex; align-items: center; gap: 5px; }
+.folio-video-popup button:disabled { opacity: .5; cursor: default; }
 .folio-video :is(button, select, a) { cursor: pointer; }
-.folio-video-tools :is(button, select), .folio-video-message :is(button, a), .folio-video-drive button {
+.folio-video-preview-status button, .folio-video-message :is(button, a), .folio-video-drive button {
   min-height: 32px; padding: 4px 9px; border: 1px solid var(--edge); border-radius: 6px;
   background: var(--surface); color: var(--ink); font: inherit;
 }
-.folio-video-tools :is(button, select):hover, .folio-video-message :is(button, a):hover, .folio-video-drive button:hover { background: var(--inset); }
+.folio-video-preview-status button:hover, .folio-video-message :is(button, a):hover, .folio-video-drive button:hover { background: var(--inset); }
 .folio-video :is(button, select, a):focus-visible, .folio-video [data-focus] { outline: 2px solid var(--focus); outline-offset: 2px; }
 .folio-video-message {
   position: absolute; inset: 0; z-index: 5; display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
@@ -77,9 +72,9 @@
 }
 .folio-video-message p { flex-basis: 100%; }
 .folio-video-message a { text-decoration: none; }
-.folio-video-drive { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; height: 100%; padding-bottom: 6px; color: #f5f5f5; font-size: 12px; }
+.folio-video-drive { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; height: 100%; color: #f5f5f5; font-size: 12px; }
 .folio-video-drive iframe { width: 100%; flex: 1; min-height: 0; border: 0; }
-.folio-video-drive p { text-align: center; padding-inline: 8px; }
+.folio-video-drive-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 6px; text-align: center; }
 @media (prefers-reduced-motion: reduce) {
   .folio-video *, .folio-video *::before, .folio-video *::after { animation-duration: .01ms; transition-duration: .01ms; }
 }

@@ -1,10 +1,6 @@
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
-import { useRef } from 'react'
-import { filmstripIndices } from '@/lib/media-viewer'
-import { FileCover } from './FileCover'
 import { FileDetails } from './FileDetailsDrawer'
 import type { MediaViewerController } from './media-viewer-controller'
-import { useRailCenter } from './media-viewer-navigation'
 
 type ViewerProps = { viewer: MediaViewerController }
 
@@ -35,46 +31,6 @@ export function MediaViewerNav({ viewer }: ViewerProps) {
         <ChevronRight />
       </button>
     </>
-  )
-}
-
-export function MediaViewerRail({ viewer, pending = false }: ViewerProps & { pending?: boolean }) {
-  const strip = useRef<HTMLDivElement>(null)
-  useRailCenter({
-    rail: strip,
-    fileId: viewer.file.id,
-    count: viewer.count,
-    index: viewer.index,
-    editingNow: viewer.editingNow,
-  })
-  return (
-    <div className="media-rail" hidden={!pending && viewer.editingNow}>
-      {viewer.multiple && (
-        <div className="media-strip" ref={strip} role="group" aria-label="Media thumbnails">
-          {filmstripIndices({ index: viewer.index, count: viewer.count }).map((position) => {
-            if (pending) return <button type="button" key={position} disabled aria-hidden="true" aria-current={viewer.index === position} className="media-strip-placeholder" />
-            const thumb = viewer.availableAt ? viewer.availableAt(position) : viewer.fileAt(position)
-            if (!thumb) return null
-            return (
-              <button
-                type="button"
-                key={thumb.id}
-                title={thumb.name}
-                aria-label={`View ${thumb.name}`}
-                aria-current={viewer.index === position}
-                onClick={() => viewer.choose(position)}
-              >
-                <FileCover file={thumb} />
-              </button>
-            )
-          })}
-        </div>
-      )}
-      <span>
-        {viewer.index + 1} / {viewer.count}
-        {viewer.hasMore ? '+' : ''}
-      </span>
-    </div>
   )
 }
 

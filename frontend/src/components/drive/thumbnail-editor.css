@@ -1,7 +1,6 @@
 /* Editing reuses the preview grid and the File details column, without a second dialog. */
 .thumbnail-editor { display: contents; }
-.media-viewer[data-editing=true] .media-rail { display: none; }
-.media-viewer[data-editing=true] .media-stage { grid-row: 2 / 4; margin: 0; }
+.media-viewer[data-editing=true] .media-stage { grid-row: 2 / -1; margin: 0; }
 .media-viewer:has(.thumbnail-editor-frame) .media-stage { visibility: hidden; }
 .thumbnail-editor-workspace[hidden] { display: none; }
 .thumbnail-editor-skeleton { display: grid; gap: 8px; margin-bottom: 16px; }
@@ -11,7 +10,7 @@
 }
 .thumbnail-editor-workspace {
   grid-column: 1;
-  grid-row: 2 / 4;
+  grid-row: 2 / -1;
   min-width: 0;
   min-height: 0;
   position: relative;

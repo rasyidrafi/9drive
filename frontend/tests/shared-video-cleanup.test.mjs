@@ -3,7 +3,7 @@ import { onTestFinished, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-test('shared player saves position before clearing video resources on unmount', async () => {
+async function mountPlayer() {
   process.env.NODE_ENV = 'development'
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://drive.test/' })
   for (const key of ['window', 'document', 'HTMLElement']) globalThis[key] = dom.window[key]
@@ -19,7 +19,11 @@ test('shared player saves position before clearing video resources on unmount', 
     plugins: [{ name: 'cleanup-player', enforce: 'pre',
       resolveId(id, importer) { if (id === './VideoPlayer' && importer?.endsWith('/SharedVideoPlayer.tsx')) return '\0cleanup-player' },
       load(id) { if (id === '\0cleanup-player') return `import { createElement, useEffect, useRef } from 'react'
-        export default function Player() {
+        export default function Player({ title }) {
+          if (title === 'Broken') throw new Error('Test player unavailable')
+          return createElement(Cleanup)
+        }
+        function Cleanup() {
           const ref = useRef(null)
           useEffect(() => { const video = ref.current; return () => window.__playerCleanup.push('save:' + video.currentTime) }, [])
           return createElement('video', { ref, src: '/preview/token' })
@@ -30,13 +34,42 @@ test('shared player saves position before clearing video resources on unmount', 
   const { SharedVideoPlayer } = await vite.ssrLoadModule('/src/components/drive/SharedVideoPlayer.tsx')
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
-  onTestFinished(async () => { await vite.close(); dom.window.close() })
-  await act(async () => { root.render(createElement(SharedVideoPlayer, { src: '/preview/token', title: 'Video' })) })
-  for (let i = 0; i < 20 && !container.querySelector('video'); i++) await act(async () => new Promise(resolve => setTimeout(resolve, 5)))
+  let mounted = false
+  const unmount = async () => { if (mounted) await act(async () => root.unmount()); mounted = false }
+  onTestFinished(async () => { await unmount(); await vite.close(); dom.window.close() })
+  const render = async props => {
+    mounted = true
+    await act(async () => root.render(createElement(SharedVideoPlayer, { src: '/preview/token', title: 'Video', ...props })))
+    for (let i = 0; i < 20 && container.querySelector('.shared-video-loading'); i++) await act(async () => new Promise(resolve => setTimeout(resolve, 5)))
+  }
+  return { container, render, order, unmount }
+}
+
+test('shared player saves position before clearing video resources on unmount', async () => {
+  const { container, render, order, unmount } = await mountPlayer()
+  await render()
   const video = container.querySelector('video')
   assert.ok(video)
   video.currentTime = 37
-  await act(async () => root.unmount())
+  await unmount()
   assert.deepEqual(order, ['save:37', 'pause', 'load'])
   assert.equal(video.hasAttribute('src'), false)
+})
+
+test('shared player error fallback has no footer and cannot load unpublished media', async () => {
+  const { container, render } = await mountPlayer()
+  const originalError = console.error
+  console.error = () => {} // React reports errors caught by an error boundary.
+  try {
+    const props = { title: 'Broken', remux: 'preview.mp4' }
+    await render({ ...props, manifestState: 'pending' })
+    assert.match(container.querySelector('[role="status"]').textContent, /Video is preparing/)
+    assert.ok(container.querySelector('video, button, .folio-video-tools') === null)
+    await render({ ...props, manifestState: 'ready' })
+    assert.ok(container.querySelector('video')?.controls)
+    assert.equal(container.querySelector('video').getAttribute('src'), '/preview/token/preview.mp4')
+    assert.ok(container.querySelector('button, .folio-video-tools') === null)
+    await render({ ...props, manifestState: 'pending' })
+    assert.ok(container.querySelector('video, button, .folio-video-tools') === null)
+  } finally { console.error = originalError }
 })

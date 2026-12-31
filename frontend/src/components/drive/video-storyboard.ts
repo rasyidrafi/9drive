@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 
 import { readBrowserArtifact, type BrowserArtifact } from '@/lib/browser-artifact'
 import { webpDimensions } from '@/lib/thumbnail-webp'
@@ -54,16 +54,20 @@ async function checkedCues(base: string, signal: AbortSignal) {
   return rewriteStoryboard(await response.text(), base)
 }
 
-export function useStoryboard(url?: string, { playback, spriteGrant: sprite }: PreviewAssets = {}): string | undefined {
+type StoryboardSource = PreviewAssets & { nativeRef: RefObject<HTMLVideoElement | null>; sourceKey: string; url?: string }
+
+export function useStoryboard({ nativeRef, sourceKey, url, playback, spriteGrant: sprite }: StoryboardSource): string | undefined {
   const grid = playback?.grid
-  const [result, setResult] = useState<{ source: string; grid?: StoryboardGrid; blob: string }>()
+  const [result, setResult] = useState<Storyboard & { sourceKey: string; url: string; blob: string }>()
   useEffect(() => {
-    if (url === undefined || url === '') return
+    const video = nativeRef.current
+    if (!video || url === undefined || url === '') return
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), timeoutMs)
+    let timeout: ReturnType<typeof setTimeout> | undefined
     let image: string | undefined
     let blob: string | undefined
-    void (async () => {
+    const load = async () => {
+      timeout = setTimeout(() => controller.abort(), timeoutMs)
       try {
         const base = new URL(url, window.location.href).href
         const sheet = await spriteFor({ grid, sprite }, controller.signal).catch(() => undefined)
@@ -73,16 +77,31 @@ export function useStoryboard(url?: string, { playback, spriteGrant: sprite }: P
           await checkedCues(base, controller.signal)
         controller.signal.throwIfAborted()
         blob = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }))
-        setResult({ source: url, grid, blob })
+        setResult({ sourceKey, url, grid, sprite, blob })
       } catch { /* WHY: Storyboards are optional. */ }
       finally { clearTimeout(timeout) }
-    })()
+    }
+    const stopWaiting = () => {
+      video.removeEventListener('loadeddata', onFrame)
+      video.removeEventListener('canplay', onFrame)
+    }
+    const onFrame = () => {
+      if (video.readyState < video.HAVE_CURRENT_DATA) return
+      stopWaiting()
+      void load()
+    }
+    video.addEventListener('loadeddata', onFrame)
+    video.addEventListener('canplay', onFrame)
+    onFrame()
     return () => {
+      video.removeEventListener('loadeddata', onFrame)
+      video.removeEventListener('canplay', onFrame)
       controller.abort()
       clearTimeout(timeout)
       if (image !== undefined) URL.revokeObjectURL(image)
       if (blob !== undefined) URL.revokeObjectURL(blob)
     }
-  }, [url, grid, sprite])
-  return result && result.source === url && result.grid === grid ? result.blob : undefined
+  }, [nativeRef, sourceKey, url, grid, sprite])
+  return result && result.sourceKey === sourceKey && result.url === url && result.grid === grid && result.sprite === sprite
+    ? result.blob : undefined
 }

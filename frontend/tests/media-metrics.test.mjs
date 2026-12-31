@@ -150,6 +150,40 @@ test('native media and HLS quality/source switches are counted once', async () =
   h.stop()
 })
 
+test('HLS timing counts only recognized paths and never treats opaque transfers as cache hits', () => {
+  const h = setup(true)
+  const api = h.window[MEDIA_METRICS_GLOBAL]
+  const digest = 'a'.repeat(64)
+  const preview = 'https://secret.example/api/files/preview/private-token'
+  const bucket = 'https://secret.example/bucket/.9drive-private/processing/01234567-1234-1234-1234-0123456789ab'
+  const opaque = { initiatorType: 'fetch', startTime: 10, responseStart: 0, duration: 50, transferSize: 0, encodedBodySize: 0 }
+  h.perfInstances.find(observer => observer.options?.type === 'resource').emit([
+    { ...opaque, name: 'malformed' },
+    { ...opaque, name: `${preview}/segments/${digest}/1080/1`, responseStart: 25, transferSize: 400 },
+    { ...opaque, name: `${preview}/master.m3u8`, initiatorType: 'xmlhttprequest' },
+    { ...opaque, name: `${bucket}/1080p-init.mp4/${digest}?signature=secret` },
+    { ...opaque, name: `${bucket}/1080p-segment-0001.m4s/${digest}`, initiatorType: 'xmlhttprequest' },
+    { ...opaque, name: `${preview}/media.json?next=${preview}/master.m3u8` },
+    { ...opaque, name: `https://secret.example/1080p-segment-0001.m4s/${digest}` },
+    { ...opaque, name: `${bucket}/poster.webp/${digest}` },
+  ])
+  const { total, video, hlsControl, hlsAsset } = api.snapshot().resources
+  assert.equal(total.requests, 4)
+  assert.equal(video.requests, 4)
+  assert.equal(total.cached, 0)
+  assert.equal(hlsControl.requests, 2)
+  assert.equal(hlsControl.ttfb.mean, 15)
+  assert.equal(hlsControl.bytes, 400)
+  assert.equal(hlsAsset.duration.count, 2)
+  assert.equal(hlsAsset.ttfb.count, 0)
+  assert.equal(hlsAsset.bytes, 0)
+  assert.doesNotMatch(JSON.stringify(api.snapshot()), /secret|private-token|signature|01234567|a{64}|https?:/i)
+  api.reset()
+  assert.equal(api.snapshot().resources.hlsAsset.requests, 0)
+  assert.equal(api.snapshot().resources.hlsControl.requests, 0)
+  h.stop()
+})
+
 test('PerformanceObserver aggregates bytes/TTFB/long tasks and stop removes listeners and global', async () => {
   const h = setup(true)
   const video = h.document.createElement('video'); video.src = '/files/secret'; h.document.body.append(video); await tick()

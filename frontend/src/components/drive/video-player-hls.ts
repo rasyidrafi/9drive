@@ -1,10 +1,12 @@
 import { useEffect, useEffectEvent, type RefObject } from 'react'
 import type Hls from 'hls.js'
+import type { HlsConfig } from 'hls.js'
 import type { PlaybackIndex } from '@/lib/video-index'
 import type { PlaybackTier } from '@/lib/video-quality'
 import { fragmentLoader } from './video-fragment-loader'
 import { indexedPlaylists } from './video-playlist-index'
 import { playlistLoader } from './video-playlist-loader'
+import { startupSegmentReader } from './video-segment-window'
 import {
   fixedLevelIndex,
   hlsFatalError,
@@ -34,6 +36,19 @@ type AttachOptions = {
   fail: (code: number) => void
 }
 
+// WHY: A slow, progressing segment must have longer than a speculative preload.
+const indexedFragmentTimeoutMs = 24_000
+const indexedFragmentRetries = 1
+
+function indexedFragmentPolicy({ default: limits }: HlsConfig['fragLoadPolicy']): HlsConfig['fragLoadPolicy'] {
+  return { default: {
+    ...limits,
+    maxLoadTimeMs: indexedFragmentTimeoutMs,
+    timeoutRetry: limits.timeoutRetry && { ...limits.timeoutRetry, maxNumRetry: indexedFragmentRetries },
+    errorRetry: limits.errorRetry && { ...limits.errorRetry, maxNumRetry: indexedFragmentRetries },
+  } }
+}
+
 function attachHlsEngine({
   video,
   hlsRef,
@@ -43,27 +58,34 @@ function attachHlsEngine({
   startPosition,
   fail,
 }: AttachOptions): () => void {
-  let disposed = false
+  const lifetime = new AbortController()
+  const master = new URL(url, document.baseURI).href
+  const playlists = indexedPlaylists(master, playback)
+  const read = playlists && playback && startupSegmentReader(master, {
+    playback, height: getTier(), position: startPosition(), signal: lifetime.signal,
+  })
   let engine: Hls | undefined
   void import('hls.js')
     .then(({ default: Hls }) => {
-      if (disposed) return
+      if (lifetime.signal.aborted) return
       if (!Hls.isSupported()) {
+        lifetime.abort()
         fail(hlsNativeError)
         return
       }
-      const master = new URL(url, document.baseURI).href
-      const playlists = indexedPlaylists(master, playback)
       const loader = Hls.DefaultConfig.loader
       engine = new Hls({
         enableWorker: true,
         autoStartLoad: false,
         pLoader: playlistLoader(loader, playlists),
-        ...(playlists && playback && { fLoader: fragmentLoader(loader, { url: master, playback }) }),
+        ...(read && {
+          fLoader: fragmentLoader(loader, read),
+          fragLoadPolicy: indexedFragmentPolicy(Hls.DefaultConfig.fragLoadPolicy),
+        }),
       })
       hlsRef.current = engine
       engine.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (!engine || disposed) return
+        if (!engine || lifetime.signal.aborted) return
         const index = fixedLevelIndex(engine.levels, getTier())
         if (index < 0) { fail(hlsNativeError); return }
         engine.startLevel = index
@@ -71,20 +93,22 @@ function attachHlsEngine({
         engine.startLoad(startPosition())
       })
       engine.on(Hls.Events.LEVEL_SWITCHED, () => {
-        if (!disposed) video.dispatchEvent(new Event('quality-change'))
+        if (!lifetime.signal.aborted) video.dispatchEvent(new Event('quality-change'))
       })
       engine.on(Hls.Events.ERROR, (_event, data) => {
-        if (!disposed && data.fatal)
+        if (!lifetime.signal.aborted && data.fatal)
           fail(data.type === Hls.ErrorTypes.NETWORK_ERROR ? hlsNetworkError : hlsFatalError)
       })
       engine.loadSource(playlists ? master : url)
       engine.attachMedia(video)
     })
     .catch(() => {
-      if (!disposed) fail(hlsNativeError)
+      if (lifetime.signal.aborted) return
+      lifetime.abort()
+      fail(hlsNativeError)
     })
   return () => {
-    disposed = true
+    lifetime.abort()
     if (hlsRef.current === engine) hlsRef.current = null
     engine?.destroy()
   }

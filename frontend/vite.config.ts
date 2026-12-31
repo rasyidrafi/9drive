@@ -37,7 +37,7 @@ export default defineConfig(({ mode }) => ({
         globPatterns: ['**/*.{js,css,html,svg,ico,png,webp,woff2}'],
         // Streaming already needs a network. Do not download player chunks
         // on service-worker install for users who only browse images.
-        globIgnores: ['assets/{hls,MediaControls,VideoPlayer}-*'],
+        globIgnores: ['assets/{hls,hls.light,MediaControls,VideoPlayer}-*'],
         runtimeCaching: [],
         navigateFallbackDenylist: [
           /^\/(api|auth|connected-accounts|files|folders|health|invites|library|media-worker|provider-configs|public|ready|storage|system|uploads|worker)(\/|$)/,
@@ -47,6 +47,8 @@ export default defineConfig(({ mode }) => ({
   ],
   resolve: {
     alias: {
+      // WHY: Generated fMP4 uses a single H.264/AAC program; no alternate audio, DRM, or HLS subtitles.
+      'hls.js': 'hls.js/light',
       '@admin-extension': path.resolve(__dirname, mode === 'ai'
         ? './src/modules/ai/settings-machine-learning.tsx'
         : './src/admin-extension.ts'),

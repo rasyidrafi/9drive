@@ -276,7 +276,7 @@ test('a preview-only video keeps the original download separate from playback', 
 })
 
 test('places subtitle and settings controls in the player toolbar and restores focus on Escape', async () => {
-  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner', onPrevious() {}, onNext() {} })
+  await render({ src: '/preview/movie', title: 'Movie.mp4', accountId: 'owner' })
   assert.ok(![...container.querySelectorAll('.folio-video-popup button')].some(node => ['Previous', 'Next'].includes(node.textContent)))
   assert.equal(container.querySelectorAll('.folio-video-actions .media-button-icon').length, 2)
   assert.ok(container.querySelector('.folio-video-tools') === null)
@@ -501,14 +501,21 @@ test('uses fixed 1080p instead of a signed original; Original preserves playback
 })
 
 test('pending and failed previews hide playback controls even with a known signed original', async () => {
-  const props = { src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4' }
+  let retried = 0
+  const props = { src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4', onRetryPreview: () => retried++ }
   await render({ ...props, manifestState: 'pending' })
   assert.ok(video() === null)
   assert.match(document.body.textContent, /Video is preparing/)
+  assert.ok(container.querySelector('button, select, .folio-video-tools') === null)
   assert.ok(document.querySelector('[aria-label="Video quality"]') === null)
   await rerender({ ...props, manifestState: 'failed', hls: 'stale.m3u8', safeOriginal: true })
   assert.ok(video() === null)
   assert.match(document.body.textContent, /Video preparation failed/)
+  const retry = container.querySelector('.folio-video-screen .folio-video-preview-status button')
+  assert.equal(retry?.textContent, 'Check preview')
+  await act(async () => retry.click())
+  assert.equal(retried, 1)
+  assert.ok(container.querySelector('.folio-video-tools') === null)
   assert.ok(document.querySelector('[aria-label="Video quality"]') === null)
   await rerender({ ...props, manifestState: 'ready', remux: 'preview.mp4' })
   assert.equal(source(), '/preview/old/preview.mp4')
@@ -579,6 +586,7 @@ test('switches sources, isolates keyboard shortcuts, and offers manual Drive rec
   const driveFrame = container.querySelector('iframe')
   assert.equal(driveFrame.src, 'https://drive.google.com/file/d/abc/preview')
   assert.equal(driveFrame.getAttribute('sandbox'), 'allow-scripts allow-same-origin')
+  assert.ok(container.querySelector('.folio-video-tools') === null)
   await act(async () => [...container.querySelectorAll('button')].find(node => node.textContent === 'Play with 9Drive').click())
   await ready()
   assert.equal(video().currentTime, 65)
@@ -609,29 +617,28 @@ test('browser controls keep HLS playback when the enhanced controls fail', async
     assert.ok(video?.controls)
     assert.equal(source(), '/preview/a/hls/master.m3u8')
     assert.ok(video.engine)
-    await act(async () => container.querySelector('.folio-video-loop').click())
-    assert.equal(video.loop, true)
+    assert.ok(container.querySelector('button, select, .folio-video-tools') === null)
     await fail()
     assert.equal(source(), '/preview/a/hls/master.m3u8')
     assert.ok(container.querySelector('video').controls)
   } finally { console.error = originalError; window.__failSkin = false }
 })
 
-test('provides thumbnail actions in the native fallback without frame callback support', async () => {
+test('keeps header frame capture without adding a native fallback toolbar', async () => {
   window.__failSkin = true
   const originalError = console.error
   console.error = () => {}
   const calls = []
+  const captureRef = { current: null }
   try {
-    await render({ src: '/preview/a', title: 'a.mp4', onThumbnailAction: (...args) => calls.push(args) })
+    await render({ src: '/preview/a', title: 'a.mp4', captureRef, onThumbnailAction: (...args) => calls.push(args) })
     position(17.321, false)
+    Object.defineProperty(video(), 'readyState', { value: 2 })
     mockPause(video())
-    const actions = thumbnailButtons(container)
-    assert.equal(actions.length, 3)
-    await act(async () => actions[0].click())
-    await act(async () => actions[1].click())
+    assert.deepEqual(thumbnailButtons(container), [])
+    assert.equal(captureRef.current(), true)
     assert.equal(video().pauseCount, 1)
-    assert.deepEqual(calls, [['frame', { timestampMs: 17321, src: undefined }], ['position']])
+    assert.deepEqual(calls, [['frame', { timestampMs: 17321, src: undefined }]])
   } finally { console.error = originalError; window.__failSkin = false }
 })
 

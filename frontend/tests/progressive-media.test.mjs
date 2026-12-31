@@ -28,9 +28,11 @@ beforeAll(async () => {
     '@/lib/media-access': `export function requestPreviewAccess(id, { signal }) { return window.__media.access(id, signal) }`,
     '@/lib/save-download': `export function saveDownload(blob, name) { window.__media.saved = { blob, name } }`,
     '@/lib/media-manifest': `export function useMediaManifest() { return window.__media.manifest }
+      export function useVideoManifest() { return { manifest: window.__media.manifest, retry() {} } }
       export function useInitialVideoSources(url, m) { return url ? { url, hls: m.hls, remux: m.remux } : undefined }`,
     '@/lib/use-drive-listing': `export function useDriveListing() { return { data: window.__media.publicFile, pending: false, reload() {} } }`,
     './SharedVideoPlayer': `import { createElement } from 'react'
+      export async function loadVideoPlayer() { window.__media.playerLoads++ }
       export function SharedVideoPlayer(props) { window.__media.player = props; return createElement('div', { 'data-mock-player': true }) }`,
     '@/components/drive/SharedVideoPlayer': `import { createElement } from 'react'
       export function SharedVideoPlayer(props) { window.__media.player = props; return createElement('div', { 'data-mock-player': true }) }`,
@@ -56,7 +58,7 @@ beforeAll(async () => {
 
 function setup() {
   harness = {
-    leases: [], requests: [], availability: [], available: true, availabilityGate: undefined, manifest: { state: 'ready' }, player: undefined, warm: {},
+    leases: [], requests: [], availability: [], available: true, availabilityGate: undefined, manifest: { state: 'ready' }, player: undefined, playerLoads: 0, warm: {},
     lease(type, path, priority) {
       const result = Promise.withResolvers(), invalidation = Promise.withResolvers()
       const item = { type, path, priority, url: null, ready: result.promise, invalidated: invalidation.promise, released: false,
@@ -230,6 +232,20 @@ test('an old decode completing after navigation cannot paint the new item', asyn
     assert.ok(container.querySelector('img[src="blob:old"]') === null)
     assert.equal(container.querySelector('.media-stage').dataset.ready, 'false')
   } finally { dom.window.HTMLImageElement.prototype.decode = originalDecode }
+})
+
+test('private video UI code warms before availability without mounting a player', async () => {
+  setup()
+  harness.availabilityGate = Promise.withResolvers()
+  await act(async () => root.render(createElement(MediaViewer, props([video('v')]))))
+  assert.equal(harness.playerLoads, 1)
+  assert.deepEqual(harness.availability, ['/files/v/availability'])
+  assert.equal(harness.requests.length, 1)
+  assert.equal(harness.player, undefined)
+  await act(async () => harness.requests[0].resolve({ url: '/preview/v', version: 'revision' }))
+  assert.equal(harness.player, undefined)
+  await act(async () => harness.availabilityGate.resolve())
+  assert.equal(harness.player.src, '/preview/v')
 })
 
 test('private video receives a thumbnail poster, refresh and user/version scoped resume', async () => {

@@ -1,24 +1,36 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import './shared-video.css'
 import './video-player.css'
-import { hasText } from './video-player-utils'
+import { hasText, isVideoPreparing, resolveVideoAsset, sourceIsPlayable, videoPreparationStatus } from './video-player-utils'
 import type { VideoPlayerProps as SharedVideoProps } from './VideoPlayer'
 import { useVideoPoster } from './video-poster'
-import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
-import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
+import { useVideoFrameControls } from './video-player-frame-controls'
+import { useThumbnailActions } from './video-thumbnail'
 
-const VideoPlayer = lazy(() => import('./VideoPlayer'))
+export function loadVideoPlayer() {
+  return import('./VideoPlayer')
+}
+
+const VideoPlayer = lazy(loadVideoPlayer)
 
 function NativeFallback(props: SharedVideoProps) {
   const [original, setOriginal] = useState(false)
-  const { hls, remux, manifestState, safeOriginal } = props
+  const { hls, remux, manifestState, src } = props
+  const safeOriginal = manifestState === undefined || props.safeOriginal === true
+  const remuxUrl = resolveVideoAsset({ asset: remux, originalSrc: src, currentSrc: src })
+  if (!sourceIsPlayable({ manifestState, safeOriginal, hlsUrl: hls, remuxUrl })) {
+    return <div className="shared-video-notice"><div className="folio-video-preview-status">
+      <span role="status">{videoPreparationStatus(manifestState)}</span>
+      {!isVideoPreparing(manifestState) && props.onRetryPreview !== undefined && <button type="button" onClick={props.onRetryPreview}>Check preview</button>}
+    </div></div>
+  }
   if (original) return <NativePlayback {...props} />
-  if (hasText(remux)) return <NativePlayback {...props} src={remux} onRefresh={undefined} />
-  if (!hasText(hls) && (safeOriginal === true || manifestState === undefined)) return <NativePlayback {...props} />
-  return <div className="shared-video-fallback">
-    <p role="status">Unable to open the preview player.</p>
+  if (hasText(remuxUrl)) return <NativePlayback {...props} src={remuxUrl} onRefresh={undefined} />
+  if (!hasText(hls) && safeOriginal) return <NativePlayback {...props} />
+  return <div className="shared-video-notice"><div className="folio-video-preview-status">
+    <span role="status">Unable to open the preview player.</span>
     <button type="button" onClick={() => setOriginal(true)}>Play Original</button>
-  </div>
+  </div></div>
 }
 
 function NativePlayback({ src, poster, title, onRefresh, onThumbnailAction, captureRef }: SharedVideoProps) {
@@ -28,10 +40,9 @@ function NativePlayback({ src, poster, title, onRefresh, onThumbnailAction, capt
   const [attempt, setAttempt] = useState(0)
   const native = useRef<HTMLVideoElement>(null)
   const handledSeek = useRef<number | null>(null)
-  const [loop, setLoop] = useState(false)
   const sourceKey = JSON.stringify([url, attempt])
   const frames = useVideoFrameControls({ nativeRef: native, source: sourceKey, handled: handledSeek })
-  const thumbnailAction = useThumbnailActions(native, {
+  useThumbnailActions(native, {
     onAction: onThumbnailAction, sourceKey, captureRef,
   })
   async function retry() {
@@ -43,14 +54,9 @@ function NativePlayback({ src, poster, title, onRefresh, onThumbnailAction, capt
   }
   return <div className="shared-video-fallback">
     <div className="folio-video-native-surface">
-      <video ref={native} key={attempt} src={url} poster={poster} controls loop={loop} playsInline preload="metadata"
+      <video ref={native} key={attempt} src={url} poster={poster} controls playsInline preload="metadata"
         aria-label={title} onError={() => setFailed(true)} />
       {frames.overlay}
-    </div>
-    {frames.timeline}
-    <div className="folio-video-tools">
-      <LoopButton loop={loop} onToggle={() => setLoop(value => !value)} />
-      {thumbnailAction && thumbnailActionLabels.map(([action, label]) => <button key={action} type="button" onClick={() => thumbnailAction(action)}>{label}</button>)}
     </div>
     {failed && <div className="shared-video-error" role="alert">Unable to play this video. <button type="button" onClick={() => void retry()}>Retry</button></div>}
   </div>

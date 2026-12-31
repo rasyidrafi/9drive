@@ -26,7 +26,7 @@ No source within the 720p box gets HLS. Above that box, publishing the Compressi
 
 ## Storage and player behavior
 
-MP4 previews, playlists, and segments are ordinary private S3 objects managed by 9Drive. They do not appear as separate Drive files and never replace the active video. 9Drive authorizes the request and issues short-lived S3 access; the browser reads the media bytes from Filen S3, not through Ono.
+MP4 previews, playlists, and segments are ordinary private S3 objects managed by 9Drive. They do not appear as separate Drive files and never replace the active video. 9Drive authorizes the request and issues short-lived S3 access; the browser reads the media bytes from Filen S3, not through Ono. For private HLS, the player starts verified reads of the selected tier’s initialization file and starting segment while the HLS engine loads. After startup, the player can read one upcoming segment in parallel with the current request. Prefetch is bounded, reuses verified bytes, and abandons unused reads on a seek, tier change, or close. A failed demanded signed read can use the checked redirect for the same rendition. A slow transfer is not restarted just because its speculative deadline passed.
 
 ## Playback readiness
 

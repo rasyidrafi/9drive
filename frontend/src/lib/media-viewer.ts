@@ -1,19 +1,3 @@
-const DEFAULT_FILMSTRIP_LIMIT = 15
-
-export function filmstripIndices({
-  index,
-  count,
-  limit = DEFAULT_FILMSTRIP_LIMIT,
-}: {
-  index: number
-  count: number
-  limit?: number
-}) {
-  const size = Math.min(count, limit)
-  const start = Math.max(0, Math.min(count - size, index - Math.floor(size / 2)))
-  return Array.from({ length: size }, (_item, offset) => start + offset)
-}
-
 export function constrainPan({
   width,
   height,

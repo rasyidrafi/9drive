@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { MediaCompression } from './MediaCompression'
-import { MediaViewerDetails, MediaViewerNav, MediaViewerRail } from './media-viewer-chrome'
+import { MediaViewerDetails, MediaViewerNav } from './media-viewer-chrome'
 import { type MediaViewerController, useMediaViewerController } from './media-viewer-controller'
 import { MediaViewerHeader } from './media-viewer-header'
 import { MediaStage } from './media-viewer-stage'
@@ -67,6 +67,5 @@ function ViewerContent({ viewer, initialTimestampMs, checking }: { viewer: Media
             <MediaStage key={viewer.mediaKey} viewer={viewer} checking={checking} />
             {!checking && <MediaViewerDetails viewer={viewer} />}
           </TimedDetectionsProvider>
-          <MediaViewerRail key={checking ? 'checking' : 'ready'} viewer={viewer} pending={checking} />
       </MediaCompression>
 }
