@@ -98,8 +98,12 @@ function FeatureStatus({ row, entries, configured = true, summary, switchInside 
       </span> : configured ? summary ?? <Availability entries={entries} /> : <span className="ai-feature-status">Not configured</span>
 }
 
+function needsWorkerNotice({ row, entries, configured = true, switchInside }: DisclosureProps) {
+  return !switchInside && row.enabled && configured && entries?.length === 0
+}
+
 function FeatureHeader(props: DisclosureProps) {
-  const { row, editor, expanded, onToggle, entries, configured = true, switchInside } = props
+  const { row, editor, expanded, onToggle, switchInside } = props
   const [Icon, description] = taskDetails[row.task]
   return <div className="ai-feature-row">
     <button type="button" className={switchInside ? 'ai-feature-toggle col-span-full' : 'ai-feature-toggle'} aria-expanded={expanded} aria-controls={`ml-workers-${row.task}`} onClick={onToggle}>
@@ -107,7 +111,7 @@ function FeatureHeader(props: DisclosureProps) {
       <span className="min-w-0">
         <span className="block font-medium">{taskNames[row.task]}</span>
         <span className="storage-meta mt-0.5 block">
-          {switchInside ? description : row.enabled && configured && entries?.length === 0
+          {needsWorkerNotice(props)
             ? <span className="text-danger">No worker registered. Automatic processing won’t run.</span>
             : description}
         </span>
@@ -176,7 +180,7 @@ function SelectedProfileModel({ profile, entries }: { profile: AiProfile; entrie
     key: profile.id,
     label: profile.label,
     revision: profile.modelRevision,
-    details: `${profile.modelId} · ${profile.modelRevision} · ${profile.dimension} dimensions`,
+    details: { modelId: profile.modelId, dimension: profile.dimension },
     workers: new Map(entries?.map(entry => [entry.worker.id, entry])),
   }]} emptyMessage={entries === null ? undefined : 'No worker is registered for this model and revision.'} />
 }

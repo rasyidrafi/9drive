@@ -1,9 +1,8 @@
-import { ChevronDown, FileImage, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
-import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
 import './detail.css'
 import './settings-subtabs.css'
 
@@ -108,18 +107,6 @@ export function SettingsSubtabs<T extends string>({ label, value, items, href, o
   </nav>
 }
 
-export function SettingsFileThumbnail({ fileId }: { fileId: string }) {
-  return (
-    <span className="settings-file-thumbnail" aria-hidden="true">
-      <PrivateThumbnail
-        path={`/files/${encodeURIComponent(fileId)}/thumbnail`}
-        alt=""
-        fallback={<FileImage size={18} />}
-      />
-    </span>
-  )
-}
-
 export function SettingsJobCounts({ children }: { children: ReactNode }) {
   return (
     <details className="settings-job-counts">
@@ -129,42 +116,4 @@ export function SettingsJobCounts({ children }: { children: ReactNode }) {
   )
 }
 
-export function SettingsJobRow({
-  fileId,
-  file,
-  task,
-  status,
-  tone,
-  note,
-  children,
-}: {
-  fileId: string
-  file: string
-  task: string
-  status: string
-  tone?: string
-  note?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <li className="settings-job-row" data-file-id={fileId}>
-      <details>
-        <summary>
-          <span className="settings-job-file">
-            <SettingsFileThumbnail fileId={fileId} />
-            <span>
-              {file}
-              {Boolean(note) ? <small className="settings-job-notice">{note}</small> : note}
-            </span>
-          </span>
-          <span className="settings-job-task">{task}</span>
-          <span className="settings-job-status" data-status={tone}>
-            {status}
-          </span>
-          <ChevronDown size={16} aria-hidden="true" />
-        </summary>
-        <div className="settings-job-details">{children}</div>
-      </details>
-    </li>
-  )
-}
+export { SettingsJobRow } from './settings-job-row'

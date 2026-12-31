@@ -1,3 +1,4 @@
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { useJobRefresh } from './compression-job-refresh'
 import { Activity, useCallback, useState } from 'react'
 import { SettingsRefresh, SettingsSubtabs } from './detail'
@@ -9,7 +10,7 @@ import { CompressionBulkDialog, SelectedCompressionReview } from './compression-
 import { CompressionHistorySection } from './compression-history-section'
 import { useCompressionRetry } from './compression-jobs-retry'
 import { CompressionPolicyPanel } from './compression-policy-panel'
-import { CompressionReadError, CompressionSettingsLoading } from './compression-settings-loading'
+import { CompressionSettingsLoading } from './compression-settings-loading'
 import {
   type CompressionStatusFilter,
   type CompressionTaskFilter,
@@ -20,6 +21,7 @@ import {
   compressionTabForHash,
   compressionTabLabel,
   compressionTabs,
+  type CompressionTab,
 } from './navigation'
 import './compression-settings.css'
 
@@ -43,7 +45,7 @@ export function CompressionSettings() {
         onReselect={refreshDisabled ? undefined : refresh} items={compressionTabs.map(id => ({
           id, label: compressionTabLabel(id), count: id === 'review' ? data?.reviewCount : undefined,
         }))} />
-      <CompressionReadError error={error} hasData={Boolean(data)} reload={refresh} />
+      <RequestFailureNotice title="Couldn’t refresh compression" error={error} stale={data !== null} retrying={loading} onRetry={refresh} />
       {loading && !data && <CompressionSettingsLoading tab={state.tab} />}
       {data && <CompressionOwnerSections state={state} data={data} />}
       <CompressionBulkDialog bulk={bulk} readBlocked={readBlocked} />
@@ -59,14 +61,19 @@ export function CompressionSettings() {
   )
 }
 
-function useOwnerCompression() {
-  const tab = compressionTabForHash(useLocation().hash)
-  const [list, setList] = useState<'review' | 'history' | null>(null)
+function useCompressionListPage(tab: CompressionTab) {
+  const [list, setList] = useState<Exclude<CompressionTab, 'settings'> | null>(null)
   const [listPage, setListPage] = useState(1)
   if (tab !== 'settings' && list !== tab) {
     setList(tab)
     setListPage(1)
   }
+  return { list, listPage, setListPage, clearList: () => setList(null) }
+}
+
+function useOwnerCompression() {
+  const tab = compressionTabForHash(useLocation().hash)
+  const { list, listPage, setListPage, clearList } = useCompressionListPage(tab)
   const [status, setStatus] = useState<CompressionStatusFilter>('')
   const [task, setTask] = useState<CompressionTaskFilter>('')
   const [reviewJob, setReviewJob] = useState<CompressionJob | null>(null)
@@ -87,7 +94,7 @@ function useOwnerCompression() {
     setJobFeedback: retry.setJobFeedback,
   })
   function refresh() {
-    if (tab === 'settings') setList(null)
+    if (tab === 'settings') clearList()
     reload()
   }
   function changeStatus(next: CompressionStatusFilter) {

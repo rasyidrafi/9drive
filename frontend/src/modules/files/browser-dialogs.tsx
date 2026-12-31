@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -299,17 +300,16 @@ function BrowserInviteDialog({
             required
           />
         </label>
-        <label className="grid gap-2 text-sm font-semibold">
+        <label htmlFor="file-invite-role" className="grid gap-2 text-sm font-semibold">
           Role
-          <select
-            className="h-11 rounded-xl border border-slate-200 px-3 text-sm"
+          <Select width="full" id="file-invite-role"
             value={invites.role}
             disabled={invites.inviting}
             onChange={(event) => invites.patch({ role: event.target.value })}
           >
             <option value="viewer">Can view</option>
             <option value="editor">Can edit</option>
-          </select>
+          </Select>
         </label>
         <DialogAlert message={invites.message} />
         <div className="flex justify-end gap-3 pt-2">

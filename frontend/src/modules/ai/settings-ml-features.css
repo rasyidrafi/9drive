@@ -37,41 +37,21 @@
 .ai-profile-details > * + * { margin-top: 13px; }
 .ai-model-picker {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) min(44%, 17.5rem);
   align-items: center;
   gap: 16px;
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
 }
-.ai-model-picker select {
-  width: 100%; min-width: 0; height: 35px;
-  padding: 0 10px; border: 1px solid var(--edge); border-radius: 8px;
-  background-color: var(--surface); font-size: 13px; font-weight: 400; text-overflow: ellipsis;
-}
-.ai-model-picker select:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @container (max-width: 510px) {
   .ai-profile-details { margin-left: 0; padding: 12px; }
   .ai-model-picker { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .ai-profile-picker-control { max-width: none; }
-  .ai-profile-picker-note.text-danger { white-space: normal; }
 }
 
-.ai-embedding-profile-picker { align-items: start; }
-.ai-profile-picker { display: grid; gap: 6px; min-width: 0; }
-.ai-profile-picker-control { width: 100%; max-width: 280px; justify-self: end; min-width: 0; }
-.ai-profile-picker-note { margin: 0; font-size: 12px; font-weight: 400; color: var(--dim); overflow-wrap: anywhere; }
-.ai-profile-picker-note.text-danger { color: var(--danger); white-space: nowrap; }
-.ai-embedding-profile-trigger {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  width: 100%; min-height: 35px; padding: 6px 10px;
-  border: 1px solid var(--edge); border-radius: 8px;
-  background: var(--surface); text-align: left; font-weight: 400;
-}
-.ai-embedding-profile-trigger:disabled { opacity: .5; }
-@container (min-width: 511px) {
-  .ai-embedding-profile-picker > span { padding-top: 8px; }
-}
+.ai-profile-picker-copy { display: grid; gap: 2px; }
+.ai-profile-picker-note { margin: 0; font-size: 12px; font-weight: 400; color: var(--dim); }
+.ai-profile-picker-note[role=alert] { color: var(--danger); }
 
 .ai-feature-model-summary > span {
   border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px;

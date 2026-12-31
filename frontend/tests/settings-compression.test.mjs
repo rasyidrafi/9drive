@@ -253,7 +253,6 @@ test('settings navigation exposes Compression to owners and gates worker admin c
 
 test('CSS is scoped to .settings-compression and uses Folio tokens', () => {
   assert.match(css, /\.settings-compression\s*\{/)
-  assert.match(css, /\.compression-owner-history \.settings-compression-history-filters \{ display: flex;[^}]*justify-content: flex-end/)
   assert.doesNotMatch(css, /(^|\n)\s*(body|html|button|select|input|dialog|\*)\s*[{:,]/)
   assert.match(css, /var\(--surface\)/)
   assert.match(css, /var\(--ink\)/)

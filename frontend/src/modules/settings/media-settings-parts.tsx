@@ -1,9 +1,8 @@
 import { SettingsFormActions } from './detail'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { ProcessingSummarySkeleton } from './processing-storage-summary'
-import { Button } from '@/components/ui/button'
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { Bone, Lines, LoadingRegion } from '@/components/ui/skeleton'
-import { StorageNotice } from '@/modules/storage/storage-ui'
 import { formatMediaDate, type MediaOverview } from './media'
 
 const WORKER_SKELETON_LINES = 4
@@ -19,11 +18,7 @@ export function OverviewError({ error, data, loading, onRetry }: {
   loading: boolean
   onRetry: () => void
 }) {
-  if (error === '') return null
-  return <div className="storage-row">
-    <StorageNotice feedback={{ text: data ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
-    <Button type="button" variant="outline" size="sm" loading={loading} onClick={onRetry}>Retry</Button>
-  </div>
+  return <RequestFailureNotice title="Couldn’t refresh thumbnails" error={error} stale={data !== null} retrying={loading} onRetry={onRetry} />
 }
 
 export function WorkersLoading() {

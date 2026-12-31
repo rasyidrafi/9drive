@@ -1,0 +1,25 @@
+.connection-notice {
+  position: fixed;
+  inset-inline: 12px;
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 8px));
+  z-index: 90;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  max-width: 560px;
+  margin-inline: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-menu);
+}
+.connection-notice > svg { margin-top: 2px; }
+.connection-notice-message { min-width: 0; overflow-wrap: anywhere; }
+.connection-notice > button { align-self: center; }
+@media (max-width: 460px) {
+  .connection-notice { grid-template-columns: 18px minmax(0, 1fr); }
+  .connection-notice > button { grid-column: 2; justify-self: start; }
+}

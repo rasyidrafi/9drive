@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import { orderedWorkers, profilesFor, type ProfileWorker, type WorkerChoice } from '@/components/drive/compression-profiles'
 import { Button } from '@/components/ui/button'
@@ -26,10 +27,10 @@ export function WorkerPreferences({ workers, preferences, onChange, disabled }: 
               <div className="font-medium break-words">{index + 1}. {worker.name} <span className="storage-meta">{worker.paused ? 'Paused' : worker.online ? 'Online' : 'Offline'}</span></div>
               <p className="storage-meta">{selected?.description ?? 'Profile unavailable. Choose another profile.'}</p>
             </div>
-            <select aria-label={`Compression profile for ${worker.name}`} value={choice.profileId} onChange={event => onChange(choices.map(item => item === choice ? { ...item, profileId: event.target.value } : item))}>
+            <Select variant="sm" width="normal" aria-label={`Compression profile for ${worker.name}`} value={choice.profileId} onChange={event => onChange(choices.map(item => item === choice ? { ...item, profileId: event.target.value } : item))}>
               {!selected && <option value={choice.profileId} disabled>Unavailable</option>}
               {profiles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-            </select>
+            </Select>
             {rows.length > 1 && <div className="flex gap-1">
               <Button type="button" variant="outline" size="sm" aria-label={`Move ${worker.name} up`} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp size={15} /></Button>
               <Button type="button" variant="outline" size="sm" aria-label={`Move ${worker.name} down`} disabled={index === rows.length - 1} onClick={() => move(index, 1)}><ArrowDown size={15} /></Button>

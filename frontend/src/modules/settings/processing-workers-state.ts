@@ -124,7 +124,7 @@ export function useProcessingDashboard() {
   }, [active, reload])
 
   const loading = settled?.query !== query
-  const error = loading ? '' : settled.error
+  const error = settled?.error ?? ''
   const checkedAt = settled === null ? null : settled.checkedAt
   return {
     data,

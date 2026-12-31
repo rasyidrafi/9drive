@@ -1,29 +1,26 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Navigate, Outlet } from 'react-router'
 import { PageLoading } from '@/components/ui/page-loading'
-import { Button } from '@/components/ui/button'
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { restoreBrowserSession } from '@/lib/api'
 import { getAccessToken, getSessionId, onSessionChange } from '@/lib/auth'
 
 const hasAccessToken = () => (getAccessToken() ?? '') !== ''
 
 function RestoreSession({ sessionId }: { sessionId: string }) {
-  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [failedAttempt, setFailedAttempt] = useState<number | null>(null)
   useEffect(() => {
     let active = true
     void restoreBrowserSession(sessionId).catch(() => {
-      if (active) setFailed(true)
+      if (active) setFailedAttempt(attempt)
     })
     return () => { active = false }
-  }, [sessionId])
+  }, [sessionId, attempt])
 
-  if (!failed) return <PageLoading label="Restoring session" />
-  return (
-    <div role="alert" className="grid min-h-dvh place-content-center justify-items-center gap-4 text-center">
-      Could not restore your session.{' '}
-      <Button onClick={() => window.location.reload()}>Retry</Button>
-    </div>
-  )
+  if (failedAttempt === null) return <PageLoading label="Restoring session" />
+  return <RequestFailureNotice title="Couldn’t restore your session" error="Try again to reconnect to your account."
+    retrying={failedAttempt !== attempt} onRetry={() => setAttempt(value => value + 1)} />
 }
 
 export function ProtectedRoute() {

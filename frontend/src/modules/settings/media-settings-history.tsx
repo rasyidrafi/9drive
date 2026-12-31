@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronDown, ScanFace } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { ScanFace } from 'lucide-react'
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
-import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
-import { Bone, LoadingRegion } from '@/components/ui/skeleton'
 import { apiFetch, formatBytes } from '@/lib/api'
 import { acquirePeopleThumbnail } from '@/lib/thumbnail-cache'
 import { NumberedPager } from '@/modules/files/numbered-pagination'
@@ -29,9 +27,10 @@ import {
 import { MediaJobRow } from './media-settings-jobs-parts'
 import { mediaTaskLabel } from './media-settings-labels'
 import { TimeText } from './media-settings-parts'
+import { SettingsJobFilter, SettingsJobFilters, SettingsJobList, SettingsJobSection } from './settings-job-list'
+import { SettingsJobRow } from './settings-job-row'
 
 const REFRESH_INTERVAL_MS = 15_000
-const HISTORY_SKELETON_ROWS = [0, 1, 2]
 
 function useMediaHistory(active: boolean) {
   const [view, setView] = useState<'thumbnails' | 'faces'>('thumbnails')
@@ -69,7 +68,7 @@ function useMediaHistory(active: boolean) {
       try {
         if (view === 'thumbnails') {
           const jobsPage = await apiFetch<MediaHistoryPage>(
-            mediaJobsPath({ page, status: statusFilter || undefined, task: taskFilter || undefined }),
+            mediaJobsPath({ page, status: statusFilter, task: taskFilter }),
             { signal: controller.signal, cache: 'no-store' },
           )
           if (controller.signal.aborted) return
@@ -147,52 +146,38 @@ function useHistoryRetry({ data, loading, error, refresh }: {
 type HistoryRetry = ReturnType<typeof useHistoryRetry>
 
 function HistoryFilters({ history, busy }: { history: ReturnType<typeof useMediaHistory>; busy: boolean }) {
-  return <div className="settings-media-history-filters">
-    <label className="storage-field settings-media-filter">
-      <span className="sr-only">Thumbnail history view</span>
-      <select value={history.view} disabled={busy} onChange={event => history.changeView(event.target.value as 'thumbnails' | 'faces')}>
-        <option value="thumbnails">Thumbnails</option>
-        <option value="faces">Face thumbnails</option>
-      </select>
-    </label>
-    {history.view !== 'faces' && <label className="storage-field settings-media-filter">
-      <span className="sr-only">Type</span>
-      <select value={history.taskFilter} disabled={busy} onChange={event => history.changeTask(event.target.value as MediaTask | '')}>
+  return <SettingsJobFilters>
+    <SettingsJobFilter label="Thumbnail history view" value={history.view} disabled={busy}
+      onChange={event => history.changeView(event.target.value as 'thumbnails' | 'faces')}>
+      <option value="thumbnails">Thumbnails</option>
+      <option value="faces">Face thumbnails</option>
+    </SettingsJobFilter>
+    {history.view === 'thumbnails' && <>
+      <SettingsJobFilter label="Type" value={history.taskFilter} disabled={busy}
+        onChange={event => history.changeTask(event.target.value as MediaTask | '')}>
         <option value="">All types</option>
         {mediaTasks.map(task => <option key={task} value={task}>{mediaTaskLabel(task)}</option>)}
-      </select>
-    </label>}
-    {history.view !== 'faces' && <label className="storage-field settings-media-filter">
-      <span className="sr-only">Status</span>
-      <select value={history.statusFilter} disabled={busy} onChange={event => history.changeStatus(event.target.value as MediaJobStatus | '')}>
+      </SettingsJobFilter>
+      <SettingsJobFilter label="Status" value={history.statusFilter} disabled={busy}
+        onChange={event => history.changeStatus(event.target.value as MediaJobStatus | '')}>
         <option value="">All statuses</option>
         {mediaJobStatuses.map(status => <option key={status} value={status}>{jobStatusLabel(status)}</option>)}
-      </select>
-    </label>}
-  </div>
+      </SettingsJobFilter>
+    </>}
+  </SettingsJobFilters>
 }
 
-function HistoryList({ data, loading, filtered, retry }: {
+function ThumbnailHistoryList({ data, loading, filtered, retry }: {
   data: MediaHistoryPage | null
   loading: boolean
   filtered: boolean
   retry: HistoryRetry
 }) {
-  if (loading && data === null) {
-    return <LoadingRegion label="Loading thumbnail history…" className="storage-stack">
-      {HISTORY_SKELETON_ROWS.map(row => <Bone key={row} w="100%" h={52} />)}
-    </LoadingRegion>
-  }
-  if (data === null || data.jobs.length > 0) {
-    if (data === null) return null
-    return <ul aria-label="Thumbnail jobs">
-      {data.jobs.map(job => <MediaJobRow key={job.id} job={job} retry={retry} />)}
-    </ul>
-  }
-  return <CompactEmptyState
-    illustration="jobs"
-    title={filtered ? 'No thumbnail jobs match these filters' : 'No thumbnail jobs yet'}
-    description={filtered ? 'Try a different type or status.' : 'Thumbnail jobs will appear here as previews are generated.'}
+  return <SettingsJobList items={data?.jobs ?? null} pending={loading} label="Thumbnail jobs" loadingLabel="Loading thumbnail history…"
+    renderRow={job => <MediaJobRow key={job.id} job={job} retry={retry} />}
+    empty={<CompactEmptyState illustration="jobs"
+      title={filtered ? 'No thumbnail jobs match these filters' : 'No thumbnail jobs yet'}
+      description={filtered ? 'Try a different type or status.' : 'Thumbnail jobs will appear here as previews are generated.'} />}
   />
 }
 
@@ -202,58 +187,31 @@ function faceCropPath(faceId: string) {
 }
 
 function FaceThumbnailRow({ row }: { row: FaceThumbnail }) {
-  return <li className="settings-job-row" data-face-id={row.faceId}>
-    <details>
-      <summary>
-        <span className="settings-job-file">
-          <span className="settings-file-thumbnail" aria-hidden="true">
-            <PrivateThumbnail path={faceCropPath(row.faceId)} alt="" acquire={acquirePeopleThumbnail} fallback={<ScanFace size={18} />} />
-          </span>
-          <span>
-            {row.personName ?? 'Unnamed face'}
-            <small className="settings-job-notice">{row.fileName}</small>
-          </span>
-        </span>
-        <span className="settings-job-task">Face thumbnail</span>
-        <span className="settings-job-status" data-status="completed">{jobStatusLabel('completed')}</span>
-        <ChevronDown size={16} aria-hidden="true" />
-      </summary>
-      <div className="settings-job-details">
-        <dl className="settings-media-job-meta">
-          <div><dt>Size</dt><dd>{formatBytes(row.sizeBytes)}</dd></div>
-          <div><dt>Completed</dt><dd><TimeText value={row.completedAt} fallback="—" /></dd></div>
-        </dl>
-      </div>
-    </details>
-  </li>
+  return <SettingsJobRow faceId={row.faceId} file={row.personName ?? 'Unnamed face'} note={row.fileName}
+    task="Face thumbnail" status={jobStatusLabel('completed')} tone="completed"
+    thumbnail={<span className="settings-file-thumbnail" aria-hidden="true">
+      <PrivateThumbnail path={faceCropPath(row.faceId)} alt="" acquire={acquirePeopleThumbnail} fallback={<ScanFace size={18} />} />
+    </span>}>
+    <dl className="settings-media-job-meta">
+      <div><dt>Size</dt><dd>{formatBytes(row.sizeBytes)}</dd></div>
+      <div><dt>Completed</dt><dd><TimeText value={row.completedAt} fallback="—" /></dd></div>
+    </dl>
+  </SettingsJobRow>
 }
 
-function FaceThumbnails({ faces }: { faces: FaceThumbnailsPage | null }) {
+function FaceThumbnails({ faces, loading }: { faces: FaceThumbnailsPage | null; loading: boolean }) {
   return <div className="storage-stack">
-    {faces === null
-      ? <LoadingRegion label="Loading face thumbnails…"><Bone w="100%" h={52} /></LoadingRegion>
-      : faces.thumbnails.length === 0
-        ? <CompactEmptyState illustration="indexing" title="No face thumbnails yet" description="Face thumbnails will appear here as People grouping generates them." />
-        : <ul aria-label="Recent face thumbnails">
-            {faces.thumbnails.map(row => <FaceThumbnailRow key={row.faceId} row={row} />)}
-          </ul>}
+    <SettingsJobList items={faces?.thumbnails ?? null} pending={loading} label="Recent face thumbnails" loadingLabel="Loading face thumbnails…"
+      renderRow={row => <FaceThumbnailRow key={row.faceId} row={row} />}
+      empty={<CompactEmptyState illustration="indexing" title="No face thumbnails yet"
+        description="Face thumbnails will appear here as People grouping generates them." />} />
     {faces !== null && faces.total > faces.thumbnails.length && <p className="storage-meta">Showing {faces.thumbnails.length} of {faces.total.toLocaleString()} face thumbnails.</p>}
-  </div>
-}
-
-function HistoryLoadError({ error, loading, stale, onRetry }: {
-  error: string; loading: boolean; stale: boolean; onRetry: () => void
-}) {
-  if (error === '') return null
-  return <div className="storage-row">
-    <StorageNotice feedback={{ text: stale ? `${error} Showing the last known values — changes are paused until a refresh succeeds.` : error, error: true }} />
-    <Button type="button" variant="outline" size="sm" loading={loading} onClick={onRetry}>Retry</Button>
   </div>
 }
 
 export function MediaHistory({ active }: { active: boolean }) {
   const history = useMediaHistory(active)
-  const { data, faces, loading, error, page } = history
+  const { data, faces, loading, error } = history
   const retry = useHistoryRetry({ data, loading, error, refresh: history.refresh })
 
   function goToPage(target: number) {
@@ -262,35 +220,25 @@ export function MediaHistory({ active }: { active: boolean }) {
     document.getElementById('media-history-title')?.focus()
   }
 
-  return <section className="storage-stack" aria-labelledby="media-history-title">
-    <SettingsSectionHeader id="media-history-title" tabIndex={-1} title="Thumbnail history" wrap>
-      <HistoryFilters history={history} busy={retry.busy} />
-    </SettingsSectionHeader>
-    <HistoryLoadError error={error} loading={loading}
-      stale={Boolean(history.view === 'thumbnails' ? data : faces)} onRetry={history.refresh} />
-    {history.view === 'thumbnails' ? <>
-    <HistoryList data={data} loading={loading} filtered={Boolean(history.taskFilter || history.statusFilter)} retry={retry} />
+  const showThumbnails = history.view === 'thumbnails'
+  const { visiblePage, pagerLabel, pageSize } = showThumbnails
+    ? { visiblePage: data, pagerLabel: 'Thumbnail history pages', pageSize: mediaHistoryPageSize }
+    : { visiblePage: faces, pagerLabel: 'Face thumbnail pages', pageSize: faceThumbnailsPageSize }
+  return <SettingsJobSection id="media-history-title" title="Thumbnail history" filters={<HistoryFilters history={history} busy={retry.busy} />}>
+    {active && <RequestFailureNotice title="Couldn’t refresh thumbnail history" error={error} retrying={loading}
+      stale={visiblePage !== null} onRetry={history.refresh} />}
+    {showThumbnails
+      ? <ThumbnailHistoryList data={data} loading={loading} filtered={Boolean(history.taskFilter || history.statusFilter)} retry={retry} />
+      : <FaceThumbnails faces={faces} loading={loading} />}
     <NumberedPager
-      page={page}
-      total={data?.total ?? 0}
+      page={visiblePage?.page}
+      total={visiblePage?.total ?? 0}
       pending={loading}
       disabled={retry.busy}
-      label="Thumbnail history pages"
-      pageSize={mediaHistoryPageSize}
+      label={pagerLabel}
+      pageSize={pageSize}
       onNavigatePage={goToPage}
     />
-    <StorageNotice feedback={retry.feedback} />
-    </> : (faces !== null || loading) && <>
-      <FaceThumbnails faces={faces} />
-      <NumberedPager
-        page={faces?.page ?? page}
-        total={faces?.total ?? 0}
-        pending={loading}
-        disabled={loading}
-        label="Face thumbnail pages"
-        pageSize={faceThumbnailsPageSize}
-        onNavigatePage={goToPage}
-      />
-    </>}
-  </section>
+    {showThumbnails && <StorageNotice feedback={retry.feedback} />}
+  </SettingsJobSection>
 }

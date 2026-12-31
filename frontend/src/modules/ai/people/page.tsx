@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { ArrowLeft, Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { PageHeader } from '@/components/drive/PageHeader'
@@ -202,19 +203,19 @@ function PeopleModelFilters({ data, busy }: { data: PeopleCollections; busy: boo
   const unknown = nav.profileId !== undefined && !profiles.items.some(item => item.id === nav.profileId)
   return <div className="my-3 flex flex-wrap items-center gap-3">
     <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Face model filters">
-    {nav.view === 'people' && <label className="flex items-center gap-2 text-sm">Group by
-      <select className="rounded-md border border-line bg-surface p-2" value={nav.mode} disabled={busy} onChange={event => changeMode(event.target.value)}>
+    {nav.view === 'people' && <label htmlFor="people-group-mode" className="flex items-center gap-2 text-sm">Group by
+      <Select variant="sm" width="fit" id="people-group-mode" value={nav.mode} disabled={busy} onChange={event => changeMode(event.target.value)}>
         <option value="unified">All people</option>
         <option value="byProfile" disabled={first === undefined && nav.profileId === undefined}>Per model</option>
-      </select>
+      </Select>
     </label>}
-    <label className="flex items-center gap-2 text-sm">Face model
-      <select className="rounded-md border border-line bg-surface p-2" value={nav.profileId ?? ''} disabled={busy}
+    <label htmlFor="people-face-model" className="flex items-center gap-2 text-sm">Face model
+      <Select variant="sm" id="people-face-model" value={nav.profileId ?? ''} disabled={busy}
         onChange={event => nav.setScope({ mode: nav.mode, profileId: event.target.value === '' ? undefined : event.target.value })}>
         {(nav.mode === 'unified' || nav.view !== 'people') && <option value="">All models</option>}
         {unknown && <option value={nav.profileId}>Selected model</option>}
         {profiles.items.map(profile => <option key={profile.id} value={profile.id}>{profileLabel(profile)}</option>)}
-      </select>
+      </Select>
     </label>
     {profiles.failed && <Button type="button" variant="outline" size="sm" onClick={profiles.retry}>Retry loading models</Button>}
     </div>
@@ -304,9 +305,9 @@ function PhotoViewer({ fileIds, fileId, facesByFile, selectedIds, onSelect, onTo
         <div className="mt-4">
           <h3 className="mb-2 text-sm font-semibold">Faces in this photo</h3>
           {profiles.length > 1 && <label className="mb-2 flex items-center gap-2 text-sm">Face model
-            <select className="rounded-md border border-line bg-surface p-2" value={profile} onChange={event => setSelectedProfile(event.target.value)}>
+            <Select variant="sm" value={profile} onChange={event => setSelectedProfile(event.target.value)}>
               {profiles.map(id => <option key={id} value={id}>{labelFor(id)}</option>)}
-            </select>
+            </Select>
           </label>}
           <PhotoViewerFaceList faces={visibleFaces} selectedIds={selectedIds} onToggleFace={onToggleFace} />
         </div>

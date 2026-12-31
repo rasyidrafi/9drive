@@ -76,7 +76,7 @@ function useCompressionResults(query: Query, failureMessage: string) {
     })
   }
   const visible = data ? { ...data, ...(current?.page ?? { jobs: [], nextCursor: null }) } : null
-  return { data: visible, setData, loading, error: loading ? '' : current.error, append }
+  return { data: visible, setData, loading, error: current?.error ?? '', append }
 }
 
 export function useCompressionOverview({

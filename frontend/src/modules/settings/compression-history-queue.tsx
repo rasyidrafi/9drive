@@ -4,8 +4,8 @@ import type { CompressionJob } from './compression'
 import type { useCompressionBulk } from './compression-history-bulk'
 import { compressionJobLabel } from './compression-job-model'
 import { compressionSavings, relativeExpiry, reviewBytes } from './compression-review-model'
-import { CompressionReviewLoading } from './compression-settings-loading'
-import { SettingsFileThumbnail } from './detail'
+import { SettingsJobList } from './settings-job-list'
+import { SettingsFileThumbnail, SettingsJobFile, SettingsJobSummary } from './settings-job-row'
 
 type QueueProps = {
   jobs: CompressionJob[]
@@ -27,32 +27,14 @@ export function CompressionReviewQueue({
   error: string
   clearFeedback: () => void
 }) {
-  if (!jobs.length) return <EmptyReviewQueue loading={loading} error={error} />
-  const blocked = Boolean(bulk.bulkAction)
-  return (
-    <>
-      {bulk.visibleReviewIds.length > 0 && (
-        <CompressionBulkControls
-          bulk={bulk}
-          disabled={readBlocked || blocked}
-          clearFeedback={clearFeedback}
-        />
-      )}
-      <div aria-label="Copies awaiting review">
-        {jobs
-          .filter((job) => job.status === 'review')
-          .map((job) => (
-            <CompressionReviewRow
-              key={job.id}
-              job={job}
-              bulk={bulk}
-              readBlocked={readBlocked}
-              openReview={openReview}
-            />
-          ))}
-      </div>
-    </>
-  )
+  const items = jobs.filter(job => job.status === 'review')
+  const blocked = readBlocked || Boolean(bulk.bulkAction)
+  return <SettingsJobList items={items.length === 0 && (loading || error !== '') ? null : items} pending={loading}
+    label="Copies awaiting review" loadingLabel="Loading copies awaiting review…" layout="review"
+    header={<CompressionBulkControls bulk={bulk} disabled={blocked} clearFeedback={clearFeedback} />}
+    renderRow={job => <CompressionReviewRow key={job.id} job={job} bulk={bulk} readBlocked={readBlocked} openReview={openReview} />}
+    empty={<CompactEmptyState illustration="jobs" title="Nothing to review"
+      description="Compressed copies awaiting approval appear here for seven days." />} />
 }
 
 function CompressionBulkControls({
@@ -100,57 +82,29 @@ function CompressionReviewRow({
   const label = compressionJobLabel(job)
   const selected = bulk.selection.has(job.id)
   const disabled = readBlocked || Boolean(bulk.bulkAction)
-  return (
-    <div className="settings-review-row" data-selected={selected}>
-      <input
-        type="checkbox"
-        aria-label={`Select ${label}`}
-        checked={selected}
-        disabled={Boolean(bulk.bulkAction)}
-        onChange={(event) => bulk.toggleReviewJob(job.id, event.target.checked)}
-      />
-      <button
-        type="button"
-        className="settings-review-file"
-        disabled={disabled}
-        onClick={() => openReview(job)}
-      >
-        <SettingsFileThumbnail fileId={job.fileId} />
-        <span>
+  return <li className="settings-job-row" data-selected={selected}>
+    <SettingsJobSummary
+      selection={<input type="checkbox" aria-label={`Select ${label}`} checked={selected} disabled={Boolean(bulk.bulkAction)}
+        onChange={event => bulk.toggleReviewJob(job.id, event.target.checked)} />}
+      file={<button type="button" className="settings-review-file" disabled={disabled} onClick={() => openReview(job)}>
+        <SettingsJobFile thumbnail={<SettingsFileThumbnail fileId={job.fileId} />}
+          note={<CompressionReviewFileNote job={job} />}>
           {label}
-          {job.partialFrames != null && <small>Incomplete output · {job.partialFrames} verified frames</small>}
-          <small>
-            {reviewBytes(job.originalBytes)} → {job.outputBytes !== null && job.outputBytes !== '' ? reviewBytes(job.outputBytes) : '—'}
-          </small>
-        </span>
-      </button>
-      <CompressionReviewSizes job={job} />
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        aria-label={`Review ${label}`}
-        disabled={disabled}
-        onClick={() => openReview(job)}
-      >
-        Review
-      </Button>
-    </div>
-  )
+        </SettingsJobFile>
+      </button>}
+      status={<CompressionReviewSizes job={job} />}
+      action={<Button type="button" size="sm" variant="outline" aria-label={`Review ${label}`}
+        disabled={disabled} onClick={() => openReview(job)}>Review</Button>}
+    />
+  </li>
 }
 
-function EmptyReviewQueue({ loading, error }: { loading: boolean; error: string }) {
-  if (loading) return <CompressionReviewLoading />
-  if (error) return null
-  return (
-    <div className="compression-empty-review">
-    <CompactEmptyState
-      illustration="jobs"
-      title="Nothing to review"
-      description="Compressed copies awaiting approval appear here for seven days."
-    />
-    </div>
-  )
+function CompressionReviewFileNote({ job }: { job: CompressionJob }) {
+  const output = job.outputBytes !== null && job.outputBytes !== '' ? reviewBytes(job.outputBytes) : '—'
+  return <>
+    {job.partialFrames != null && <>Incomplete output · {job.partialFrames} verified frames<br /></>}
+    {reviewBytes(job.originalBytes)} → {output}
+  </>
 }
 
 function CompressionBulkButtons({

@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, MemoryRouter, AdminExtension, SettingsAdministration
 let root, container, calls, policy
-let stopWatchingThumbnailSession, originalBroadcastChannel, hadBroadcastChannel
+let restoreThumbnailSession
 const tasks = ['image.classification', 'image.embedding', 'image.object_detection', 'image.ocr', 'image.caption', 'face.analysis']
 const modelNames = ['Classifier', 'Embedding', 'Detector', 'OCR', 'Captioner', 'Face model']
 const faceModel = { modelId: 'nine-drive/yunet-edgeface-s-gamma', modelRevision: 'yunet23mar-edgeface-s-gamma-v2' }
@@ -35,10 +35,8 @@ beforeAll(async () => {
 afterEach(async () => {
   if (root) await act(async () => root.unmount())
   root = undefined; container?.remove()
-  stopWatchingThumbnailSession?.(); stopWatchingThumbnailSession = undefined
-  if (hadBroadcastChannel) globalThis.BroadcastChannel = originalBroadcastChannel
-  else delete globalThis.BroadcastChannel
-  originalBroadcastChannel = undefined; hadBroadcastChannel = undefined
+  restoreThumbnailSession?.()
+  restoreThumbnailSession = undefined
 })
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
@@ -321,7 +319,10 @@ for (const videoEnabled of [false, true]) test(`automatic face analysis uses the
   assert.ok(faceRow.querySelector('select, input[maxlength="96"]') === null)
   const faceModelCard = faceRow.querySelector('[role="region"][aria-label="Face analysis models and workers"]')
   assert.ok(faceModelCard)
-  assert.ok(faceModelCard.textContent.includes(faceModel.modelRevision))
+  const modelDetails = faceModelCard.querySelector('p[title]')
+  assert.equal(modelDetails.title, `${faceModel.modelId} · ${faceModel.modelRevision} · 512 dimensions`)
+  assert.equal(modelDetails.querySelector('.truncate').textContent, `${faceModel.modelId} · ${faceModel.modelRevision}`)
+  assert.equal(modelDetails.querySelector('.shrink-0').textContent.trim(), '· 512 dimensions')
   assert.equal(faceRow.querySelectorAll('input[type="checkbox"]').length, 1)
   assert.equal(faceRow.textContent.includes('sampled video frames'), videoEnabled)
   await act(async () => button('Save automatic processing').click())
@@ -348,8 +349,20 @@ test('face profile dropdown distinguishes an external profile from an analysis-o
   await act(async () => faceSwitch.click())
   assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
   const trigger = embeddingPicker(row)
+  assert.equal(trigger.dataset.variant, 'sm')
+  assert.equal(trigger.dataset.width, 'full')
+  assert.equal(trigger.querySelector('.folio-dropdown-value').textContent, trigger.title)
+  const label = document.getElementById(trigger.getAttribute('aria-labelledby').split(' ')[0])
+  const note = profileNote(row)
+  assert.equal(label.textContent, 'Default profile')
+  assert.ok(label.nextElementSibling === note)
+  assert.ok(label.parentElement.nextElementSibling === trigger.parentElement)
+  assert.equal(trigger.getAttribute('aria-describedby'), note.id)
   await act(async () => trigger.click())
-  assert.match(embeddingOption(trigger, 'face-a').textContent, /1 worker registered/)
+  const selectedOption = embeddingOption(trigger, 'face-a')
+  assert.match(selectedOption.textContent, /1 worker registered/)
+  assert.deepEqual([...selectedOption.querySelectorAll('.folio-dropdown-value')].map(span => span.textContent), ['face-a', faceModel.modelRevision])
+  assert.equal(selectedOption.title, `face-a · ${faceModel.modelRevision}`)
   assert.match(embeddingOption(trigger, 'SFace').textContent, /Analysis only.*No workers/)
   await chooseEmbedding(row, 'face-a')
   assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
@@ -357,7 +370,7 @@ test('face profile dropdown distinguishes an external profile from an analysis-o
   assert.match(trigger.textContent, /SFace/)
   assert.match(row.textContent, /do not appear in People/)
   assert.match(profileNote(row).textContent, /No worker registered\. Automatic processing won’t run\./)
-  assert.ok(profileNote(row).classList.contains('text-danger'))
+  assert.equal(profileNote(row).getAttribute('role'), 'alert')
   assert.ok(row.querySelector('button[aria-expanded] .text-danger') === null)
 })
 
@@ -416,7 +429,7 @@ test('embedding disclosure matches exact catalog grants when switching default',
   assert.match(modelCard.textContent, /0 workers/)
   assert.match(modelCard.textContent, /No worker is registered for this model and revision/)
   assert.match(profileNote(row).textContent, /No worker registered\. Automatic processing won’t run\./)
-  assert.ok(profileNote(row).classList.contains('text-danger'))
+  assert.equal(profileNote(row).getAttribute('role'), 'alert')
   assert.doesNotMatch(row.textContent, /Applies to new uploads\. Existing albums/)
   assert.ok(header.querySelector('.text-danger') === null)
 })
@@ -463,7 +476,7 @@ test('legacy opted-out policies stay off until an individual feature is enabled 
   await act(async () => row.querySelector('button[aria-expanded]').click())
   assert.equal(embeddingPicker(row).disabled, false)
   assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
-  assert.ok(!profileNote(row).classList.contains('text-danger'))
+  assert.equal(profileNote(row).hasAttribute('role'), false)
   assert.equal(row.querySelectorAll('.ai-profile-picker-note').length, 1)
   await act(async () => embed.click())
   assert.ok(!save.disabled && !reset.disabled)
@@ -758,10 +771,12 @@ test('Processing uses the same content and section header layout across primary 
       createElement(SettingsAdministration, { active: 'processing', onGoogleAvailability() {} }))))
     const tabs = container.querySelector('nav[aria-label="Processing"]')
     const cases = [
-      ['Thumbnails', 'Automatic thumbnail generation'], ['Compression', 'New uploads & imports'],
-      ['AI features', 'AI features'], ['Index & people', 'Similarity indexing'],
+      ['Thumbnails', 'Automatic thumbnail generation', ['Thumbnails']],
+      ['Compression', 'New uploads & imports', ['Compression']],
+      ['AI features', 'AI features', ['AI features']],
+      ['Index & people', 'Similarity indexing', []],
     ]
-    for (const [tab, title] of cases) {
+    for (const [tab, title, subtabs] of cases) {
       await act(async () => [...tabs.querySelectorAll('a')].find(link => link.textContent === tab).click())
       const [content, ...others] = [...container.querySelectorAll('.processing-tab-content')].filter(node => !node.hidden)
       assert.equal(others.length, 0, tab)
@@ -773,7 +788,7 @@ test('Processing uses the same content and section header layout across primary 
         const row = header.nextElementSibling.querySelector('.policy-row.policy-row-flat')
         assert.ok(row, `${tab} should start with the shared flat policy row directly below the heading`)
       }
-      assert.equal(visible('.settings-subtabs').length, tab === 'Compression' || tab === 'AI features' ? 1 : 0)
+      assert.deepEqual(visible('.settings-subtabs').map(nav => nav.getAttribute('aria-label')), subtabs, tab)
     }
   } finally {
     globalThis.fetch = originalFetch
@@ -1429,20 +1444,37 @@ test('video markers only seek verified faces and never persist across a file swi
 
 test('ignoring and restoring one sampled face preserves other rows and clears stale labels', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
-  const { watchThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
+  const { peopleInvalidatedEvent, watchThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-session.ts')
+  const { setAuthSession, clearAuthSession } = await vite.ssrLoadModule('/src/lib/auth.ts')
   const task = 'face.analysis'
   const requests = []
   const broadcasts = []
+  const expectedBroadcasts = [Promise.withResolvers(), Promise.withResolvers()]
   const channels = []
   const pendingResults = []
-  hadBroadcastChannel = Object.hasOwn(globalThis, 'BroadcastChannel')
-  originalBroadcastChannel = globalThis.BroadcastChannel
+  const originalBroadcastChannel = Object.getOwnPropertyDescriptor(globalThis, 'BroadcastChannel')
+  let stopWatching
+  restoreThumbnailSession = () => {
+    stopWatching?.()
+    clearAuthSession()
+    if (originalBroadcastChannel) Object.defineProperty(globalThis, 'BroadcastChannel', originalBroadcastChannel)
+    else delete globalThis.BroadcastChannel
+  }
   globalThis.BroadcastChannel = class {
     constructor(name) { this.name = name; channels.push(this) }
-    postMessage(message) { broadcasts.push(message) }
+    postMessage(message) {
+      const count = broadcasts.push(message)
+      expectedBroadcasts[count - 1]?.resolve(message)
+    }
     close() {}
   }
-  stopWatchingThumbnailSession = watchThumbnailSession()
+  setAuthSession({ accessToken: 'mock-access', sessionId: 'face-edit-test', user: { id: 'owner' } })
+  stopWatching = watchThumbnailSession()
+  const receive = message => act(async () => {
+    const delivered = new Promise(resolve => window.addEventListener(peopleInvalidatedEvent, resolve, { once: true }))
+    channels[0].onmessage({ data: message })
+    await delivered
+  })
   let ignored = false
   let changed = false
   let revision = 7
@@ -1486,14 +1518,18 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   assert.doesNotMatch(row(1).textContent, /Unnamed face/)
   assert.ok(row(1).querySelector('[aria-label="Ignored face"]'))
   assert.deepEqual(boxes, [])
-  assert.deepEqual(broadcasts, ['people-changed'])
+  const ignoredMessage = await expectedBroadcasts[0].promise
+  assert.equal(ignoredMessage.type, 'people-sealed')
+  assert.equal(broadcasts.length, 1)
   await clickRow(1, 'Restore')
   assert.match(document.querySelector('dialog').textContent, /Only this face in the selected frame will return to Unassigned.*previous assignment will not be restored/)
   assert.equal(requests.length, 1)
   await act(async () => [...document.querySelectorAll('dialog button')].find(control => control.textContent === 'Restore face').click())
   assert.match(row(0).textContent, /Ada/)
   assert.match(row(1).textContent, /Unnamed face.*Assign Face/)
-  assert.deepEqual(broadcasts, ['people-changed', 'people-changed'])
+  const restoredMessage = await expectedBroadcasts[1].promise
+  assert.equal(restoredMessage.type, 'people-sealed')
+  assert.equal(broadcasts.length, 2)
   assert.deepEqual(requests, [
     { id: 'track', revision: 7, frameIndex: 1, action: { type: 'ignore' } },
     { id: 'sample', revision: 8, frameIndex: 1, action: { type: 'restore' } },
@@ -1501,12 +1537,12 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   await clickRow(1, 'Assign Face')
   assert.ok(document.querySelector('dialog'))
   deferResults = true
-  await act(async () => channels[0].onmessage({ data: 'people-changed' }))
+  await receive(ignoredMessage)
   assert.equal(pendingResults.length, 1)
   assert.ok(document.querySelector('dialog') === null)
   ignored = true
   revision++
-  await act(async () => channels[0].onmessage({ data: 'people-changed' }))
+  await receive(restoredMessage)
   assert.equal(pendingResults.length, 2)
   await act(async () => pendingResults[1].resolve(pendingResults[1].response))
   assert.match(row(1).textContent, /Ignored faceRestore/)

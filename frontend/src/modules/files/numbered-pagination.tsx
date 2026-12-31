@@ -68,10 +68,9 @@ export function NumberedFilesPager({ requestedPage, page, total, pending, onNavi
     })
   }
 
-  const current = page ?? requestedPage
   return (
     <NumberedPager
-      page={current}
+      page={page}
       total={total}
       pending={pending}
       label={label}
@@ -81,8 +80,20 @@ export function NumberedFilesPager({ requestedPage, page, total, pending, onNavi
   )
 }
 
+function formatPageSummary({ page, total, pageSize, pages }: {
+  page: number | undefined
+  total: number
+  pageSize: number
+  pages: number
+}) {
+  if (page === undefined || total === 0) return ''
+  const from = (page - 1) * pageSize + 1
+  const to = Math.min(total, page * pageSize)
+  return `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()} · Page ${page} of ${pages}`
+}
+
 export function NumberedPager({ page, total, pending, onNavigatePage, label, pageSize, disabled = false }: {
-  page: number
+  page: number | undefined
   total: number
   pending: boolean
   onNavigatePage: (page: number) => void
@@ -91,18 +102,19 @@ export function NumberedPager({ page, total, pending, onNavigatePage, label, pag
   disabled?: boolean
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize))
-  if (!pending && total === 0) return null
-  const from = (page - 1) * pageSize + 1
-  const to = Math.min(total, page * pageSize)
+  const summary = formatPageSummary({ page, total, pageSize, pages })
+  if (!pending && summary === '') return null
+  const current = page ?? 1
+  const navigationDisabled = disabled || pending
   return (
-    <nav aria-label={label} className="mt-6 flex flex-wrap items-center justify-between gap-3">
-      <Button variant="outline" size="sm" disabled={disabled || pending || page <= 1} onClick={() => onNavigatePage(page - 1)}>
+    <nav aria-label={label} aria-busy={pending || undefined} className="mt-6 flex flex-wrap items-center justify-between gap-3">
+      <Button variant="outline" size="sm" disabled={navigationDisabled || current <= 1} onClick={() => onNavigatePage(current - 1)}>
         <ChevronLeft size={16} aria-hidden="true" /> Previous
       </Button>
       <span role="status" className="text-sm text-dim tabular-nums">
-        {pending ? `Loading page ${page}…` : `${from.toLocaleString()}–${to.toLocaleString()} of ${total.toLocaleString()} · Page ${page} of ${pages}`}
+        {summary}
       </span>
-      <Button variant="outline" size="sm" disabled={disabled || pending || page >= pages} onClick={() => onNavigatePage(page + 1)}>
+      <Button variant="outline" size="sm" disabled={navigationDisabled || current >= pages} onClick={() => onNavigatePage(current + 1)}>
         Next <ChevronRight size={16} aria-hidden="true" />
       </Button>
     </nav>

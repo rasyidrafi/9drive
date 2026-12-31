@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check } from 'lucide-react'
+import { SelectTrigger } from '@/components/ui/select'
 import type { AiProfile } from './machine-learning'
 
 type ProfileOption = {
@@ -26,8 +27,26 @@ type SelectProps = {
   blockedLabel: string | null
   disabled: boolean
   onSelect: (id: string | null) => void
-  note?: string
+  note: string
   warning?: string
+}
+
+function ProfileOptionButton({ profile, count, selected, onChoose, onKeyDown }: ProfileOption & {
+  selected: boolean
+  onChoose: () => void
+  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+}) {
+  const analysisOnly = profile.task === 'face.analysis' && profile.peoplePolicy === null
+  return <button type="button" aria-pressed={selected} title={`${profile.label} · ${profile.modelRevision}`} className={`${optionStyle} ${selected ? 'bg-selected' : ''}`}
+    onClick={onChoose} onKeyDown={onKeyDown}>
+    <span className="min-w-0">
+      <span className="folio-dropdown-value">{profile.label}</span>
+      <span className="folio-dropdown-value text-[11px] font-normal text-dim">{profile.modelRevision}</span>
+      {analysisOnly && <span className="block text-[11px] font-normal text-dim">Analysis only</span>}
+    </span>
+    <RegisteredWorkers count={count} />
+    {selected && <Check size={14} className="text-accent" aria-hidden="true" />}
+  </button>
 }
 
 export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onSelect, note, warning }: SelectProps) {
@@ -54,33 +73,27 @@ export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onS
     close()
   }
 
-  return <div className="ai-model-picker ai-embedding-profile-picker">
-    <span id={`${id}-label`}>Default profile</span>
-    <div className="ai-profile-picker">
-      <div className="ai-profile-picker-control relative min-w-0" onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
-      }}>
-      <button ref={trigger} type="button" disabled={disabled} className="ai-embedding-profile-trigger"
-        aria-labelledby={`${id}-label ${id}-value`} aria-expanded={expanded} aria-controls={`${id}-options`}
-        onClick={() => setOpen(!open)} onKeyDown={dismiss}>
-        <span id={`${id}-value`}>{value}</span><ChevronDown size={15} aria-hidden="true" className="shrink-0 text-dim" />
-      </button>
+  const descriptionId = `${id}-description`
+  return <div className="ai-model-picker">
+    <div className="ai-profile-picker-copy">
+      <span id={`${id}-label`}>Default profile</span>
+      <p id={descriptionId} className="ai-profile-picker-note" role={warning === undefined ? undefined : 'alert'}>{warning ?? note}</p>
+    </div>
+    <div className="ai-profile-picker-control relative min-w-0" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}>
+      <SelectTrigger ref={trigger} variant="sm" width="full" disabled={disabled} className="ai-embedding-profile-trigger"
+        value={value} valueId={`${id}-value`} aria-labelledby={`${id}-label ${id}-value`} aria-describedby={descriptionId}
+        aria-expanded={expanded} aria-controls={`${id}-options`} onClick={() => setOpen(!open)} onKeyDown={dismiss} />
       <ul id={`${id}-options`} aria-labelledby={`${id}-label`} hidden={!expanded} className="absolute inset-x-0 top-full z-10 mt-1.5 max-h-72 overflow-y-auto rounded-[14px] border border-line bg-surface p-1.5 shadow-[var(--shadow-menu)]">
         <li><button type="button" aria-pressed={selectedId === null} className={`${optionStyle} ${selectedId === null ? 'bg-selected' : ''}`}
           onClick={() => choose(null)} onKeyDown={dismiss}>
           <span className="col-span-2">{placeholder}</span>{selectedId === null && <Check size={14} className="text-accent" aria-hidden="true" />}
         </button></li>
-        {options.map(({ profile, count }) => <li key={profile.id}>
-          <button type="button" aria-pressed={selectedId === profile.id} className={`${optionStyle} ${selectedId === profile.id ? 'bg-selected' : ''}`}
-            onClick={() => choose(profile.id)} onKeyDown={dismiss}>
-            <span className="min-w-0"><span className="block">{profile.label}</span><span className="block text-[11px] font-normal text-dim">{profile.modelRevision}{profile.task === 'face.analysis' && profile.peoplePolicy === null && ' · Analysis only'}</span></span>
-            <RegisteredWorkers count={count} />
-            {selectedId === profile.id && <Check size={14} className="text-accent" aria-hidden="true" />}
-          </button>
+        {options.map(option => <li key={option.profile.id}>
+          <ProfileOptionButton {...option} selected={selectedId === option.profile.id} onChoose={() => choose(option.profile.id)} onKeyDown={dismiss} />
         </li>)}
       </ul>
-      </div>
-      {warning !== undefined ? <p className="ai-profile-picker-note text-danger" role="alert">{warning}</p> : note !== undefined ? <p className="ai-profile-picker-note">{note}</p> : null}
     </div>
   </div>
 }

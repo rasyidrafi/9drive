@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { AlbumLoading } from './GalleryLoading'
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { useLayoutCount } from '@/components/ui/layout-counts'
@@ -129,7 +130,7 @@ function SelectionControls({ allStarred, fileIds, busy, toggleStarred, uid, bulk
         {allStarred ? 'Unfavorite' : 'Favorite'}
       </Button>
       <label className="gallery-actions-sr" htmlFor={`${uid}-bulk-album`}>Album for selected items</label>
-      <select
+      <Select variant="sm"
         id={`${uid}-bulk-album`}
         className="gallery-actions-select"
         aria-label="Album for selected items"
@@ -141,7 +142,7 @@ function SelectionControls({ allStarred, fileIds, busy, toggleStarred, uid, bulk
         {albums.map((album) => (
           <option key={album.id} value={album.id}>{galleryAlbumLabel(album)}</option>
         ))}
-      </select>
+      </Select>
       <Button type="button" variant="outline" size="sm" disabled={albumActionsDisabled} loading={busy === 'add-to-album'} onClick={() => void changeAlbumFiles('add')}>
         <FolderPlus size={15} aria-hidden="true" />Add to album
       </Button>

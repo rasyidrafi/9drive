@@ -2,6 +2,7 @@ import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { RegisterWorkerButton } from './register-worker-button'
 import { Button } from '@/components/ui/button'
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { Dialog } from '@/components/ui/dialog'
 import { Lines, LoadingRegion } from '@/components/ui/skeleton'
 import { formatDate } from '@/lib/api'
@@ -52,7 +53,7 @@ export function ProcessingWorkersDashboard() {
   return (
     <PanelContent><div className="storage-stack settings-processing-workers">
       <SettingsRefresh scope="workers-all" onClick={reload} disabled={loading} busy={loading} />
-      <ProcessingDashboardReadError error={error} hasData={data !== null} reload={reload} />
+      <RequestFailureNotice title="Couldn’t refresh workers" error={error} stale={data !== null} retrying={loading} onRetry={reload} />
       {loading && data === null && <ProcessingDashboardLoading />}
       {data !== null && (
         <>
@@ -113,29 +114,6 @@ function ExternalReadiness({ readiness }: { readiness: WorkerReadiness | null })
         </ul>}
       </>}
     </section>
-  )
-}
-
-function ProcessingDashboardReadError({
-  error,
-  hasData,
-  reload,
-}: {
-  error: string
-  hasData: boolean
-  reload: () => void
-}) {
-  if (error === '') return null
-  const text = hasData
-    ? `${error} Showing the last known values — changes are paused until a refresh succeeds.`
-    : error
-  return (
-    <div className="storage-row">
-      <StorageNotice feedback={{ text, error: true }} />
-      <Button type="button" variant="outline" size="sm" onClick={reload}>
-        Retry
-      </Button>
-    </div>
   )
 }
 

@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -135,10 +136,10 @@ function JobActionDialog({ actions }: { actions: JobActionsState }) {
 
 function ProfileFilter({ profiles, value, change }: { profiles: readonly AiProfile[]; value: string; change: (id: string) => void }) {
   return <label className="storage-field"><span className="sr-only">Profile</span>
-    <select value={value} onChange={event => change(event.target.value)}>
+    <Select variant="sm" value={value} onChange={event => change(event.target.value)}>
       <option value="">All profiles</option>
       {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label} · {profile.modelRevision}</option>)}
-    </select>
+    </Select>
   </label>
 }
 
@@ -160,10 +161,10 @@ export function ImageJobsPanel({ snapshot, videoEnabled, profiles }: { snapshot:
       <div className="flex min-w-0 flex-wrap gap-2">
       {profiles.length > 0 && <ProfileFilter profiles={profiles} value={profileFilter} change={setProfileFilter} />}
       <label className="storage-field"><span className="sr-only">Status</span>
-        <select value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
+        <Select variant="sm" width="fit" value={statusFilter} disabled={loading} onChange={event => setStatusFilter(event.target.value as AiJobStatusFilter)}>
           <option value="">All statuses</option>
           {jobStatuses.map(status => <option key={status} value={status}>{jobStatusLabel(status)}</option>)}
-        </select>
+        </Select>
       </label>
       </div>
     </SettingsSectionHeader>

@@ -1,3 +1,5 @@
+import { Select } from '@/components/ui/select'
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { SettingsFormActions } from './detail'
 import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
@@ -22,7 +24,6 @@ import {
   useCompressionRoutingEditor,
   type useCompressionRouting,
 } from './compression-routing-state'
-import { CompressionReadError } from './compression-settings-loading'
 
 type RoutingController = ReturnType<typeof useCompressionRouting>
 
@@ -47,11 +48,8 @@ export function CompressionRoutingSection({
           Choose which workers can take queued jobs. Jobs already running are not moved.
         </p>
       </div>
-      <CompressionReadError
-        error={routing.error}
-        hasData={routing.data !== null}
-        reload={routing.reload}
-      />
+      <RequestFailureNotice title="Couldn’t refresh compression routing" error={routing.error}
+        stale={routing.data !== null} retrying={routing.loading} onRetry={routing.reload} />
       {routing.loading && routing.data === null && (
         <LoadingRegion label="Loading compression routing…" className="storage-stack">
           <Lines width="72%" />
@@ -146,7 +144,7 @@ function CompressionRoutingTaskField({
       <div className="storage-stack">
         <label className="storage-field" htmlFor={ids.mode}>
           {label} routing
-          <select
+          <Select width="full"
             id={ids.mode}
             value={rule.mode}
             disabled={disabled}
@@ -160,7 +158,7 @@ function CompressionRoutingTaskField({
                 {choice.label}
               </option>
             ))}
-          </select>
+          </Select>
           <span className="storage-meta" id={ids.modeHelp}>
             {compressionRoutingDescription(rule.mode)}
           </span>
@@ -205,7 +203,7 @@ function CompressionRoutingWorkerField({
   return (
     <label className="storage-field" htmlFor={id}>
       {compressionTaskLabel(task)} external worker
-      <select
+      <Select width="full"
         id={id}
         value={selectedWorkerId}
         disabled={disabled}
@@ -221,7 +219,7 @@ function CompressionRoutingWorkerField({
             {option.name}
           </option>
         ))}
-      </select>
+      </Select>
       {availableCount === 0 && (
         <span className="storage-meta">
           No external worker is registered for this task.

@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { SettingsFormActions } from '@/modules/settings/detail'
 import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Button } from '@/components/ui/button'
@@ -149,7 +150,7 @@ function AiRoutingTaskField({
       <div className="storage-stack">
         <label className="storage-field" htmlFor={ids.mode}>
           {label} routing
-          <select
+          <Select width="full"
             id={ids.mode}
             value={rule.mode}
             disabled={disabled}
@@ -161,7 +162,7 @@ function AiRoutingTaskField({
                 {choice.label}
               </option>
             ))}
-          </select>
+          </Select>
           <span className="storage-meta" id={ids.modeHelp}>
             {aiRoutingDescription(rule.mode)}
           </span>
@@ -206,7 +207,7 @@ function AiRoutingWorkerField({
   return (
     <label className="storage-field" htmlFor={id}>
       {taskName(task)} worker
-      <select
+      <Select width="full"
         id={id}
         value={selectedWorkerId}
         disabled={disabled}
@@ -222,7 +223,7 @@ function AiRoutingWorkerField({
             {option.name}
           </option>
         ))}
-      </select>
+      </Select>
       {availableCount === 0 && (
         <span className="storage-meta">No worker is registered for this task.</span>
       )}

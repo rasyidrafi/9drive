@@ -168,6 +168,25 @@ test('cold private navigation verifies the stored session before showing private
   router.dispose()
 })
 
+test('failed session restoration offers the connection overlay and retries without reloading', async () => {
+  localStorage.setItem('9drive.sessionId', session.sessionId)
+  const retried = Promise.withResolvers()
+  const fetch = spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 502 }))
+    .mockImplementation(() => retried.promise)
+  const router = await render('/all-files')
+  const overlay = () => document.querySelector('aside.connection-notice')
+  assert.match(overlay().textContent, /Couldn’t restore your session/)
+  assert.doesNotMatch(document.body.textContent, /Private files/)
+  await act(async () => overlay().querySelector('button').click())
+  assert.ok(overlay().querySelector('button').disabled)
+  assert.deepEqual(fetch.mock.calls.map(([url]) => url), ['/api/auth/refresh', '/api/auth/refresh'])
+  await act(async () => retried.resolve(Response.json({ accessToken: 'restored' })))
+  assert.ok(overlay() === null)
+  assert.match(document.body.textContent, /Private files/)
+  router.dispose()
+})
+
 test('a stale session marker cannot open private routes', async () => {
   localStorage.setItem('9drive.sessionId', 'expired')
   spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 401 }))

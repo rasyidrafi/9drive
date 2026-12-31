@@ -42,9 +42,9 @@ test('edits are saved together only on explicit save', async () => {
   const mode = container.querySelector('select')
   await act(async () => { mode.value = 'replace'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
   assert.equal(calls.length, 0)
-  assert.match(container.textContent, /Verified files permanently replace originals/)
+  assert.match(container.textContent, /replaces the original, which is then deleted/)
   await act(async () => button('Save compression settings').click())
-  assert.deepEqual(calls[0], { ...initial, automatic: false, mode: 'replace' })
+  assert.deepEqual(calls[0], { ...initial, automatic: false, mode: 'replace', confirmDeleteOriginal: true })
 })
 
 test('invalid thresholds prevent saving until corrected', async () => {
@@ -88,6 +88,9 @@ test('profile choices stay with their workers when priority changes', async () =
   await act(async () => { pick.value = 'efficient'; pick.dispatchEvent(new Event('change', { bubbles: true })) })
   await act(async () => container.querySelector('[aria-label="Move B up"]').click())
   assert.equal(container.querySelector('.compression-worker-choice select').value, 'efficient')
+  const dropdowns = [...container.querySelectorAll('.policy-mode select, .compression-worker-choice select')]
+  assert.ok(dropdowns.length > 1)
+  assert.ok(dropdowns.every(select => select.dataset.variant === 'sm' && select.dataset.width === 'normal'))
   await act(async () => button('Save compression settings').click())
   assert.deepEqual(calls[0].preferences, [{ workerId: 'B', profileId: 'efficient' }, { workerId: 'A', profileId: 'default' }])
 })

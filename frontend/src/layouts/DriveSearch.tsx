@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { driveDateFieldValue, driveLocation } from '@/lib/drive-listing'
 import { useRef, useState, type FormEvent, type Ref } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
@@ -28,21 +29,21 @@ function SearchFilters({ params, accounts, onCancel }: Pick<Props, 'accounts'> &
         <strong>Advanced search</strong>
         <button type="submit" value="clear" formNoValidate>Clear filters</button>
       </div>
-      <label>File type
-        <select name="kind" defaultValue={params.get('kind') ?? ''}>
+      <label htmlFor="drive-search-kind">File type
+        <Select variant="sm" width="full" id="drive-search-kind" name="kind" defaultValue={params.get('kind') ?? ''}>
           <option value="">All types</option>
           <option value="image">Image</option>
           <option value="video">Video</option>
           <option value="pdf">PDF</option>
           <option value="doc">Document</option>
           <option value="archive">Archive</option>
-        </select>
+        </Select>
       </label>
-      <label>Connected account
-        <select name="accountId" defaultValue={params.get('accountId') ?? ''} key={accounts.length}>
+      <label htmlFor="drive-search-account">Connected account
+        <Select variant="sm" width="full" id="drive-search-account" name="accountId" defaultValue={params.get('accountId') ?? ''} key={accounts.length}>
           <option value="">All accounts</option>
           {accounts.map((account) => <option key={account.id} value={account.id}>{account.email} ({account.provider})</option>)}
-        </select>
+        </Select>
       </label>
       <div className="grid grid-cols-2 gap-3">
         <label>Min size (MB)<input type="number" min="0" step="any" name="minSize" defaultValue={sizeField(params, 'minSize')} /></label>

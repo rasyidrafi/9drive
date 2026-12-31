@@ -14,6 +14,7 @@ Light paper is the default. Respect `9drive:theme` before first paint. Dark mode
 - Headline: Source Serif 4, Georgia, serif; weight 500, 32px, line height 1.12, tracking −.035em. Mobile 25px. Use serif sparingly, never for tools or dense metadata.
 - UI: Geist Sans with system sans fallback, 14px. Section heading 16px semibold; file name 14px medium, metadata 12px, buttons 13px semibold. Self-host both variable fonts. File names truncate visually only; preserve the complete name for accessibility, details and downloads.
 - A 1px rule separates surfaces. Radius: 6px small options, 10px controls, 12px covers, 14px menus and dialogs. Pills are for search. Shadows are subtle contact shadows, except elevated menus (`--shadow-menu`). Use Lucide outline icons around 16–18px. No emoji as controls.
+- Use the shared [Select](frontend/src/components/ui/select.tsx) for dropdowns: `sm` (34px) for filters and compact settings, `lg` (40px) for form fields. Choose `fit` for content-sized controls, `normal` for equal-width controls, and `full` to fill a field or filter slot. Use the same variants on loading placeholders.
 
 ## Files and Gallery
 

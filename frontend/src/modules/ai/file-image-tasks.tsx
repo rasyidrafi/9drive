@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, Copy, RefreshCw, Tags, ScanText, Scan, ScanFace, Layers, Eye, EyeOff, Captions } from 'lucide-react'
 import { useToast } from '@/components/ui/toast'
@@ -228,11 +229,11 @@ function ResultPicker({ section, job, now, select }: {
   if (section.jobs.length < 2) return null
   return <label className="storage-field mb-2 pl-6">
     {taskName(section.task)} profile
-    <select value={job.id} onChange={event => select(event.target.value)}>
+    <Select variant="sm" width="full" value={job.id} onChange={event => select(event.target.value)}>
       {section.jobs.map(entry => <option key={entry.id} value={entry.id}>
         {publishedModelText(entry) ?? jobModelText(entry)} · {jobStatusText(entry, now)}
       </option>)}
-    </select>
+    </Select>
   </label>
 }
 

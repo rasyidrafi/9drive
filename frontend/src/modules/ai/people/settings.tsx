@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { ScanFace } from 'lucide-react'
 import { SettingsToggleRow } from '@/modules/settings/settings-toggle-row'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
@@ -139,13 +140,13 @@ function GroupingScopeField({ action, value, setValue, saving, scopes }: {
   }, [])
   return <div className="mb-3 grid gap-2">
     <label htmlFor={field} className="text-sm font-semibold">Grouping scope</label>
-    <select id={field} className="rounded-md border border-line bg-surface px-2 py-2" value={value} disabled={saving} onChange={event => setValue(event.target.value)}>
+    <Select width="full" id={field} value={value} disabled={saving} onChange={event => setValue(event.target.value)}>
       <option value="">Choose a scope</option>
       {profiles?.filter(profile => (scopes === undefined || scopes.some(scope => scope.profileId === profile.id)) &&
         profile.disposition !== 'erasing' && (action === 'reset' || profile.disposition === 'available')).map(profile =>
         <option key={profile.id} value={profile.id}>{profileLabel(profile)}</option>)}
       <option value="all">All models</option>
-    </select>
+    </Select>
     {failed && <p role="status" className="text-sm text-dim">Couldn’t load the model list. Close and reopen this dialog to try again.</p>}
     {action === 'reset' && value !== '' && value !== 'all' && <p className="text-sm text-dim">Only this model’s groups, links and corrections will be removed. Grouping stops for this model. Other models and saved face analysis remain.</p>}
   </div>

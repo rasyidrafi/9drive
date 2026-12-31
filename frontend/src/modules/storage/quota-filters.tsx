@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useState } from 'react'
 import { accountName, providerLabel, type ConnectedAccount } from './metrics'
 
@@ -18,12 +19,12 @@ export function QuotaFilters({ count, filters }: { count: number; filters: Retur
   return <details className="quota-filters">
     <summary>{chosenProvider !== '' || chosenAccount !== '' ? `Filtered · ${visibleAccounts.length} of ${count} accounts` : 'Filter accounts'}</summary>
     <div className="storage-controls">
-      <div className="storage-field"><label htmlFor="quota-provider">Provider</label><select id="quota-provider" value={chosenProvider} onChange={event => chooseProvider(event.target.value)}>
+      <div className="storage-field"><label htmlFor="quota-provider">Provider</label><Select variant="sm" width="full" id="quota-provider" value={chosenProvider} onChange={event => chooseProvider(event.target.value)}>
         <option value="">All providers</option>{providers.map(item => <option key={item} value={item}>{providerLabel(item)}</option>)}
-      </select></div>
-      <div className="storage-field"><label htmlFor="quota-account">Account</label><select id="quota-account" value={chosenAccount} onChange={event => setAccountId(event.target.value)}>
+      </Select></div>
+      <div className="storage-field"><label htmlFor="quota-account">Account</label><Select variant="sm" width="full" id="quota-account" value={chosenAccount} onChange={event => setAccountId(event.target.value)}>
         <option value="">All accounts</option>{providerAccounts.map(account => <option key={account.id} value={account.id}>{accountName(account)}{account.email !== accountName(account) ? ` · ${account.email}` : ''}</option>)}
-      </select></div>
+      </Select></div>
     </div>
   </details>
 }

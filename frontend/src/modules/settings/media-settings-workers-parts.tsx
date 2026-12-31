@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { SettingsFormActions } from './detail'
 import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import { Plus } from 'lucide-react'
@@ -27,11 +28,11 @@ function RoutingField({ workers, id, label, mode, helpId, disabled, warning, onC
   onChange: (mode: RoutingMode) => void
 }) {
   return <label className="storage-field" htmlFor={id}>{label}
-    <select id={id} value={mode} disabled={disabled} aria-describedby={helpId} onChange={(event) => onChange(event.target.value as RoutingMode)}>
+    <Select width="full" id={id} value={mode} disabled={disabled} aria-describedby={helpId} onChange={(event) => onChange(event.target.value as RoutingMode)}>
       {routingChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
       {mode.startsWith('worker:') && !workers.some(worker => mode === `worker:${worker.id}`) && <option disabled value={mode}>Unavailable worker</option>}
       {workers.map(worker => <option key={worker.id} value={`worker:${worker.id}`}>Only {worker.name}</option>)}
-    </select>
+    </Select>
     <span className="storage-meta" id={helpId}>{routingDescription(mode)}</span>
     {warning !== undefined && <span className="storage-meta">{warning}</span>}
   </label>

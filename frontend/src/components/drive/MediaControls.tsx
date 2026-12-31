@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { usePlayer, Video, VideoSkin } from '@videojs/react/video'
 import {
   type ComponentPropsWithRef,
@@ -27,7 +28,7 @@ function AudioTracks() {
   return (
     <label>
       Audio track{' '}
-      <select
+      <Select variant="bare" width="full"
         value={tracks.find((track) => track.enabled)?.id ?? ''}
         onChange={(event) => select(event.currentTarget.value)}
       >
@@ -36,7 +37,7 @@ function AudioTracks() {
             {track.label || track.language || `Track ${index + 1}`}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 }
@@ -64,7 +65,7 @@ function SubtitleTracks({ nativeRef }: { nativeRef: MediaControlsProps['nativeRe
   return (
     <label>
       Track{' '}
-      <select
+      <Select variant="bare" width="full"
         value={selected}
         onChange={(event) => {
           const selected = Number(event.currentTarget.value)
@@ -80,7 +81,7 @@ function SubtitleTracks({ nativeRef }: { nativeRef: MediaControlsProps['nativeRe
             {track.label || track.language || `Track ${index + 1}`}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 }
@@ -181,7 +182,7 @@ function PlaybackSpeed({ rate, nativeRef, onRateChange }: Pick<MediaControlsProp
   return (
     <label>
       Playback speed{' '}
-      <select
+      <Select variant="bare" width="full"
         value={rate}
         onChange={(event) => {
           const value = Number(event.currentTarget.value)
@@ -194,7 +195,7 @@ function PlaybackSpeed({ rate, nativeRef, onRateChange }: Pick<MediaControlsProp
             {value}×
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 }

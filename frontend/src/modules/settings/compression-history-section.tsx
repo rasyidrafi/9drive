@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { NumberedPager } from '@/modules/files/numbered-pagination'
 import { StorageNotice } from '@/modules/storage/storage-ui'
 import { compressionPageSize, type CompressionJob, type CompressionOverview } from './compression'
@@ -8,6 +7,7 @@ import { CompressionReviewQueue } from './compression-history-queue'
 import { CompressionJobStatusFilter, CompressionJobTypeFilter } from './compression-job-presentation'
 import { CompressionJobsList } from './compression-jobs-list'
 import type { useCompressionRetry } from './compression-jobs-retry'
+import { SettingsJobFilters, SettingsJobSection } from './settings-job-list'
 import type {
   CompressionStatusFilter,
   CompressionTaskFilter,
@@ -55,13 +55,12 @@ export function CompressionHistorySection({
     document.getElementById('compression-jobs-title')?.focus()
   }
   return (
-    <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
-      <SettingsSectionHeader id="compression-jobs-title" tabIndex={-1} title={review ? 'Ready for review' : 'Compression activity'}>
-        {!review && <div className="settings-compression-history-filters">
-          <CompressionJobTypeFilter value={task} disabled={bulkBusy} onChange={changeTask} />
-          <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />
-        </div>}
-      </SettingsSectionHeader>
+    <SettingsJobSection id="compression-jobs-title" title={review ? 'Ready for review' : 'Compression activity'} filters={review ? undefined : (
+      <SettingsJobFilters>
+        <CompressionJobTypeFilter value={task} disabled={bulkBusy} onChange={changeTask} />
+        <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />
+      </SettingsJobFilters>
+    )}>
       <StorageNotice feedback={retry.jobFeedback} />
       {review ? (
         <CompressionReviewQueue
@@ -83,7 +82,7 @@ export function CompressionHistorySection({
         />
       )}
       <NumberedPager
-        page={page}
+        page={data.jobs.length > 0 ? data.page ?? page : undefined}
         total={data.total ?? data.jobs.length}
         pending={loading}
         disabled={bulkBusy}
@@ -91,6 +90,6 @@ export function CompressionHistorySection({
         pageSize={compressionPageSize}
         onNavigatePage={goToPage}
       />
-    </section>
+    </SettingsJobSection>
   )
 }

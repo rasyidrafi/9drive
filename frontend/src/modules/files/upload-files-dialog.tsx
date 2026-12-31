@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import type { DragEvent, FormEvent } from 'react'
 import { Upload, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -34,8 +35,7 @@ function AccountSelect({ accounts, targetAccountId, onTargetAccountChange }: {
   return (
     <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">
       Storage account
-      <select
-        className="h-10 w-full min-w-0 max-w-full rounded-[10px] border border-edge bg-surface px-3 text-sm font-normal"
+      <Select width="full"
         value={targetAccountId}
         onChange={(event) => onTargetAccountChange(event.target.value)}
       >
@@ -50,7 +50,7 @@ function AccountSelect({ accounts, targetAccountId, onTargetAccountChange }: {
             ({account.provider === 's3' ? 'S3' : 'Google Drive'})
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 }
@@ -72,8 +72,7 @@ function DestinationField({ activeFolderId, activeFolderName, uploadFolderId, on
   return (
     <label className="grid min-w-0 grid-cols-1 gap-1.5 text-sm font-semibold">
       Destination
-      <select
-        className="h-10 w-full min-w-0 max-w-full rounded-[10px] border border-edge bg-surface px-3 text-sm font-normal"
+      <Select width="full"
         value={uploadFolderId}
         onChange={(event) => onUploadFolderChange(event.target.value)}
       >
@@ -81,7 +80,7 @@ function DestinationField({ activeFolderId, activeFolderName, uploadFolderId, on
         {allFolders.map((folder) => (
           <option key={folder.id} value={folder.id}>{folder.name}</option>
         ))}
-      </select>
+      </Select>
     </label>
   )
 }

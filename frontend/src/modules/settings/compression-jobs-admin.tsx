@@ -1,3 +1,4 @@
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
 import { PanelContent } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
@@ -10,10 +11,9 @@ import { CompressionJobStatusFilter } from './compression-job-presentation'
 import { CompressionJobsList } from './compression-jobs-list'
 import { useCompressionRetry } from './compression-jobs-retry'
 import {
-  CompressionJobsLoading,
   CompressionPagination,
-  CompressionReadError,
 } from './compression-settings-loading'
+import { SettingsJobListSkeleton } from './settings-job-list'
 import {
   type CompressionStatusFilter,
   useCompressionOverview,
@@ -44,7 +44,7 @@ export function CompressionJobsAdmin() {
       />
       <p className="storage-meta">Your account only. Review replacements in Compression.</p>
       <CompressionJobsToolbar status={status} changeStatus={changeStatus} disabled={loading} />
-      <CompressionReadError error={error} hasData={Boolean(data)} reload={reload} />
+      <RequestFailureNotice title="Couldn’t refresh compression jobs" error={error} stale={data !== null} retrying={loading} onRetry={reload} />
       {data ? (
         <div className="storage-stack" aria-busy={loading}>
           <p className="storage-meta" role="status">
@@ -61,7 +61,7 @@ export function CompressionJobsAdmin() {
           <CompressionPagination {...overview} cursor={data.nextCursor} disabled={loading} />
         </div>
       ) : (
-        loading && <CompressionJobsLoading />
+        loading && <SettingsJobListSkeleton label="Loading compression jobs…" />
       )}
       <p>
         <Link className="settings-link" to="#compression">

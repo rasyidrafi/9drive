@@ -1,3 +1,4 @@
+import { Select, SelectSkeleton } from '@/components/ui/select'
 import { WorkerPreferences } from './compression-worker-preferences'
 import { SettingsFormActions } from './detail'
 import { SettingsSectionHeader } from '@/components/ui/settings-section-header'
@@ -67,7 +68,7 @@ export function CompressionPolicySkeleton() {
       <SettingsSectionHeader title="File size limits" />
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
       <PolicySkeletonRow control={<Bone w={102} h={35} />} />
-      <PolicySkeletonRow control={<Bone w={168} h={35} />} />
+      <PolicySkeletonRow control={<SelectSkeleton variant="sm" width="normal" />} />
       <div className="settings-policy-note"><Bone w="35%" h={14} /></div>
       <SettingsFormActions><Bone w={126} h={40} /><Bone w={202} h={40} /></SettingsFormActions>
       <hr className="border-0 border-t border-line" />
@@ -174,7 +175,7 @@ function PolicyMode({
   onChange: (mode: CompressionMode) => void
 }) {
   return (
-      <label className="policy-row policy-mode">
+      <label htmlFor="compression-policy-mode" className="policy-row policy-mode">
         <Replace aria-hidden="true" size={18} />
         <span>
           After compression
@@ -186,10 +187,10 @@ function PolicyMode({
             )}
           </span>
         </span>
-        <select value={mode} onChange={(event) => onChange(event.target.value as CompressionMode)}>
+        <Select variant="sm" width="normal" id="compression-policy-mode" value={mode} onChange={(event) => onChange(event.target.value as CompressionMode)}>
           <option value="review">Review before replacing</option>
           <option value="replace">Replace automatically</option>
-        </select>
+        </Select>
       </label>
   )
 }

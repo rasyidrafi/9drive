@@ -1,3 +1,4 @@
+import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { PanelContent } from './settings-panel'
 import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
@@ -15,7 +16,6 @@ import {
 } from './compression'
 import { CompressionRoutingSection } from './compression-routing-panel'
 import { useCompressionRouting } from './compression-routing-state'
-import { CompressionReadError } from './compression-settings-loading'
 import { useCompressionOverview } from './compression-settings-overview'
 import { useCompressionWorkerLifecycle } from './compression-workers-lifecycle'
 import { CompressionWorkerList } from './compression-workers-list'
@@ -60,7 +60,7 @@ export function CompressionWorkersAdmin({ personal = false }: { personal?: boole
         disabled={refreshing}
         busy={refreshing}
       />
-      <CompressionReadError error={error} hasData={Boolean(data)} reload={refreshWorkers} />
+      <RequestFailureNotice title="Couldn’t refresh compression workers" error={error} stale={data !== null} retrying={refreshing} onRetry={refreshWorkers} />
       {loading && !data && <CompressionWorkersLoading />}
       {data && (
         <CompressionWorkerOverview

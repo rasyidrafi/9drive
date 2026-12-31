@@ -163,8 +163,8 @@ html:has(.folio-masthead) {
 .folio-account-panel svg { width: 17px; height: 17px; }
 .folio-filters { display: grid; gap: 16px; padding: 18px; width: min(388px, 90vw); }
 .folio-filters label { display: grid; gap: 4px; font-size: 13px; min-width: 0; }
-.folio-filters :is(select, input):focus { border-color: var(--accent); }
-.folio-filters :is(select, input) {
+.folio-filters input:focus { border-color: var(--accent); }
+.folio-filters input {
   background: var(--paper);
   width: 100%;
   min-width: 0;

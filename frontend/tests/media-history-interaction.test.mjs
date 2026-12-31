@@ -27,7 +27,13 @@ test('history switches between thumbnail jobs and face thumbnails', async () => 
       if (holdFaces) await holdFaces
       return Response.json({ total: 1, page: 1, thumbnails: [{ faceId: 'face-1', personName: 'Ada', fileName: 'portrait.jpg', sizeBytes: '100', completedAt: '2026-01-01T00:00:00Z' }] })
     }
-    if (holdJobs) await holdJobs
+    if (holdJobs) {
+      await holdJobs
+      return Response.json({ page: 1, total: 1, counts: { completed: 1 }, jobs: [{
+        id: 'job-1', fileId: 'file-1', fileName: 'thumbnail-source.jpg', task: 'image.thumbnail', status: 'completed',
+        attempt: 1, workerId: null, errorCode: null, updatedAt: '2026-01-01T00:00:00Z',
+      }] })
+    }
     return Response.json({ jobs: [], total: 0, page: 1, counts: {} })
   }
   const container = document.body.appendChild(document.createElement('div'))
@@ -68,14 +74,25 @@ test('history switches between thumbnail jobs and face thumbnails', async () => 
     assert.equal(container.querySelector('select').value, 'thumbnails')
     assert.match(container.textContent, /Loading thumbnail history/)
     assert.doesNotMatch(container.textContent, /No thumbnail jobs yet/)
+    assert.equal(container.querySelectorAll('.skeleton .settings-job-summary[data-layout="history"]').length, 3)
+    const filters = container.querySelectorAll('.settings-job-filters select')
+    assert.equal(filters.length, 3)
+    assert.ok([...filters].every(select => select.dataset.variant === 'sm' && select.dataset.width === 'full'))
     await act(async () => { releaseJobs(); await holdJobs })
     holdJobs = null
-    assert.match(container.textContent, /No thumbnail jobs yet/)
+    const thumbnailRow = container.querySelector('ul[aria-label="Thumbnail jobs"] details')
+    assert.match(thumbnailRow.querySelector('summary.settings-job-summary').textContent, /thumbnail-source\.jpg/)
+    assert.ok(!thumbnailRow.open)
+    await act(async () => thumbnailRow.querySelector('summary').click())
+    assert.ok(thumbnailRow.open)
+    assert.match(thumbnailRow.querySelector('.settings-job-details').textContent, /Attempt/)
+    assert.match(thumbnailRow.querySelector('.settings-job-details').textContent, /Regenerate thumbnail/)
     const view = container.querySelector('select')
     let releaseFaces
     holdFaces = new Promise(resolve => { releaseFaces = resolve })
     await act(async () => { view.value = 'faces'; view.dispatchEvent(new Event('change', { bubbles: true })) })
     assert.match(container.textContent, /Loading face thumbnails/)
+    assert.equal(container.querySelectorAll('.skeleton .settings-job-summary[data-layout="history"]').length, 3)
     await act(async () => { releaseFaces(); await holdFaces })
     holdFaces = null
     assert.match(container.textContent, /portrait\.jpg/)
@@ -106,12 +123,14 @@ test('processing tabs keep their subtab and do not refetch history on return', a
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   const { ProcessingPanel } = await vite.ssrLoadModule('/src/modules/settings/administration.tsx')
   const calls = []
+  const pageTwo = Promise.withResolvers()
   globalThis.fetch = async input => {
     const url = new URL(String(input), 'https://9drive.test')
     calls.push(url.pathname)
     if (url.pathname === '/system/media/jobs') return Response.json({ jobs: [], total: 0, page: 1, counts: {} })
     if (url.pathname === '/system/media/face-thumbnails') {
       const facePage = Number(url.searchParams.get('page') ?? 1)
+      if (facePage === 2) await pageTwo.promise
       const face = facePage === 1
         ? { faceId: 'face-1', personName: 'Ada', fileName: 'portrait.jpg', sizeBytes: '100', completedAt: '2026-01-01T00:00:00Z' }
         : { faceId: 'face-2', personName: null, fileName: 'landscape.jpg', sizeBytes: '200', completedAt: '2026-01-02T00:00:00Z' }
@@ -148,10 +167,17 @@ test('processing tabs keep their subtab and do not refetch history on return', a
     await act(async () => { view.value = 'faces'; view.dispatchEvent(new Event('change', { bubbles: true })) })
     await act(async () => {})
     assert.match(container.textContent, /portrait\.jpg/)
-    assert.match(container.querySelector('[aria-label="Face thumbnail pages"]').textContent, /Page 1 of 2/)
-    const next = [...container.querySelectorAll('[aria-label="Face thumbnail pages"] button')].find(button => button.textContent.trim() === 'Next')
+    const pager = () => container.querySelector('[aria-label="Face thumbnail pages"]')
+    const summary = () => pager().querySelector('[role="status"]').textContent
+    assert.equal(summary(), '1–20 of 21 · Page 1 of 2')
+    const next = [...pager().querySelectorAll('button')].find(button => button.textContent.trim() === 'Next')
     await act(async () => next.click())
-    await act(async () => {})
+    assert.equal(pager().getAttribute('aria-busy'), 'true')
+    assert.ok(next.disabled)
+    assert.match(container.textContent, /portrait\.jpg/)
+    assert.equal(summary(), '1–20 of 21 · Page 1 of 2')
+    await act(async () => pageTwo.resolve())
+    assert.equal(pager().getAttribute('aria-busy'), null)
     assert.match(container.textContent, /landscape\.jpg/)
     assert.doesNotMatch(container.textContent, /portrait\.jpg/)
     assert.match(container.textContent, /Unnamed face/)

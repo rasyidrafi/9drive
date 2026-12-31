@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useRef, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -24,22 +25,22 @@ function GrantRow({ grant, index, grantsLength, profiles, onUpdate, onRemove }: 
   return <fieldset className="storage-stack">
     <legend>Grant {index + 1}</legend>
     <label className="storage-field">Image task
-      <select required value={grant.task} onChange={event => {
+      <Select width="full" required value={grant.task} onChange={event => {
         const task = event.target.value as DraftGrant['task']
         const candidates = profiles.filter(profile => profile.task === task && profileCanRun(profile))
         onUpdate(grant.formId, { task, profileId: candidates.length === 1 ? candidates[0]?.id ?? '' : '' })
       }}>
         <option value="">Choose a task</option>
         {Object.entries(taskNames).map(([task, name]) => <option key={task} value={task}>{name}</option>)}
-      </select>
+      </Select>
     </label>
     {grant.task !== '' && (isModelAgnosticTask(grant.task)
       ? <p className="storage-meta">The worker reports its model when it connects.</p>
       : <label className="storage-field">Model profile
-        <select required value={grant.profileId} onChange={event => onUpdate(grant.formId, { profileId: event.target.value })}>
+        <Select width="full" required value={grant.profileId} onChange={event => onUpdate(grant.formId, { profileId: event.target.value })}>
           <option value="">{options.length ? 'Choose a profile' : 'No approved profiles available'}</option>
           {options.map(profile => <option key={profile.id} value={profile.id}>{profile.label} · {profile.modelRevision}</option>)}
-        </select>
+        </Select>
       </label>)}
     {grantsLength > 1 && <Button type="button" variant="ghost" onClick={() => onRemove(grant.formId)}>Remove grant {index + 1}</Button>}
   </fieldset>

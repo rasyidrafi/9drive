@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { loadRoutingPolicy, modeDescription, routingPath, type RoutingPolicy } from '@/modules/storage/routing'
 import { useCallback, useEffect, useState } from 'react'
 import { useLayoutCount } from '@/components/ui/layout-counts'
@@ -173,13 +174,13 @@ function RoutingModeSelect({ policy, disabled, savePolicy }: {
   policy: RoutingPolicy; disabled: boolean; savePolicy: (policy: RoutingPolicy) => Promise<void>
 }) {
   return <label className="storage-field"><span className="sr-only">Routing mode</span>
-    <select id="quota-routing-mode" value={policy.mode} aria-describedby="quota-routing-description" disabled={disabled}
+    <Select variant="sm" width="full" id="quota-routing-mode" value={policy.mode} aria-describedby="quota-routing-description" disabled={disabled}
       onChange={event => {
         const option = ROUTING_MODES.find(([mode]) => mode === event.target.value)
         if (option) void savePolicy({ ...policy, mode: option[0] })
       }}>
       {ROUTING_MODES.map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
-    </select>
+    </Select>
   </label>
 }
 

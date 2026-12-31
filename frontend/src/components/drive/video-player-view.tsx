@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import {
   Component, Suspense, lazy, useEffect, useRef, useState,
   type ChangeEvent, type ComponentPropsWithRef, type ErrorInfo, type KeyboardEvent, type ReactNode, type RefObject,
@@ -26,14 +27,14 @@ type QualitySelectProps = {
 }
 
 function QualitySelect({ levels, quality, hlsRef, onQuality }: QualitySelectProps) {
-  return <label>Quality <select aria-label="Video quality" value={quality} onChange={event => {
+  return <label>Quality <Select variant="bare" width="fit" aria-label="Video quality" value={quality} onChange={event => {
     const index = Number(event.currentTarget.value)
     if (hlsRef.current) hlsRef.current.nextLevel = index
     onQuality(index)
   }}>
     <option value={-1}>Auto</option>
     {levels.map((level, index) => <option key={levelKey(level)} value={index}>{level.height}p</option>)}
-  </select></label>
+  </Select></label>
 }
 
 export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
@@ -123,11 +124,11 @@ type SourceSelectInput = {
 
 function SourceSelect({ hls, embed, directUrl, choice, onChoose }: SourceSelectInput) {
   if (!hasText(hls) && !hasText(embed) && !hasText(directUrl)) return null
-  return <label>Source <select value={choice} onChange={event => onChoose(event.currentTarget.value as SourceChoice)}>
+  return <label>Source <Select variant="bare" width="fit" value={choice} onChange={event => onChoose(event.currentTarget.value as SourceChoice)}>
     <option value="auto">Auto</option><option value="player">9Drive player</option>
     {(hasText(hls) || hasText(directUrl)) && <option value="original">Original</option>}
     {hasText(embed) && <option value="drive">Google Drive player</option>}
-  </select></label>
+  </Select></label>
 }
 
 function preferenceValue(settings: Settings, availability: { hasHls: boolean; hasEmbed: boolean }): Preference {
@@ -148,10 +149,10 @@ function PreferenceSelect({ accountId, settings, hls, embed, onChange }: Prefere
   if (!hasText(accountId)) return null
   const hasHls = hasText(hls)
   const hasEmbed = hasText(embed)
-  return <label>Preference <select value={preferenceValue(settings, { hasHls, hasEmbed })} onChange={event => onChange(event.currentTarget.value as Preference)}>
+  return <label>Preference <Select variant="bare" width="fit" value={preferenceValue(settings, { hasHls, hasEmbed })} onChange={event => onChange(event.currentTarget.value as Preference)}>
     <option value="auto">Auto</option>{hasHls && <option value="bandwidth">Save bandwidth</option>}<option value="original">Original quality</option>
     {hasEmbed && <option value="drive">Google Drive player</option>}
-  </select></label>
+  </Select></label>
 }
 
 function VideoTools({ session, loop, onToggleLoop }: { session: VideoPlayerSession; loop: boolean; onToggleLoop: () => void }) {

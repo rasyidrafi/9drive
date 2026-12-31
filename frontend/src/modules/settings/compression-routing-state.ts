@@ -57,7 +57,7 @@ export function useCompressionRouting() {
   }, [query])
 
   const loading = settled?.query !== query
-  const error = loading ? '' : settled.error
+  const error = settled?.error ?? ''
   return {
     data,
     setData,

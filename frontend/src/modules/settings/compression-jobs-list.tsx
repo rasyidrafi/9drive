@@ -3,7 +3,7 @@ import { CompactEmptyState } from '@/components/ui/empty-state'
 import type { CompressionJob } from './compression'
 import { compressionJobLabel } from './compression-job-model'
 import { CompressionJobRow } from './compression-job-presentation'
-import { CompressionJobsLoading } from './compression-settings-loading'
+import { SettingsJobList } from './settings-job-list'
 
 type JobActions = {
   disabled: boolean
@@ -25,28 +25,14 @@ export function CompressionJobsList({
   filtered: boolean
   actions: JobActions
 }) {
-  if (!jobs.length) {
-    if (loading) return <CompressionJobsLoading />
-    if (error) return null
-    return (
-      <CompactEmptyState
-        illustration="jobs"
-        title={filtered ? 'No matching jobs' : 'No compression jobs yet'}
-        description={
-          filtered ? 'Try another filter or refresh.' : 'Compression jobs will appear here.'
-        }
-      />
-    )
-  }
-  return (
-    <ul aria-label="Compression jobs">
-      {jobs.map((job) => (
-        <CompressionJobRow key={job.id} job={job}>
-          <CompressionJobActions job={job} actions={actions} />
-        </CompressionJobRow>
-      ))}
-    </ul>
-  )
+  const items = jobs.length === 0 && (loading || error !== '') ? null : jobs
+  return <SettingsJobList items={items} pending={loading} label="Compression jobs" loadingLabel="Loading compression jobs…"
+    renderRow={job => <CompressionJobRow key={job.id} job={job}>
+      <CompressionJobActions job={job} actions={actions} />
+    </CompressionJobRow>}
+    empty={<CompactEmptyState illustration="jobs"
+      title={filtered ? 'No matching jobs' : 'No compression jobs yet'}
+      description={filtered ? 'Try another filter or refresh.' : 'Compression jobs will appear here.'} />} />
 }
 
 function CompressionJobActions({ job, actions }: { job: CompressionJob; actions: JobActions }) {

@@ -58,7 +58,7 @@ async function render(hash, { component = CompressionSettings, isAdmin = true, b
   await act(async () => {})
 }
 const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
-const filterByFirstOption = label => [...container.querySelectorAll('.settings-compression-filter select')].find(node => node.options[0]?.textContent === label)
+const filterByFirstOption = label => [...container.querySelectorAll('.settings-job-filter select')].find(node => node.options[0]?.textContent === label)
 const statusFilter = () => filterByFirstOption('All statuses')
 const typeFilter = () => filterByFirstOption('All types')
 
@@ -108,14 +108,14 @@ test('partial review results cannot be submitted for bulk replacement', async ()
   assert.match(container.textContent, /Incomplete output cannot replace the original/)
 })
 
-test('compression tabs keep titles and the history filter in the same fixed-height header', async () => {
+test('compression tabs keep titles and the history filters in the section header', async () => {
   await render('#compression')
   for (const [tab, title] of [['Settings', 'New uploads & imports'], ['Review', 'Ready for review'], ['History', 'Compression activity']]) {
     const link = [...container.querySelectorAll('nav[aria-label="Compression"] a')].find(node => node.textContent.trim() === tab)
     await act(async () => link.click())
     const header = container.querySelector('.settings-section-header')
     assert.equal(header.querySelector('h4').textContent, title)
-    assert.ok(header.classList.contains('h-[34px]'))
+    assert.ok(header.classList.contains(tab === 'History' ? 'min-h-[34px]' : 'h-[34px]'))
     assert.ok(header.classList.contains('items-center'))
     assert.equal(Boolean(header.querySelector('select')), tab === 'History')
   }
@@ -134,14 +134,17 @@ test('all compression subtabs reserve their own content on the initial read', as
   await switchCompressionTab('Review')
   assert.equal(container.querySelector('#compression-jobs-title').textContent, 'Ready for review')
   assert.ok(container.querySelector('.skeleton .settings-review-head'))
-  assert.ok(container.querySelector('.skeleton .settings-review-row'))
+  assert.equal(container.querySelectorAll('.skeleton .settings-job-summary[data-layout="review"]').length, 3)
   await switchCompressionTab('History')
   assert.equal(container.querySelector('#compression-jobs-title').textContent, 'Compression activity')
-  assert.ok(container.querySelector('.settings-compression-filter .skeleton-bone'))
-  assert.ok(container.querySelector('.skeleton .compression-history-placeholder'))
+  const filterSkeletons = [...container.querySelectorAll('.settings-job-filter .folio-dropdown.skeleton-bone')]
+  assert.equal(filterSkeletons.length, 2)
+  assert.ok(filterSkeletons.every(slot => slot.dataset.variant === 'sm' && slot.dataset.width === 'full'))
+  assert.ok(container.querySelector('.skeleton .settings-job-summary[data-layout="history"]'))
   await act(async () => finish())
-  assert.ok(container.querySelector('.settings-compression-filter select'))
-  assert.ok(!container.querySelector('.compression-history-placeholder'))
+  assert.ok(container.querySelector('.settings-job-filter select'))
+  assert.ok(!container.querySelector('.skeleton .settings-job-summary'))
+  assert.ok(container.querySelector('ul[aria-label="Compression jobs"] .settings-job-summary[data-layout="history"]'))
 })
 
 test('the header Refresh reads the active compression subtab and preserves unsaved settings', async () => {
@@ -245,6 +248,7 @@ test('review requests the review-only queue, selects rows and confirms bulk repl
   await render('#compression-review')
   assert.ok(calls.some(call => call.path === '/compression?status=review&page=1'))
   assert.match(container.textContent, /one\.jpg/)
+  assert.ok(container.querySelector('ul[aria-label="Copies awaiting review"] .settings-job-summary[data-layout="review"]'))
   assert.doesNotMatch(container.textContent, /failed\.jpg/)
   assert.equal(container.querySelector('a[aria-current="page"]').textContent, 'Review')
   await act(async () => container.querySelector('input[aria-label="Select one.jpg"]').click())
@@ -339,7 +343,8 @@ test('History retains the status filter and full disclosure metadata without dup
 })
 
 test('history renders one numbered page with the gallery pager and resets on status change', async () => {
-  await render('#compression-history')
+  let holdRead
+  await render('#compression-history', { beforeRead: () => holdRead?.promise })
   jobs = [
     ...Array.from({ length: 82 }, (_, index) => item(`done-${index}`, 'completed')),
     item('bad-0', 'failed'), item('bad-1', 'failed'), item('bad-2', 'failed'),
@@ -349,8 +354,15 @@ test('history renders one numbered page with the gallery pager and resets on sta
   assert.ok(calls.some(call => call.path === '/compression?page=1'))
   assert.match(pager().textContent, /1–40 of 85 · Page 1 of 3/)
   assert.doesNotMatch(container.textContent, /done-40\.jpg/)
+  const pageTwo = Promise.withResolvers()
+  holdRead = pageTwo
   await act(async () => button('Next').click())
   assert.ok(calls.some(call => call.path === '/compression?page=2'))
+  assert.equal(pager().getAttribute('aria-busy'), 'true')
+  assert.equal(pager().querySelector('[role="status"]').textContent, '')
+  assert.ok(container.querySelector('.skeleton .settings-job-summary[data-layout="history"]'))
+  holdRead = undefined
+  await act(async () => pageTwo.resolve())
   assert.match(pager().textContent, /41–80 of 85 · Page 2 of 3/)
   assert.doesNotMatch(container.textContent, /done-0\.jpg/)
   const filter = statusFilter()
@@ -363,17 +375,18 @@ test('history renders one numbered page with the gallery pager and resets on sta
 
 test('history filters by compression type to the left of the status filter', async () => {
   await render('#compression-history')
-  const filters = container.querySelector('.settings-compression-history-filters')
+  const filters = container.querySelector('.settings-job-filters')
   assert.ok(filters)
   assert.ok(filters.closest('.settings-section-header'))
-  assert.deepEqual([...filters.querySelectorAll('.settings-compression-filter select')].map(node => node.options[0].textContent), ['All types', 'All statuses'])
+  assert.deepEqual([...filters.querySelectorAll('.settings-job-filter select')].map(node => node.options[0].textContent), ['All types', 'All statuses'])
   jobs = [
     { ...item('photo', 'completed'), task: 'image.compress' },
     { ...item('clip', 'completed'), task: 'video.compress', mimeType: 'video/mp4', outputMime: 'video/mp4' },
   ]
   await act(async () => button('Refresh').click())
-  const selects = [...container.querySelectorAll('.settings-compression-filter select')]
+  const selects = [...container.querySelectorAll('.settings-job-filter select')]
   assert.deepEqual(selects.map(node => node.options[0].textContent), ['All types', 'All statuses'])
+  assert.ok(selects.every(select => select.dataset.variant === 'sm' && select.dataset.width === 'full'))
   assert.deepEqual([...typeFilter().options].slice(1).map(option => option.textContent), ['Image compression', 'Video compression'])
   await act(async () => { typeFilter().value = 'video.compress'; typeFilter().dispatchEvent(new window.Event('change', { bubbles: true })) })
   assert.ok(calls.some(call => call.path === '/compression?task=video.compress&page=1'))

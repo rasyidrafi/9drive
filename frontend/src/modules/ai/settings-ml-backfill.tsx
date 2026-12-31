@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -38,10 +39,10 @@ function TaskSelect({ form, unavailable }: { form: BackfillForm; unavailable: bo
     <div className="w-56 max-w-full">
       <label className="storage-field">
         <span className="sr-only">Task</span>
-        <select value={task ?? ''} disabled={disabled} onChange={event => form.changeSelection(event.target.value)}>
+        <Select variant="sm" width="full" value={task ?? ''} disabled={disabled} onChange={event => form.changeSelection(event.target.value)}>
           <option value="">Choose a task</option>
           {[...new Set(view.choices.map(choice => choice.task))].map((task: Task) => <option key={task} value={task}>{taskName(task)}</option>)}
-        </select>
+        </Select>
       </label>
     </div>
   </>

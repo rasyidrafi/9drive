@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui/select'
 import { SettingsFormActions } from './detail'
 import { SettingsSectionTitle } from '@/components/ui/settings-section-header'
 import type { Dispatch, SetStateAction } from 'react'
@@ -130,7 +131,7 @@ function ProcessingRoutingTaskField({
       <div className="storage-stack">
         <label className="storage-field" htmlFor={ids.mode}>
           {label} routing
-          <select
+          <Select width="full"
             id={ids.mode}
             value={rule.mode}
             disabled={disabled}
@@ -144,7 +145,7 @@ function ProcessingRoutingTaskField({
                 {choice.label}
               </option>
             ))}
-          </select>
+          </Select>
           <span className="storage-meta" id={ids.modeHelp}>
             {processingRoutingDescription(rule.mode)}
           </span>
@@ -185,7 +186,7 @@ function ProcessingRoutingWorkerField({
   return (
     <label className="storage-field" htmlFor={id}>
       {processingTaskLabel(task)} external worker
-      <select
+      <Select width="full"
         id={id}
         value={selectedWorkerId}
         disabled={disabled}
@@ -201,7 +202,7 @@ function ProcessingRoutingWorkerField({
             {option.name}
           </option>
         ))}
-      </select>
+      </Select>
       {availableCount === 0 && (
         <span className="storage-meta">No external worker is registered for this task.</span>
       )}

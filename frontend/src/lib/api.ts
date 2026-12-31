@@ -1,3 +1,4 @@
+import { checkApiReachability, fetchWithConnectionStatus } from './api-connectivity'
 import { clearAuthSession, getAccessToken, getSessionId, setAccessToken } from './auth'
 import { acceptThumbnailListing, beginThumbnailListing } from './thumbnail-listing-grants'
 
@@ -18,6 +19,10 @@ const rawApiUrl =
     : undefined
 export const API_URL = rawApiUrl ?? (isProd ? '/api' : LOCAL_API_URL)
 
+export function checkApiConnection() {
+  return checkApiReachability(`${API_URL}/health`)
+}
+
 export const browserSessionRequest = {
   credentials: 'include',
   referrerPolicy: 'strict-origin',
@@ -29,6 +34,7 @@ export const browserSessionRequest = {
 type ApiOptions = RequestInit & {
   skipAuth?: boolean
   retry?: boolean
+  connectionNotice?: boolean
 }
 
 // WHY: The server can return the same JWT when it signs twice within one second.
@@ -59,7 +65,7 @@ function refreshAccessToken(credentials: Credentials) {
     return pendingRefresh.promise
 
   const promise = (async () => {
-    const response = await fetch(`${API_URL}/auth/refresh`, {
+    const response = await fetchWithConnectionStatus(`${API_URL}/auth/refresh`, {
       ...browserSessionRequest,
       body: JSON.stringify({ sessionId: credentials.sessionId }),
     })
@@ -169,8 +175,9 @@ function buildHeaders(options: ApiOptions, credentials: Credentials | null) {
 function sendRequest({ path, options }: RequestContext, credentials: Credentials | null) {
   const headers = buildHeaders(options, credentials)
   const url = `${API_URL}${path}`
-  const { skipAuth, retry, ...init } = options
-  return fetch(url, { ...init, headers })
+  const { skipAuth, retry, connectionNotice = true, ...init } = options
+  const send = connectionNotice ? fetchWithConnectionStatus : fetch
+  return send(url, { ...init, headers })
 }
 
 function needsRefresh(context: RequestContext, attempt: RequestAttempt) {
@@ -233,7 +240,7 @@ export async function requestThumbnail(
   path: string,
   signal: AbortSignal,
 ): Promise<{ blob: Blob | null; retryAfter: string | null }> {
-  const response = await request(path, { signal })
+  const response = await request(path, { signal, connectionNotice: false })
   if (response.status === HTTP_ACCEPTED)
     return { blob: null, retryAfter: response.headers.get('Retry-After') }
   const blob = await response.blob()
@@ -246,7 +253,7 @@ export async function apiBlob(path: string, options: ApiOptions = {}): Promise<B
 }
 
 export async function apiBoundedBinary(path: string, { limit, ...options }: ApiOptions & { limit: number }): Promise<Uint8Array> {
-  const response = await request(path, options)
+  const response = await request(path, { connectionNotice: false, ...options })
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') {
     await response.body?.cancel().catch(() => undefined)
     throw new Error('Invalid binary response')

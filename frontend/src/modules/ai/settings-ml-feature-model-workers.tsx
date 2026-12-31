@@ -18,8 +18,17 @@ function ModelWorker({ worker, status }: WorkerEntry) {
   </li>
 }
 
+function ModelDetails({ modelId, revision, dimension }: { modelId: string; revision: string; dimension: number }) {
+  const model = `${modelId} · ${revision}`
+  const suffix = ` · ${dimension} dimensions`
+  return <p className="flex min-w-0 gap-1 pl-[23px]" title={`${model}${suffix}`}>
+    <span className="min-w-0 truncate">{model}</span>
+    <span className="shrink-0 whitespace-nowrap">{suffix}</span>
+  </p>
+}
+
 export function FeatureModelList({ groups, label, emptyMessage }: {
-  groups: readonly (FeatureModelGroups['groups'][number] & { details?: string })[]
+  groups: readonly (FeatureModelGroups['groups'][number] & { details?: { modelId: string; dimension: number } })[]
   label: string
   emptyMessage?: string
 }) {
@@ -30,7 +39,7 @@ export function FeatureModelList({ groups, label, emptyMessage }: {
           <span className="inline-flex min-w-0 items-start gap-2 text-[13px] font-semibold text-ink"><Cpu size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-accent" /><span className="min-w-0">{label}</span></span>
           <span className="rounded-md border border-line px-1.5 py-0.5 text-[11px]">{workers.size === 0 ? emptyMessage === undefined ? 'Unknown' : '0 workers' : `${workers.size} ${workers.size === 1 ? 'worker' : 'workers'}`}</span>
         </div>
-        {(details ?? revision) !== '' && <p className="pl-[23px]">{details ?? revision}</p>}
+        {details ? <ModelDetails {...details} revision={revision} /> : revision !== '' && <p className="pl-[23px]">{revision}</p>}
         {workers.size > 0 ? <ul className="mt-2 grid gap-2 border-t border-line pt-2">
           {Array.from(workers.values(), entry => <ModelWorker key={entry.worker.id} {...entry} />)}
         </ul> : <p className="mt-2 border-t border-line pt-2">{emptyMessage ?? 'Worker availability unknown.'}</p>}

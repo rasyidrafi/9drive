@@ -3,6 +3,7 @@ import { type ComponentType, lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
 import { PageLoading } from '@/components/ui/page-loading'
+import { ConnectionNoticeProvider } from '@/components/ui/connection-notice'
 import { UploadProvider } from '@/context/UploadContext'
 import { DriveLayout } from '@/layouts/DriveLayout'
 import { ActivityLogPage } from '@/pages/ActivityLogPage'
@@ -32,7 +33,7 @@ function renderOptionalRoute(route: { path: string; Component: ComponentType } |
 
 function App() {
   return (
-    <UploadProvider>
+    <UploadProvider><ConnectionNoticeProvider>
       <Routes>
         <Route path="login" element={<LoginPage />} />
         <Route path="register" element={<RegisterPage />} />
@@ -59,7 +60,7 @@ function App() {
         </Route>
         <Route path="*" element={<Navigate to="/all-files" replace />} />
       </Routes>
-    </UploadProvider>
+    </ConnectionNoticeProvider></UploadProvider>
   )
 }
 

@@ -148,7 +148,7 @@ export function MediaProcessing() {
     <SettingsSubtabs label="Thumbnails" value={tab} items={thumbnailsTabs.map(id => ({ id, label: id === 'history' ? 'History' : 'Settings' }))} href={thumbnailsHash} />
     <div hidden={tab !== 'settings'}>
     {overview.loading && overview.data === null && <ProcessingLoading />}
-    <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />
+    {tab === 'settings' && <OverviewError error={overview.error} data={overview.data} loading={overview.loading} onRetry={() => void overview.refresh()} />}
     {overview.data && <div className="thumbnail-settings" aria-busy={overview.loading}>
       <SettingsSectionHeader id="media-automation-title" title="Automatic thumbnail generation" />
       <div className="thumbnail-generation" aria-labelledby="media-automation-title">

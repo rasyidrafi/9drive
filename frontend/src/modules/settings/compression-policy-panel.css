@@ -10,8 +10,9 @@
 .compression-policy .policy-rows .policy-row + .settings-section-header { margin-top: 21px; }
 .compression-policy .policy-row .storage-meta { font-size: 13px; margin-top: 2px; }
 .compression-policy .settings-policy-note { padding-block-end: 12px; }
-.compression-policy :is(.policy-mode, .compression-worker-choice) select { padding: 7px; border-color: var(--line); }
-@media (max-width: 500px) { .compression-policy .policy-mode select { width: 100%; } }
+@media (max-width: 500px) {
+  .compression-policy .policy-mode > .folio-dropdown { grid-column: 2 / -1; justify-self: end; }
+}
 .compression-policy-danger { color: var(--danger); }
 .compression-skeleton-automatic { padding-block: 2px; margin-bottom: 21px; border-bottom: 1px solid var(--line); }
 .compression-policy-skeleton-row {
@@ -23,16 +24,16 @@
   padding: 12px 0;
 }
 @media (max-width: 500px) {
-  .compression-policy-skeleton-row:has(+ .settings-policy-note) > :last-child { grid-column: 2 / -1; }
+  .compression-policy-skeleton-row:has(+ .settings-policy-note) > :last-child { grid-column: 2 / -1; justify-self: end; }
 }
 
 .compression-worker-preferences { margin: 16px 0 0; padding: 0 0 12px; min-width: 0; border: 0; }
 .compression-worker-preferences legend { padding: 0 0 6px; }
 .compression-worker-choice { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: 6px; }
 .compression-worker-choice:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr) auto auto; }
-.compression-worker-choice select { min-width: 8rem; max-width: 16rem; }
 @media (max-width: 600px) {
-  .compression-worker-choice, .compression-worker-choice:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr) auto; }
+  .compression-worker-choice { grid-template-columns: minmax(0, 1fr); }
+  .compression-worker-choice:has(> :nth-child(3)) { grid-template-columns: minmax(0, 1fr) auto; }
   .compression-worker-choice > :first-child { grid-column: 1 / -1; }
-  .compression-worker-choice select { width: 100%; max-width: none; min-width: 0; }
+  .compression-worker-choice > .folio-dropdown { justify-self: end; }
 }

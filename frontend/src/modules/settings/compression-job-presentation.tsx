@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { apiFetch, formatBytes } from '@/lib/api'
-import { SettingsJobRow } from './detail'
+import { SettingsJobFilter } from './settings-job-list'
+import { SettingsJobRow } from './settings-job-row'
 import {
   COMPRESSION_PROGRESS_MAX,
   COMPRESSION_PROGRESS_MIN,
@@ -166,12 +167,11 @@ export function CompressionJobStatusFilter({ value, disabled, onChange }: {
   disabled?: boolean
   onChange: (next: CompressionJobStatus | '') => void
 }) {
-  return <label className="storage-field settings-compression-filter"><span className="sr-only">Status</span>
-    <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as CompressionJobStatus | '')}>
+  return <SettingsJobFilter label="Status" value={value} disabled={disabled}
+    onChange={(event) => onChange(event.target.value as CompressionJobStatus | '')}>
       <option value="">All statuses</option>
       {compressionStatuses.map((status) => <option key={status} value={status}>{compressionStatusLabel(status)}</option>)}
-    </select>
-  </label>
+  </SettingsJobFilter>
 }
 
 export function CompressionJobTypeFilter({ value, disabled, onChange }: {
@@ -179,10 +179,9 @@ export function CompressionJobTypeFilter({ value, disabled, onChange }: {
   disabled?: boolean
   onChange: (next: CompressionTask | '') => void
 }) {
-  return <label className="storage-field settings-compression-filter"><span className="sr-only">Type</span>
-    <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as CompressionTask | '')}>
+  return <SettingsJobFilter label="Type" value={value} disabled={disabled}
+    onChange={(event) => onChange(event.target.value as CompressionTask | '')}>
       <option value="">All types</option>
       {compressionTasks.map((task) => <option key={task} value={task}>{compressionTaskLabel(task)}</option>)}
-    </select>
-  </label>
+  </SettingsJobFilter>
 }

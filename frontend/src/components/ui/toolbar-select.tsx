@@ -1,3 +1,4 @@
+import { Select } from './select'
 import type { ComponentProps, ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 
@@ -12,7 +13,7 @@ export function ToolbarSelect({ icon, ...props }: ToolbarSelectProps) {
   return (
     <span className="folio-toolbar-select" title={props['aria-label']}>
       <span aria-hidden="true">{icon ?? <>{props.value}<ChevronDown size={16} /></>}</span>
-      <select {...props} />
+      <Select variant="bare" width="full" {...props} />
     </span>
   )
 }
