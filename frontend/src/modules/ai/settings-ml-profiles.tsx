@@ -186,7 +186,7 @@ export function ProfilesPanel({ snapshot, policy, onSaved }: { snapshot: Snapsho
   const blocked = snapshot.loading || snapshot.failed || policy.loading || policy.failed
   return <section className="storage-stack" aria-labelledby="ml-profiles-title">
     <header>
-      <SettingsSectionHeader id="ml-profiles-title" title={snapshot.data ? `Historical profiles (${profiles.length})` : 'Historical profiles'} />
+      <SettingsSectionHeader id="ml-profiles-title" title={snapshot.data ? `Profile results (${profiles.length})` : 'Profile results'} />
       <p className="storage-meta">View saved results and manage each profile’s index. Saved results stay readable even when no worker is connected.</p>
     </header>
     <ProfileNotices snapshot={snapshot} />

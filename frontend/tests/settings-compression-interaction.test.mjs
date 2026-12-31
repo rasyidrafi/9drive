@@ -363,6 +363,10 @@ test('history renders one numbered page with the gallery pager and resets on sta
 
 test('history filters by compression type to the left of the status filter', async () => {
   await render('#compression-history')
+  const filters = container.querySelector('.settings-compression-history-filters')
+  assert.ok(filters)
+  assert.ok(filters.closest('.settings-section-header'))
+  assert.deepEqual([...filters.querySelectorAll('.settings-compression-filter select')].map(node => node.options[0].textContent), ['All types', 'All statuses'])
   jobs = [
     { ...item('photo', 'completed'), task: 'image.compress' },
     { ...item('clip', 'completed'), task: 'video.compress', mimeType: 'video/mp4', outputMime: 'video/mp4' },
@@ -473,6 +477,10 @@ test('thumbnail jobs use the shared expandable row and retain the batch retry en
   assert.ok(row && !row.open)
   assert.match(row.querySelector('summary').textContent, /Garden\.jpg.*Image thumbnails.*Failed/)
   assert.match(row.querySelector('.settings-job-details').textContent, /TEMPORARY/)
+  const regenerate = [...row.querySelectorAll('button')].find(item => item.textContent.trim() === 'Regenerate thumbnail')
+  assert.ok(regenerate)
+  assert.ok(regenerate.classList.contains('max-w-[220px]'))
+  assert.ok(regenerate.classList.contains('justify-self-end'))
   await act(async () => button('Retry failed jobs').click())
   assert.ok(calls.some(call => call.path === '/system/media/retry' && call.method === 'POST'))
 })

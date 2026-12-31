@@ -107,7 +107,7 @@ function FeatureHeader(props: DisclosureProps) {
       <span className="min-w-0">
         <span className="block font-medium">{taskNames[row.task]}</span>
         <span className="storage-meta mt-0.5 block">
-          {row.enabled && configured && entries?.length === 0
+          {switchInside ? description : row.enabled && configured && entries?.length === 0
             ? <span className="text-danger">No worker registered. Automatic processing won’t run.</span>
             : description}
         </span>
@@ -142,6 +142,8 @@ function ProfilePicker({ editor, row, workers, profiles, profile, selectedId }: 
   const only = available.at(0)
   if (only === undefined) return <p>{selectedId !== null ? 'This default is blocked. No other profile is available.' : 'No approved profile is available.'}</p>
   if (showSingleProfile({ available, row, selectedId, only })) return <p>Profile: <strong>{only.label}</strong></p>
+  const selectedWorkers = profile ? featureWorkers({ row, workers }, profile) : null
+  const noWorker = row.enabled && profile !== undefined && selectedWorkers?.length === 0
   return <ProfileSelect
     options={available.map(entry => {
       const matches = featureWorkers({ row, workers }, entry)
@@ -151,6 +153,8 @@ function ProfilePicker({ editor, row, workers, profiles, profile, selectedId }: 
     blockedLabel={blockedProfileLabel({ selectedId, profile })}
     disabled={editor.disabled}
     onSelect={id => editor.commands.setProfile(row.task, id)}
+    note="Applies to new uploads. Existing albums and results stay available. Earlier uploads keep their original profile."
+    warning={noWorker ? 'No worker registered. Automatic processing won’t run.' : undefined}
   />
 }
 
@@ -202,7 +206,6 @@ function ProfileRow(props: RowProps) {
       </label>
       <FaceDisclosure {...props} profile={profile} />
       <ProfilePicker {...props} profiles={candidates} profile={profile} selectedId={selectedId} />
-      <p>Applies to new uploads. Existing albums and results stay available. Earlier uploads keep their original profile.</p>
       {selectedId !== null && !configured && <p role="status">Automatic processing is blocked for this profile. No other profile will be used.</p>}
       {profile && <>
         <SelectedProfileModel profile={profile} entries={entries} />

@@ -53,9 +53,15 @@
 @container (max-width: 510px) {
   .ai-profile-details { margin-left: 0; padding: 12px; }
   .ai-model-picker { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ai-profile-picker-control { max-width: none; }
+  .ai-profile-picker-note.text-danger { white-space: normal; }
 }
 
 .ai-embedding-profile-picker { align-items: start; }
+.ai-profile-picker { display: grid; gap: 6px; min-width: 0; }
+.ai-profile-picker-control { width: 100%; max-width: 280px; justify-self: end; min-width: 0; }
+.ai-profile-picker-note { margin: 0; font-size: 12px; font-weight: 400; color: var(--dim); overflow-wrap: anywhere; }
+.ai-profile-picker-note.text-danger { color: var(--danger); white-space: nowrap; }
 .ai-embedding-profile-trigger {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   width: 100%; min-height: 35px; padding: 6px 10px;

@@ -26,9 +26,11 @@ type SelectProps = {
   blockedLabel: string | null
   disabled: boolean
   onSelect: (id: string | null) => void
+  note?: string
+  warning?: string
 }
 
-export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onSelect }: SelectProps) {
+export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onSelect, note, warning }: SelectProps) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -54,9 +56,10 @@ export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onS
 
   return <div className="ai-model-picker ai-embedding-profile-picker">
     <span id={`${id}-label`}>Default profile</span>
-    <div className="relative min-w-0" onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
-    }}>
+    <div className="ai-profile-picker">
+      <div className="ai-profile-picker-control relative min-w-0" onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}>
       <button ref={trigger} type="button" disabled={disabled} className="ai-embedding-profile-trigger"
         aria-labelledby={`${id}-label ${id}-value`} aria-expanded={expanded} aria-controls={`${id}-options`}
         onClick={() => setOpen(!open)} onKeyDown={dismiss}>
@@ -76,6 +79,8 @@ export function ProfileSelect({ options, selectedId, blockedLabel, disabled, onS
           </button>
         </li>)}
       </ul>
+      </div>
+      {warning !== undefined ? <p className="ai-profile-picker-note text-danger" role="alert">{warning}</p> : note !== undefined ? <p className="ai-profile-picker-note">{note}</p> : null}
     </div>
   </div>
 }

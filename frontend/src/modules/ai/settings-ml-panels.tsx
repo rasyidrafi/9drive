@@ -19,7 +19,7 @@ import { AiRoutingSection } from './settings-ml-routing-panel'
 type WorkersSnapshot = Snapshot<{ workers: ImageWorker[] }>
 
 function aiTabLabel(tab: ProcessingAiTab) {
-  return tab === 'profiles' ? 'Historical profiles' : 'Settings'
+  return tab === 'profiles' ? 'Profile results' : 'Settings'
 }
 
 function ProcessingAiTabs({ tab }: { tab: ProcessingAiTab }) {

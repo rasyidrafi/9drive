@@ -21,7 +21,7 @@ export function MediaJobRow({ job, retry }: { job: MediaJob; retry: Retry }) {
       <div><dt>Error</dt><dd>{job.errorCode !== null && job.errorCode !== '' ? <code className="settings-media-code">{job.errorCode}</code> : '—'}</dd></div>
       <div><dt>Updated</dt><dd><TimeText value={job.updatedAt} fallback="—" /></dd></div>
     </dl>
-    {(job.status === 'failed' || job.status === 'completed') && <Button type="button" variant="outline"
+    {(job.status === 'failed' || job.status === 'completed') && <Button type="button" variant="outline" className="w-full max-w-[220px] justify-self-end"
       disabled={retry.busy || retry.readBlocked} loading={retry.pending === job.id} onClick={() => void retry.retryFailed(job.id)}>
       Regenerate thumbnail
     </Button>}

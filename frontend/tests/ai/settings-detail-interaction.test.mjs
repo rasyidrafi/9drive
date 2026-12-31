@@ -101,6 +101,7 @@ async function choose(select, value) {
 }
 
 const embeddingPicker = row => row.querySelector('.ai-embedding-profile-trigger')
+const profileNote = row => row.querySelector('.ai-profile-picker-note')
 const embeddingOptions = trigger => document.getElementById(trigger.getAttribute('aria-controls'))
 const embeddingOption = (trigger, label) => [...embeddingOptions(trigger).querySelectorAll('button')]
   .find(option => option.textContent.startsWith(label))
@@ -340,15 +341,24 @@ test('face profile dropdown distinguishes an external profile from an analysis-o
     profiles: [...catalog, { ...alternative, peoplePolicy: null, video: false }],
     workers: [{ id: 'worker-5', name: 'Local face', status: 'active', online: true, grants: [{ task: 'face.analysis', ...faceModel }] }],
   })
-  const row = container.querySelector('input[role="switch"][aria-label="Face analysis"]').closest('li')
+  const faceSwitch = container.querySelector('input[role="switch"][aria-label="Face analysis"]')
+  const row = faceSwitch.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
+  assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
+  await act(async () => faceSwitch.click())
+  assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
   const trigger = embeddingPicker(row)
   await act(async () => trigger.click())
   assert.match(embeddingOption(trigger, 'face-a').textContent, /1 worker registered/)
   assert.match(embeddingOption(trigger, 'SFace').textContent, /Analysis only.*No workers/)
+  await chooseEmbedding(row, 'face-a')
+  assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
   await chooseEmbedding(row, 'SFace')
   assert.match(trigger.textContent, /SFace/)
   assert.match(row.textContent, /do not appear in People/)
+  assert.match(profileNote(row).textContent, /No worker registered\. Automatic processing won’t run\./)
+  assert.ok(profileNote(row).classList.contains('text-danger'))
+  assert.ok(row.querySelector('button[aria-expanded] .text-danger') === null)
 })
 
 test('embedding disclosure matches exact catalog grants when switching default', async () => {
@@ -405,6 +415,10 @@ test('embedding disclosure matches exact catalog grants when switching default',
   await chooseEmbedding(row, 'embedding-c')
   assert.match(modelCard.textContent, /0 workers/)
   assert.match(modelCard.textContent, /No worker is registered for this model and revision/)
+  assert.match(profileNote(row).textContent, /No worker registered\. Automatic processing won’t run\./)
+  assert.ok(profileNote(row).classList.contains('text-danger'))
+  assert.doesNotMatch(row.textContent, /Applies to new uploads\. Existing albums/)
+  assert.ok(header.querySelector('.text-danger') === null)
 })
 
 test('turning off embedding preserves its stored profile', async () => {
@@ -448,7 +462,9 @@ test('legacy opted-out policies stay off until an individual feature is enabled 
   const row = embed.closest('li')
   await act(async () => row.querySelector('button[aria-expanded]').click())
   assert.equal(embeddingPicker(row).disabled, false)
-  assert.match(row.textContent, /existing albums and results stay available/i)
+  assert.match(profileNote(row).textContent, /Applies to new uploads\. Existing albums and results stay available\. Earlier uploads keep their original profile\./)
+  assert.ok(!profileNote(row).classList.contains('text-danger'))
+  assert.equal(row.querySelectorAll('.ai-profile-picker-note').length, 1)
   await act(async () => embed.click())
   assert.ok(!save.disabled && !reset.disabled)
   await act(async () => reset.click())
@@ -479,7 +495,7 @@ test('automatic processing save keeps its label and shows a spinner while saving
   assert.equal(save.textContent, 'Save automatic processing')
 })
 
-test('AI subtabs separate settings from historical profiles, with library tasks inside Settings', async () => {
+test('AI subtabs separate settings from profile results, with library tasks inside Settings', async () => {
   await render('processing-ai')
   const nav = container.querySelector('nav[aria-label="AI features"]')
   const active = () => nav.querySelector('[aria-current="page"]').textContent.trim()
@@ -496,7 +512,7 @@ test('AI subtabs separate settings from historical profiles, with library tasks 
   assert.ok([...nav.querySelectorAll('a')].every(link => link.textContent.trim() !== 'Tasks'))
   assert.equal(active(), 'Settings')
   assert.deepEqual([settings(), backfill(), profiles()], [true, true, false])
-  await go('Historical profiles')
+  await go('Profile results')
   assert.deepEqual([settings(), backfill(), profiles()], [false, false, true])
   await go('Settings')
   assert.deepEqual([settings(), backfill(), profiles()], [true, true, false])
@@ -517,7 +533,7 @@ test('AI processing subtabs show layout-matched skeletons until their data loads
   assert.equal(visible('#ml-backfill-title').textContent, 'Existing library')
   assert.equal(container.querySelectorAll('#ml-queue .skeleton-bone').length, 2)
   assert.ok(!visible('#ml-backfill-content select'))
-  await go('Historical profiles')
+  await go('Profile results')
   assert.equal(visible('.skeleton').querySelectorAll('ul').length, 2)
   assert.equal(visible('.skeleton').querySelectorAll('button').length, 0)
   await act(async () => finish())

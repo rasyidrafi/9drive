@@ -57,8 +57,10 @@ export function CompressionHistorySection({
   return (
     <section className="storage-stack compression-owner-history" aria-labelledby="compression-jobs-title">
       <SettingsSectionHeader id="compression-jobs-title" tabIndex={-1} title={review ? 'Ready for review' : 'Compression activity'}>
-        {!review && <CompressionJobTypeFilter value={task} disabled={bulkBusy} onChange={changeTask} />}
-        {!review && <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />}
+        {!review && <div className="settings-compression-history-filters">
+          <CompressionJobTypeFilter value={task} disabled={bulkBusy} onChange={changeTask} />
+          <CompressionJobStatusFilter value={status} disabled={bulkBusy} onChange={changeStatus} />
+        </div>}
       </SettingsSectionHeader>
       <StorageNotice feedback={retry.jobFeedback} />
       {review ? (
