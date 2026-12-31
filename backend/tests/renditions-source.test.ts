@@ -73,6 +73,26 @@ test('a blank S3 checksum requires the exact published output and provider times
   await assert.rejects(read(1234))
 })
 
+test('stale synthetic pins from gateway drift are accepted only with a content digest', async () => {
+  const { inspectVersion } = await import('../src/modules/renditions/source.js')
+  const digest = 'b'.repeat(64)
+  // WHY: Production shapes observed 31 Dec: object modtime drifted seconds after the publication HEAD, changing the synthetic ETag for identical bytes.
+  const read = (file: any, etag: string) => inspectVersion(file, {
+    total: file.sizeBytes, length: file.sizeBytes, signal: AbortSignal.timeout(1000),
+    store: { inspect: async () => ({ id: file.providerFileId, size: file.sizeBytes,
+      mimeType: 'audio/webm', checksum: etag, etag, modifiedMs: 1798539610000 }) } as never,
+  })
+  const staleStrong = s3File({ contentSha256: digest, checksum: '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' })
+  assert.equal((await read(staleStrong, '"ea313a61fe0f54ac5faac0d843d5a368"')).etag, '"ea313a61fe0f54ac5faac0d843d5a368"')
+  const blankPin = s3File({ contentSha256: digest, checksum: '""' })
+  assert.equal((await read(blankPin, '"cccccccccccccccccccccccccccccccc"')).etag, '"cccccccccccccccccccccccccccccccc"')
+  const noDigest = s3File({ contentSha256: null, checksum: '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' })
+  await assert.rejects(read(noDigest, '"ea313a61fe0f54ac5faac0d843d5a368"'), { code: 'RENDITION_SOURCE_CHANGED' })
+  const wrongDatedDigest = s3File({ contentSha256: 'a'.repeat(64), checksum: `modified:1798539606000:${'b'.repeat(64)}` })
+  await assert.rejects(read(wrongDatedDigest, '"ea313a61fe0f54ac5faac0d843d5a368"'), { code: 'RENDITION_SOURCE_CHANGED' })
+  await assert.rejects(read(staleStrong, '"another"'), { code: 'RENDITION_SOURCE_CHANGED' })
+})
+
 test('a dated file checksum matches a strong published ETag only for the same generation', async () => {
   const { inspectVersion } = await import('../src/modules/renditions/source.js')
   const { sourceVersion } = await import('../src/modules/media/version.js')
