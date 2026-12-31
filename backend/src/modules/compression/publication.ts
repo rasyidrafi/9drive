@@ -178,7 +178,9 @@ async function replace(job: Job) {
       thumbnailOverrideSource: overrideSource(file, { version, mimeType: output.mimeType }),
       originalSha256, originalSizeBytes: file.originalSizeBytes ?? original.size,
       contentSha256, pendingSha256: null, verifyAfter: null,
-      mediaIndexedAt: null, animationDelaysMs: Prisma.DbNull, mediaWidth: null, mediaHeight: null } })
+      /* WHY: A carried thumbnail keeps the already-probed dimensions; nulling them would strand the file without resolution because the carried job suppresses a re-thumbnail. */
+      mediaIndexedAt: carried ? file.mediaIndexedAt : null, animationDelaysMs: Prisma.DbNull,
+      mediaWidth: carried ? file.mediaWidth : null, mediaHeight: carried ? file.mediaHeight : null } })
     await updateAnalysis(tx, { job: live, next, original, output })
     if (!carried) await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
