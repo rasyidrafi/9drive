@@ -30,6 +30,7 @@ import { sourceVersion, activeThumbnailOverride } from '../media/version.js'
 import { thumbnailArtifact } from '../media/artifact.js'
 import { enqueue, taskFor } from '../media/queue.js'
 import { artifactNeedsRepair, signArtifactGet, verifyArtifactHead } from '../s3/direct-artifact.js'
+import { provider } from '../compression/provider.js'
 
 type PreviewFile = File & { connectedAccount: ConnectedAccount }
 type LeaseWorker = RegisteredWorker & { user: { status: string; role: string } }
@@ -342,6 +343,15 @@ function permanentPreviewFailure(error: unknown) {
   return error instanceof HttpError && !artifactNeedsRepair(error) && error.status < HTTP.INTERNAL_SERVER_ERROR && error.status !== HTTP.TOO_MANY_REQUESTS
 }
 
+/* WHY: A source object that no longer exists in storage can never become ready; deferring it forever would cycle the job indefinitely. Best-effort input returns no frames so the worker completes with an empty result. Transient inspect failures still defer below. */
+async function sourceObjectMissing(file: PreviewFile): Promise<boolean> {
+  try {
+    return await provider(file).inspect(file, file.providerFileId) === null
+  } catch {
+    return false
+  }
+}
+
 export async function leasedArtifact(request: RenderRequest) {
   const { worker, id, leaseHash, signal } = request
   const before = await loadLease(id)
@@ -351,6 +361,7 @@ export async function leasedArtifact(request: RenderRequest) {
     return selected ? await leasedThumbnail(request, { before, selected }) : await signedFrames(before, request)
   } catch (error) {
     if (signal.aborted || !await currentLease(before, request)) return null
+    if (await sourceObjectMissing(before.file)) return { frames: [] }
     if (permanentPreviewFailure(error)) throw error
     return await deferMissingArtifact(before.job, request)
   }

@@ -483,6 +483,9 @@ def _validate_assembled_result(result, job, frame_count):
 
 def _infer_frames(frames, job, plugin):
     profile = job_profile(job, job.task)
+    # WHY: Best-effort face analysis: a corrupt frame, an undecodable still, or no frames at all (missing/broken source) must complete with an empty result instead of failing the job into a retry loop. Other tasks keep strict input accounting.
+    if job.task == 'face.analysis' and len(frames) == 0:
+        return validate_result({'faces': []}, job.task, job)
     if not 1 <= len(frames) <= frame_limit(profile):
         raise PluginError('INVALID_INPUT')
     if job.task == 'image.caption':
@@ -491,7 +494,18 @@ def _infer_frames(frames, job, plugin):
         classify = getattr(plugin, '__dict__', {}).get('classify_frames')
         if classify is not None:
             return validate_result(classify(frames, job), job.task, job)
-    results = [validate_result(plugin(frame, job), job.task, job) for frame in frames]
+    results = []
+    inferred = 0
+    for frame in frames:
+        try:
+            results.append(validate_result(plugin(frame, job), job.task, job))
+            inferred += 1
+        except PluginError:
+            if job.task != 'face.analysis':
+                raise
+            results.append(validate_result({'faces': []}, job.task, job))
+    if job.task == 'face.analysis' and inferred == 0:
+        return validate_result({'faces': []}, job.task, job)
     result = aggregate(results, job)
     # Validate the assembled result without permitting plugins to supply frame IDs.
     return _validate_assembled_result(result, job, len(frames))
