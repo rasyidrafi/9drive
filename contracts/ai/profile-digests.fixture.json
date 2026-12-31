@@ -3,7 +3,7 @@
     "task": "face.analysis",
     "modelId": "nine-drive/yunet-edgeface-s-gamma",
     "modelRevision": "yunet23mar-edgeface-s-gamma-v2",
-    "profileDigest": "320490d71b467073f26e27a4cbff4080d1f74f708a1d692b938c1b400392b3f1"
+    "profileDigest": "26c5f12dd4fd843f86f9fb5e336b643bd482fee083f58f10153f279250d9f131"
   },
   {
     "task": "image.embedding",

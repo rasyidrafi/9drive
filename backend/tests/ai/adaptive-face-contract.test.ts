@@ -20,10 +20,10 @@ test('adaptive face approval is exact and rejects the retired revision', () => {
   assert.ok(adaptive)
   assert.equal(legacy, undefined)
   assert.equal(adaptive.sampling, 'face-adaptive-v2')
-  assert.equal(adaptive.maxFrames, 16)
+  assert.equal(adaptive.maxFrames, 12)
   assert.equal(adaptive.maxFaces, 16)
   assert.equal(adaptive.releaseLock, 'edgeface-release-v2')
-  assert.equal(profileDigest(adaptive), '320490d71b467073f26e27a4cbff4080d1f74f708a1d692b938c1b400392b3f1')
+  assert.equal(profileDigest(adaptive), '26c5f12dd4fd843f86f9fb5e336b643bd482fee083f58f10153f279250d9f131')
 
   assert.equal(isAdaptiveFaceProfile(adaptiveTuple), true)
   for (const tuple of [
@@ -55,7 +55,7 @@ test('the new digest fixture contains only the current EdgeFace revision', () =>
     task: string; modelId: string; modelRevision: string; profileDigest: string
   }>
   assert.deepEqual(fixtures.filter(row => row.modelId === adaptiveTuple.modelId).map(row => [row.modelRevision, row.profileDigest]), [
-    ['yunet23mar-edgeface-s-gamma-v2', '320490d71b467073f26e27a4cbff4080d1f74f708a1d692b938c1b400392b3f1'],
+    ['yunet23mar-edgeface-s-gamma-v2', '26c5f12dd4fd843f86f9fb5e336b643bd482fee083f58f10153f279250d9f131'],
   ])
 })
 

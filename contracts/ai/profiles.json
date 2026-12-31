@@ -7,7 +7,7 @@
     "contract": "face-tracks-v1",
     "rendition": "preview-1536",
     "sampling": "face-adaptive-v2",
-    "maxFrames": 16,
+    "maxFrames": 12,
     "maxFaces": 16,
     "dimension": 512,
     "norm": "l2",

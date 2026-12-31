@@ -47,14 +47,14 @@ const animationOptions = (onReachableDisplays?: (count: number) => void) => ({
 test('adaptive timeline anchors span the full duration at spaced targets', () => {
   const frames = Array.from({ length: 30 }, (_, index) => ({ start: index * 100, duration: 100 }))
   const full = planAdaptiveTargets({ frames })
-  assert.deepEqual(full.anchors, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 29])
+  assert.deepEqual(full.anchors, [0, 2, 5, 8, 10, 13, 16, 19, 21, 24, 27, 29])
   assert.equal(full.duration, 3000)
 
   const short = planAdaptiveTargets({ frames: frames.slice(0, 4) })
   assert.deepEqual(short.anchors, [0, 1, 2, 3])
   assert.equal(short.duration, 400)
   assert.deepEqual(limitAdaptiveTargets(full.anchors, 2), [0, 29])
-  assert.deepEqual(limitAdaptiveTargets(full.anchors, 4), [0, 10, 20, 29])
+  assert.deepEqual(limitAdaptiveTargets(full.anchors, 4), [0, 10, 19, 29])
 })
 
 test('adaptive sampling returns each short display and reports its reachable count', async () => {
@@ -73,13 +73,13 @@ test('adaptive sampling returns each short display and reports its reachable cou
 
 test('adaptive change ranking keeps local changes, exact holds and the final display', async () => {
   const parts: GifPart[] = [{ x: 0, y: 0, width: 3, height: 3, pixels: Array(9).fill(3), delay: 100 }]
-  for (const pixel of [1, 2, 1, 1, 2, 1, ...Array(11).fill(1)]) {
+  for (const pixel of [1, 1, 2, 1, 2, 1, ...Array(11).fill(1)]) {
     parts.push({ x: 2, y: 2, width: 1, height: 1, pixels: [pixel], delay: 100 })
   }
   let reachable = 0
   const frames = await animationFrames(gif(3, 3, parts), { mime: 'image/gif', signal: new AbortController().signal,
     options: animationOptions(count => { reachable = count }) })
-  const expectedIndices = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17]
+  const expectedIndices = [0, 1, 3, 4, 6, 8, 9, 11, 13, 14, 16, 17]
   assert.equal(reachable, 18)
   assert.deepEqual(frames.map(frame => frame.timestampMs), expectedIndices.map(index => index * 100))
   assert.deepEqual([...frames[2]!.rgba.subarray(32, 36)], [0, 255, 0, 255])

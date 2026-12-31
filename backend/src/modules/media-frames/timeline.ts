@@ -14,7 +14,7 @@ export const maxDecodedPixels = 160_000_000
 // WHY: it needs a larger decode budget than posters and manual frames.
 export const adaptiveFaceMaxDecodedPixels = 960_000_000
 
-export const adaptiveFaceMaxCandidates = 16
+export const adaptiveFaceMaxCandidates = 12
 
 const PRESENTATION_WINDOWS = 5
 const REACHABLE_POSITIONS = {

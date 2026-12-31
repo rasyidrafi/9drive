@@ -67,7 +67,7 @@ test('a nonrepresentative crop needs the exact saved box and exact manifest dige
 test('adaptive People sample expansion checks the pinned profile, full track, and short manifests', () => {
   const profile = {
     task: 'face.analysis', modelId: 'nine-drive/yunet-edgeface-s-gamma',
-    modelRevision: 'yunet23mar-edgeface-s-gamma-v2', maxFrames: 16, sampling: 'face-adaptive-v2',
+    modelRevision: 'yunet23mar-edgeface-s-gamma-v2', maxFrames: 12, sampling: 'face-adaptive-v2',
     adapter: 'yunet-edgeface-s-gamma-v1', releaseLock: 'edgeface-release-v2',
   }
   const box = [0.1, 0.1, 0.5, 0.5]
