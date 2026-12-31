@@ -523,6 +523,49 @@ test('pending and failed previews hide playback controls even with a known signe
   assert.equal(source(), 'https://s3.test/signed')
 })
 
+test('parses actual SigV4 expiry from signed direct URLs', async () => {
+  const { previewUrlExpiresAt } = await vite.ssrLoadModule('/src/components/drive/video-player-utils.ts')
+  const url = 'https://s3.test/video?X-Amz-Date=20260101T000000Z&X-Amz-Expires=120'
+  assert.equal(previewUrlExpiresAt(url), Date.parse('2026-01-01T00:00:00Z') + 120_000)
+  assert.equal(previewUrlExpiresAt('https://s3.test/video'), undefined)
+  assert.equal(previewUrlExpiresAt(undefined), undefined)
+})
+
+test('renews a direct URL from structured refresh metadata before its signed expiry', async () => {
+  let requests = 0
+  const oldUrl = 'https://s3.test/old?X-Amz-Date=20260101T000000Z&X-Amz-Expires=300'
+  const freshUrl = 'https://s3.test/new?X-Amz-Date=20260101T000000Z&X-Amz-Expires=300'
+  await render({
+    src: '/preview/old', directUrl: oldUrl, directExpiresAt: Date.now() + 900,
+    title: 'a.mp4',
+    onRefresh: async () => {
+      requests++
+      return { url: '/preview/new', version: 'v1', directUrl: freshUrl, directExpiresAt: Date.now() + 300_000 }
+    },
+  })
+  assert.equal(source(), oldUrl)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_050)) })
+  assert.equal(requests, 1)
+  assert.equal(source(), freshUrl)
+})
+
+test('structured renewal updates both the capability base and the original direct URL', async () => {
+  let requests = 0
+  await render({
+    src: '/preview/old', hls: '/preview/old/hls/master.m3u8', qualities: [720, 1080],
+    directUrl: 'https://s3.test/old', title: 'a.mp4',
+    onRefresh: async () => {
+      requests++
+      return { url: '/preview/new', version: 'v1', directUrl: 'https://s3.test/new', directExpiresAt: Date.now() + 300_000 }
+    },
+  })
+  await fail()
+  assert.equal(requests, 1)
+  assert.equal(source(), '/preview/new/hls/master.m3u8')
+  await select('Quality', 'original')
+  assert.equal(source(), 'https://s3.test/new')
+})
+
 test('falls back from direct delivery to the proxy and handles a denied renewal', async () => {
   let requests = 0
   await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4', onRefresh: async () => { requests++; throw new Error('denied') } })

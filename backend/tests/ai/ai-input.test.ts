@@ -13,7 +13,9 @@ type Frame = { key: string; bytes: number; digest: string; mime: 'image/webp'; t
 const frame = (timestampMs = 0): Frame => ({ key: `.9drive-private/processing/11111111-1111-4111-8111-111111111111/frame-0.webp/${DIGEST}`, bytes: 42, digest: DIGEST, mime: 'image/webp', timestampMs })
 let frames: Frame[] = [frame()]
 let renderCalls = 0, heads = 0, signs = 0
+let activeHeads = 0, maxConcurrentHeads = 0
 let onRender: (() => void | Promise<void>) | undefined, onSign: (() => void) | undefined
+let headHook: (() => void | Promise<void>) | undefined
 let renderSignal: AbortSignal | undefined
 let useRealArtifact = false
 let proofs: Array<string | null> = ['proof']
@@ -32,9 +34,13 @@ mock.module('../../src/modules/ai/still-preview.js', () => ({ createVisualFrames
 mock.module('../../src/modules/s3/direct-artifact.js', () => ({
   artifactNeedsRepair,
   verifyArtifactHead: async (...args: Parameters<typeof realVerifyArtifactHead>) => {
-    heads++; if (failHead) throw new Error('invalid head')
-    if (args[1].key === 'obsolete') throw new HttpError(409, 'ARTIFACT_STALE', 'Changed generation')
-    if (useRealArtifact) return await realVerifyArtifactHead(...args)
+    heads++; activeHeads++; maxConcurrentHeads = Math.max(maxConcurrentHeads, activeHeads)
+    try {
+      await headHook?.()
+      if (failHead) throw new Error('invalid head')
+      if (args[1].key === 'obsolete') throw new HttpError(409, 'ARTIFACT_STALE', 'Changed generation')
+      if (useRealArtifact) return await realVerifyArtifactHead(...args)
+    } finally { activeHeads-- }
   },
   signArtifactGet: async (...args: Parameters<typeof realSignArtifactGet>) => {
     signs++; signedExpiry = args[1].expiresAt; onSign?.()
@@ -73,6 +79,7 @@ function request() { return { worker: worker() as never, id: 'job', leaseHash: '
 beforeEach(() => {
   cachedFrame = null
   frames = [frame()]; renderCalls = heads = signs = loads = 0; updates = []; bindingCount = 1
+  activeHeads = maxConcurrentHeads = 0; headHook = undefined
   signedExpiry = undefined; published = undefined; renderSignal = undefined; useRealArtifact = false; proofs = ['proof']; onRender = onSign = undefined; failHead = failRender = false
   row = context()
   Reflect.set(prisma.aiJob, 'findFirst', async () => { loads++; return row })
@@ -246,7 +253,7 @@ test('input route returns only direct frame references and uniformly denies inva
 })
 
 
-test('real S3 metadata HEAD and signed GET produce a short-lived HTTPS receipt URL', async () => {
+test('real S3 metadata HEAD is cancellable and signed GET is short-lived', async () => {
   useRealArtifact = true
   const { encryptText } = await import('../../src/utils/crypto.js')
   const encrypted = encryptText('fixture')
@@ -258,8 +265,21 @@ test('real S3 metadata HEAD and signed GET produce a short-lived HTTPS receipt U
     objectKey: where.objectKey, verifiedEtag: '"current"', verifiedVersion: null,
   }))
   let headBytes = 42
-  const send = spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown) => {
+  let stallHead = false
+  const started = Promise.withResolvers<void>()
+  const cancelled = Promise.withResolvers<void>()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation((async (command: unknown, options: { abortSignal: AbortSignal }) => {
     expect(command).toBeInstanceOf(HeadObjectCommand)
+    expect(options.abortSignal).toBeInstanceOf(AbortSignal)
+    if (stallHead) {
+      await new Promise<never>((_resolve, reject) => {
+        options.abortSignal.addEventListener('abort', () => {
+          cancelled.resolve()
+          reject(options.abortSignal.reason)
+        }, { once: true })
+        started.resolve()
+      })
+    }
     return { ETag: '"current"', ContentLength: headBytes, ContentType: 'image/webp', ChecksumSHA256: Buffer.from(DIGEST, 'hex').toString('base64'), $metadata: { httpStatusCode: 200 } }
   }) as typeof S3Client.prototype.send)
   try {
@@ -275,6 +295,14 @@ test('real S3 metadata HEAD and signed GET produce a short-lived HTTPS receipt U
     headBytes = 41
     signs = 0
     await expect(leasedArtifact(request())).rejects.toMatchObject({ code: 'AI_PREVIEW_PENDING' })
+    expect(signs).toBe(0)
+    stallHead = true
+    const controller = new AbortController()
+    const pending = leasedArtifact({ ...request(), signal: controller.signal })
+    await started.promise
+    controller.abort()
+    await expect(pending).resolves.toBeNull()
+    await cancelled.promise
     expect(signs).toBe(0)
   } finally { send.mockRestore() }
 })
@@ -333,4 +361,102 @@ test('disconnecting the last consumer aborts the shared render and never publish
   release()
   expect(await pending).toBeNull()
   expect(signs).toBe(0)
+})
+
+const faceVideo = (index: number) => {
+  const digest = index.toString(16).padStart(64, '0')
+  return { ...frame(index * 1000), digest,
+    key: `.9drive-private/processing/11111111-1111-4111-8111-111111111111/frame-${index}.webp/${digest}` }
+}
+function faceVideoContext() {
+  const profile = findProfile(faceGrant)!
+  const faceWorker = { ...worker(), grants: [faceGrant] }
+  const video = makeFile({ mimeType: 'video/mp4' })
+  const job = { ...faceGrant, executionModelId: faceGrant.modelId, executionModelRevision: faceGrant.modelRevision,
+    profileId: profile.id, scopeEpoch: 3, videoFaceConsent: true }
+  row = context({ file: video, worker: faceWorker, job })
+  return { worker: faceWorker as never }
+}
+const waitFor = async (check: () => boolean) => {
+  const deadline = Date.now() + 2000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for frame I/O')
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+test('frame metadata probes are capped and share one process budget across batches', async () => {
+  frames = Array.from({ length: 12 }, (_, index) => faceVideo(index))
+  const face = faceVideoContext()
+  headHook = async () => { await new Promise(resolve => setTimeout(resolve, 10)) }
+  const first = await leasedArtifact({ ...request(), id: 'job-a', worker: face.worker })
+  expect(first?.frames.map(item => item.sha256)).toEqual(frames.map(item => item.digest))
+  expect(heads).toBe(12); expect(maxConcurrentHeads).toBeLessThanOrEqual(3)
+  expect(maxConcurrentHeads).toBeGreaterThanOrEqual(2)
+
+  heads = signs = 0; maxConcurrentHeads = 0; activeHeads = 0
+  await Promise.all([
+    leasedArtifact({ ...request(), id: 'job-left', worker: face.worker }),
+    leasedArtifact({ ...request(), id: 'job-right', worker: face.worker }),
+  ])
+  expect(heads).toBe(24)
+  expect(maxConcurrentHeads).toBeLessThanOrEqual(3)
+  expect(maxConcurrentHeads).toBeGreaterThanOrEqual(2)
+})
+
+test('failed frame probe stops queued probes and releases shared slots', async () => {
+  frames = Array.from({ length: 12 }, (_, index) => faceVideo(index))
+  const face = faceVideoContext()
+  let calls = 0
+  let ready!: () => void, release!: () => void
+  const threeStarted = new Promise<void>(resolve => { ready = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  headHook = async () => {
+    const call = ++calls
+    if (call === 3) ready()
+    if (call === 1) { await threeStarted; throw new HttpError(409, 'ARTIFACT_STALE', 'Changed generation') }
+    await gate
+  }
+  try {
+    await expect(leasedArtifact({ ...request(), worker: face.worker })).rejects.toMatchObject({ code: 'AI_PREVIEW_PENDING' })
+    expect(calls).toBe(3)
+    expect(signs).toBe(0)
+  } finally {
+    release()
+  }
+  await waitFor(() => activeHeads === 0)
+  headHook = undefined
+  heads = maxConcurrentHeads = 0
+  const next = await leasedArtifact({ ...request(), id: 'job-next', worker: face.worker })
+  expect(next?.frames).toHaveLength(12)
+  expect(maxConcurrentHeads).toBeLessThanOrEqual(3)
+})
+
+test('caller cancellation stops queued probes without waiting for active metadata reads', async () => {
+  frames = Array.from({ length: 12 }, (_, index) => faceVideo(index))
+  const face = faceVideoContext()
+  let calls = 0
+  let ready!: () => void, release!: () => void
+  const threeStarted = new Promise<void>(resolve => { ready = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  headHook = async () => {
+    const call = ++calls
+    if (call === 3) ready()
+    await gate
+  }
+  const controller = new AbortController()
+  const pending = leasedArtifact({ ...request(), worker: face.worker, signal: controller.signal })
+  await threeStarted
+  controller.abort()
+  try {
+    expect(await pending).toBeNull()
+    expect(calls).toBe(3)
+    expect(signs).toBe(0)
+  } finally {
+    release()
+  }
+  await waitFor(() => activeHeads === 0)
+  headHook = undefined
+  const next = await leasedArtifact({ ...request(), id: 'job-after-cancel', worker: face.worker })
+  expect(next?.frames).toHaveLength(12)
 })

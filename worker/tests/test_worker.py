@@ -1,5 +1,6 @@
 import base64
 import contextlib
+from email.message import Message
 import hashlib
 import io
 import ssl
@@ -11,14 +12,19 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
+from nine_drive_worker import client as worker_client
 from nine_drive_worker import Job, PluginError, siglip
-from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MAX_JSON
+from nine_drive_worker.client import (InvalidPreview, StorageGenerationError, StorageUnavailable,
+                                      _read_frames, MAX_FRAME_FETCH_CONCURRENCY, MAX_IMAGE, MAX_JSON)
 from nine_drive_worker.input_policy import empty_result, should_skip_frame
+from nine_drive_worker.host_budget import LeaseLost
 from nine_drive_worker.runner import _infer_frames
 from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
@@ -171,8 +177,25 @@ class PreviewStorage(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path != '/frame?X-Amz-Signature=fixture' or self.headers.get('Authorization') or self.headers.get('X-Worker-Lease'):
+        if (not self.path.startswith('/frame?X-Amz-Signature=fixture')
+                or self.headers.get('Authorization') or self.headers.get('X-Worker-Lease')):
             return self.send_error(403)
+        if getattr(self.server, 'fail_once', None) is not None:
+            status, self.server.fail_once = self.server.fail_once, None
+            return self.send_error(status)
+        if getattr(self.server, 'fail_status', None) is not None:
+            return self.send_error(self.server.fail_status)
+        expire_after = getattr(self.server, 'expire_after', None)
+        if expire_after is not None:
+            with self.server.first_lock:
+                now = time.monotonic()
+                if self.server.first_request is None:
+                    self.server.first_request = now
+                if now - self.server.first_request > expire_after:
+                    return self.send_error(403)
+        delay = getattr(self.server, 'delay', 0)
+        if delay:
+            time.sleep(delay)
         self.send_response(200)
         self.send_header('Content-Type', 'image/webp')
         self.send_header('Content-Length', str(len(WEBP)))
@@ -225,7 +248,9 @@ class MockApi(BaseHTTPRequestHandler):
                 job["taxonomyVersion"] = 1
             self.reply(200, {"job": job})
         elif path == f"/jobs/{JOB}/input":
-            if self.headers.get("Authorization") == "Bearer session-1":
+            if self.server.input_status != 200:
+                self.reply(self.server.input_status, {"code": "LEASE_STALE"})
+            elif self.headers.get("Authorization") == "Bearer session-1":
                 self.reply(401, {"error": "sensitive upstream diagnostic"})
             else:
                 self.server.accept = self.headers.get('Accept')
@@ -252,6 +277,8 @@ class WorkerTests(unittest.TestCase):
         tls.load_cert_chain(cert, key)
         storage = ThreadingHTTPServer(('127.0.0.1', 0), PreviewStorage)
         storage.socket = tls.wrap_socket(storage.socket, server_side=True)
+        storage.first_lock = Lock()
+        cls.storage_server = storage
         thread = Thread(target=storage.serve_forever, daemon=True)
         thread.start()
         cls.addClassCleanup(storage.server_close)
@@ -272,6 +299,12 @@ class WorkerTests(unittest.TestCase):
         self.server.task = "image.classification"
         self.server.rendition = "preview-384"
         self.server.taxonomy = TEST_TAXONOMY
+        self.server.input_status = 200
+        self.storage_server.fail_once = None
+        self.storage_server.fail_status = None
+        self.storage_server.expire_after = None
+        self.storage_server.first_request = None
+        self.storage_server.delay = 0
         loop = Thread(target=self.server.serve_forever, daemon=True)
         loop.start()
         self.addCleanup(self.server.server_close)
@@ -339,6 +372,69 @@ class WorkerTests(unittest.TestCase):
             self.server.frames = {'frames': values}
             with self.assertRaises(InvalidPreview):
                 client.frames(lease)
+
+    def test_storage_failures_stay_distinct_from_coordinator_lease_loss(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        lease = client.claim(0)
+        self.assertEqual(client.frames(lease), [WEBP])
+
+        self.server.calls.clear()
+        self.storage_server.fail_once = 503
+        with self.assertRaises(StorageUnavailable) as caught:
+            client.frames(lease)
+        self.assertEqual(caught.exception.status, 503)
+        self.assertEqual(len([c for c in self.server.calls if c[0] == f"/jobs/{JOB}/input"]), 1)
+
+        self.server.calls.clear()
+        self.storage_server.fail_once = 404
+        self.assertEqual(client.frames(lease), [WEBP])
+        self.assertEqual(len([c for c in self.server.calls if c[0] == f"/jobs/{JOB}/input"]), 2)
+
+        self.storage_server.fail_status = 503
+        with self.assertRaises(StorageUnavailable) as caught:
+            client.frames(lease)
+        self.assertEqual(caught.exception.status, 503)
+        self.storage_server.fail_status = 409
+        with self.assertRaises(StorageGenerationError) as caught:
+            client.frames(lease)
+        self.assertEqual(caught.exception.status, 409)
+
+        for status in (404, 409, 503):
+            self.storage_server.fail_once = None
+            self.storage_server.fail_status = status
+            lease = client.claim(0)
+            self.server.calls.clear()
+            self.assertEqual(process_job(client, lease, Mock()), "job failed")
+            self.assertFalse(any(call[0].endswith("/complete") for call in self.server.calls))
+            failures = [call[3] for call in self.server.calls if call[0] == f"/jobs/{JOB}/fail"]
+            self.assertEqual(failures, [{"code": "TEMPORARY", "retryable": True}])
+            input_calls = [call for call in self.server.calls if call[0] == f"/jobs/{JOB}/input"]
+            self.assertIn(len(input_calls), (1, 2))
+
+        self.storage_server.fail_status = None
+        for status in (404, 409):
+            self.server.input_status = status
+            self.server.calls.clear()
+            lease = client.claim(0)
+            self.server.calls.clear()
+            with self.assertRaises(ApiError) as caught:
+                client.frames(lease)
+            self.assertEqual(caught.exception.status, status)
+            self.assertEqual(len([c for c in self.server.calls if c[0] == f"/jobs/{JOB}/input"]), 1)
+            self.assertEqual(process_job(client, lease, Mock()), "lease lost")
+            self.assertFalse(any(call[0].endswith("/fail") for call in self.server.calls))
+        self.server.input_status = 200
+
+    def test_frames_fetch_signed_urls_concurrently_before_expiry(self):
+        client = Client(self.config, Credential(WORKER, "test-credential"))
+        lease = client.claim(0)
+        url = self.item['url']
+        self.server.frames = {'frames': [self.item, {**self.item, 'url': url + '&frame=1'}]}
+        self.storage_server.expire_after = 0.5
+        self.storage_server.delay = 0.7
+        started = time.monotonic()
+        self.assertEqual(client.frames(lease), [WEBP, WEBP])
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_task_preview_rendition_is_passed_to_the_plugin(self):
         self.server.task = "image.ocr"
@@ -597,6 +693,239 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(_describe_error(error), "ValueError: boom")
         self.assertEqual(_describe_error(PluginError("TEMPORARY")), "")
         self.assertEqual(_describe_error(None), "")
+
+
+class TrackedResponse:
+    def __init__(self, opener, body=b'', *, delay=0, wait_event=None, on_start=None, fail=None):
+        self.opener = opener
+        self.body = body
+        self.delay = delay
+        self.wait_event = wait_event
+        self.on_start = on_start
+        self.fail = fail
+        self.headers = Message()
+        self.headers['Content-Type'] = 'image/webp'
+        self.aborted = Event()
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.aborted.set()
+        self.opener.finished()
+
+    def read(self, _amount):
+        if self.on_start is not None:
+            self.on_start()
+        if self.wait_event is not None:
+            self.wait_event.wait(5)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.fail is not None:
+            raise self.fail
+        return self.body
+
+
+class TrackedOpener:
+    def __init__(self, produce):
+        self.produce = produce
+        self.lock = Lock()
+        self.calls = []
+        self.active = 0
+        self.max_active = 0
+
+    def open(self, request, timeout=None):
+        url = request.full_url
+        with self.lock:
+            self.calls.append(url)
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            return self.produce(self, url, timeout)
+        except BaseException:
+            self.finished()
+            raise
+
+    def finished(self):
+        with self.lock:
+            self.active -= 1
+
+
+def frame_index(url):
+    return int(parse_qs(urlsplit(url).query)['frame'][0])
+
+
+def manifest_response(items):
+    raw = json.dumps({'frames': items}).encode()
+    response = Mock()
+    response.headers.get_content_type.return_value = 'application/json'
+    response.read.return_value = raw
+    return response
+
+
+def make_frame(url, data):
+    return {'url': url, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+            'mimeType': 'image/webp'}
+
+
+class FrameFetchLimitTests(unittest.TestCase):
+    def wait_idle(self, predicate, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail('frame fetch slots did not release')
+
+    def frames(self, count, prefix='f'):
+        items, bodies = [], {}
+        for index in range(count):
+            data = b'RIFF\x00\x00\x00\x00WEBP' + prefix.encode() + bytes([index]) * (index + 1)
+            url = f'https://storage.example/{prefix}{index}?frame={index}&X-Amz-Signature=fixture'
+            bodies[url] = data
+            items.append(make_frame(url, data))
+        return items, bodies
+
+    def test_multi_frame_fetch_respects_shared_process_cap_and_order(self):
+        items, bodies = self.frames(8)
+
+        def produce(opener, url, _timeout):
+            index = frame_index(url)
+            return TrackedResponse(opener, bodies[url], delay=(7 - index) * 0.01)
+
+        opener = TrackedOpener(produce)
+        with patch('nine_drive_worker.client.build_opener', return_value=opener):
+            result = _read_frames(manifest_response(items), max_frames=8, api_url='https://ono.example/api')
+        self.assertEqual(result, [bodies[item['url']] for item in items])
+        self.assertEqual(len(opener.calls), 8)
+        self.assertLessEqual(opener.max_active, MAX_FRAME_FETCH_CONCURRENCY)
+        self.assertGreaterEqual(opener.max_active, 2)
+        self.wait_idle(lambda: worker_client._FRAME_FETCH_ACTIVE == 0 and opener.active == 0)
+
+        left, left_bodies = self.frames(6, 'left')
+        right, right_bodies = self.frames(6, 'right')
+        all_bodies = {**left_bodies, **right_bodies}
+        shared = TrackedOpener(lambda owner, url, _timeout: TrackedResponse(owner, all_bodies[url], delay=0.02))
+        results, errors = {}, []
+
+        def run(name, batch):
+            try:
+                results[name] = _read_frames(manifest_response(batch), max_frames=6, api_url='https://ono.example/api')
+            except BaseException as error:
+                errors.append(error)
+
+        with patch('nine_drive_worker.client.build_opener', return_value=shared):
+            threads = [Thread(target=run, args=('left', left)), Thread(target=run, args=('right', right))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertEqual(results['left'], [left_bodies[item['url']] for item in left])
+        self.assertEqual(results['right'], [right_bodies[item['url']] for item in right])
+        self.assertEqual(len(shared.calls), 12)
+        self.assertLessEqual(shared.max_active, MAX_FRAME_FETCH_CONCURRENCY)
+        self.wait_idle(lambda: worker_client._FRAME_FETCH_ACTIVE == 0 and shared.active == 0)
+
+    def test_frame_failure_stops_queue_and_releases_slots(self):
+        items, bodies = self.frames(8)
+        blockers = [0]
+        blockers_lock = Lock()
+        blockers_started = Event()
+        failure = HTTPError('https://storage.example/bad', 404, 'missing', Message(), io.BytesIO(b''))
+
+        def started():
+            with blockers_lock:
+                blockers[0] += 1
+                if blockers[0] >= 2:
+                    blockers_started.set()
+
+        def produce(opener, url, _timeout):
+            index = frame_index(url)
+            if index == 0 or index == 2:
+                response = TrackedResponse(opener, bodies[url], wait_event=None, on_start=started)
+                response.wait_event = response.aborted
+                return response
+            if index == 1:
+                return TrackedResponse(opener, bodies[url], wait_event=blockers_started, fail=failure)
+            raise AssertionError('speculative frame fetch')
+
+        opener = TrackedOpener(produce)
+        started_at = time.monotonic()
+        with patch('nine_drive_worker.client.build_opener', return_value=opener):
+            with self.assertRaises(StorageGenerationError):
+                _read_frames(manifest_response(items), max_frames=8, api_url='https://ono.example/api')
+        self.assertLess(time.monotonic() - started_at, 2.5)
+        self.assertEqual(sorted(frame_index(url) for url in opener.calls), [0, 1, 2])
+        self.wait_idle(lambda: worker_client._FRAME_FETCH_ACTIVE == 0 and opener.active == 0)
+
+    def test_frame_cancellation_stops_queue_without_retries(self):
+        items, bodies = self.frames(8)
+        started_count = [0]
+        started_lock = Lock()
+        ready = Event()
+        cancel = Event()
+
+        def on_start():
+            with started_lock:
+                started_count[0] += 1
+                if started_count[0] >= MAX_FRAME_FETCH_CONCURRENCY:
+                    ready.set()
+
+        def produce(opener, url, _timeout):
+            response = TrackedResponse(opener, bodies[url], on_start=on_start)
+            response.wait_event = response.aborted
+            return response
+
+        opener = TrackedOpener(produce)
+        errors = []
+
+        def run():
+            try:
+                _read_frames(manifest_response(items), max_frames=8, api_url='https://ono.example/api',
+                             cancelled=cancel.is_set)
+            except BaseException as error:
+                errors.append(error)
+
+        with patch('nine_drive_worker.client.build_opener', return_value=opener):
+            thread = Thread(target=run)
+            thread.start()
+            self.assertTrue(ready.wait(2))
+            cancel.set()
+            thread.join(timeout=2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], LeaseLost)
+        self.assertEqual(sorted(frame_index(url) for url in opener.calls), [0, 1, 2])
+        self.wait_idle(lambda: worker_client._FRAME_FETCH_ACTIVE == 0 and opener.active == 0)
+
+    def test_frame_deadline_aborts_active_and_stops_queue(self):
+        items, bodies = self.frames(6)
+        started = Event()
+
+        def produce(opener, url, _timeout):
+            response = TrackedResponse(opener, bodies[url], on_start=started.set)
+            response.wait_event = response.aborted
+            return response
+
+        opener = TrackedOpener(produce)
+        started_at = time.monotonic()
+        deadline = time.monotonic() + 0.2
+        with patch('nine_drive_worker.client.build_opener', return_value=opener):
+            with self.assertRaises(LeaseLost):
+                _read_frames(manifest_response(items), max_frames=6, api_url='https://ono.example/api',
+                             deadline=deadline)
+        self.assertLess(time.monotonic() - started_at, 1.5)
+        self.assertTrue(started.is_set())
+        self.assertEqual(len(opener.calls), MAX_FRAME_FETCH_CONCURRENCY)
+        self.wait_idle(lambda: worker_client._FRAME_FETCH_ACTIVE == 0 and opener.active == 0)
 
 
 if __name__ == "__main__":

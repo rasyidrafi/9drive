@@ -8,7 +8,8 @@ from http.client import HTTPException
 import json
 import os
 import re
-from threading import Lock
+import socket
+from threading import Condition, Event, Lock, Thread
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
@@ -16,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from . import Job
 from . import PluginError
+from .host_budget import LeaseLost
 from .profiles import AI_SCHEMA_VERSION, MODEL_PART, PINNED_TASKS, approved_profiles, frame_limit, job_profile
 from .resources import ResourceReporter
 
@@ -28,6 +30,10 @@ MAX_COMPLETION_BYTES = 256 * 1024
 MAX_IMAGE = 2 * 1024 * 1024
 MAX_FRAME_COUNT = 12
 MAX_FRAME_BYTES = 8_912_896  # 8.5 MiB decoded WebP payloads combined.
+MAX_FRAME_FETCH_CONCURRENCY = 3
+_FRAME_FETCH_CONDITION = Condition()
+_FRAME_FETCH_ACTIVE = 0
+_FRAME_WAIT_SECONDS = 0.05
 
 
 def encode_json(payload):
@@ -61,12 +67,104 @@ class ApiError(WorkerError):
         return self.status in (408, 429) or 500 <= self.status < 600
 
 
+class StorageError(WorkerError):
+    """Direct storage failure, distinct from coordinator API/lease responses."""
+
+    def __init__(self, status=None, *, transient=False, generation=False):
+        self.status = status
+        self.transient = transient
+        self.generation = generation
+        message = "Could not read storage frames." if status is None else f"Storage returned HTTP {status}."
+        super().__init__(message)
+
+
+class StorageUnavailable(StorageError):
+    def __init__(self, status=None):
+        super().__init__(status, transient=True)
+
+
+class StorageGenerationError(StorageError):
+    def __init__(self, status=None):
+        super().__init__(status, generation=True)
+
+
+def _storage_error(status):
+    if status in (401, 403, 404, 409, 412):
+        return StorageGenerationError(status)
+    if status in (408, 425, 429) or 500 <= status < 600:
+        return StorageUnavailable(status)
+    return StorageError(status)
+
+
 class InvalidPreview(WorkerError):
     def __init__(self):
         super().__init__("Invalid WebP preview from the worker API.")
 
 
-def _read_frames(response, max_frames=MAX_FRAME_COUNT, api_url=None):
+class _FrameBatchStopped(Exception):
+    pass
+
+
+def _frame_remaining(deadline):
+    if deadline is None:
+        return None
+    value = deadline() if callable(deadline) else deadline
+    return None if value is None else value - time.monotonic()
+
+
+def _check_frame_control(deadline, cancelled):
+    if cancelled is not None and cancelled():
+        raise LeaseLost()
+    remaining = _frame_remaining(deadline)
+    if remaining is not None and remaining <= 0:
+        raise LeaseLost()
+    return remaining
+
+
+def _wake_frame_slots():
+    with _FRAME_FETCH_CONDITION:
+        _FRAME_FETCH_CONDITION.notify_all()
+
+
+def _acquire_frame_slot(stop, deadline, cancelled):
+    global _FRAME_FETCH_ACTIVE
+    with _FRAME_FETCH_CONDITION:
+        while True:
+            if stop.is_set():
+                raise _FrameBatchStopped()
+            _check_frame_control(deadline, cancelled)
+            if _FRAME_FETCH_ACTIVE < MAX_FRAME_FETCH_CONCURRENCY:
+                _FRAME_FETCH_ACTIVE += 1
+                return
+            _FRAME_FETCH_CONDITION.wait(timeout=_FRAME_WAIT_SECONDS)
+
+
+def _release_frame_slot():
+    global _FRAME_FETCH_ACTIVE
+    with _FRAME_FETCH_CONDITION:
+        _FRAME_FETCH_ACTIVE -= 1
+        _FRAME_FETCH_CONDITION.notify_all()
+
+
+def _abort_response(response):
+    try:
+        fp = getattr(response, 'fp', None)
+        raw = getattr(fp, 'raw', None)
+        sock = getattr(raw, '_sock', None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+    except Exception:
+        pass
+    try:
+        response.close()
+    except Exception:
+        pass
+
+
+def _read_frames(response, max_frames=MAX_FRAME_COUNT, api_url=None, deadline=None, cancelled=None):
     if type(max_frames) is not int or not 1 <= max_frames <= MAX_FRAME_COUNT:
         raise InvalidPreview
     if response.headers.get_content_type() != 'application/json':
@@ -78,9 +176,8 @@ def _read_frames(response, max_frames=MAX_FRAME_COUNT, api_url=None):
         doc = json.loads(raw)
         if type(doc) is not dict or doc.keys() != {'frames'} or type(doc['frames']) is not list or not 1 <= len(doc['frames']) <= max_frames:
             raise InvalidPreview
-        frames = []
+        items = []
         remaining = MAX_FRAME_BYTES
-        opener = build_opener(ProxyHandler({}), NoRedirect())
         for item in doc['frames']:
             if type(item) is not dict or item.keys() != {'url', 'bytes', 'sha256', 'mimeType'}:
                 raise InvalidPreview
@@ -95,16 +192,139 @@ def _read_frames(response, max_frames=MAX_FRAME_COUNT, api_url=None):
             remaining -= size
             if remaining < 0:
                 raise InvalidPreview
-            with opener.open(Request(url, headers={'Accept': 'image/webp'}, method='GET'), timeout=105) as artifact:
-                if artifact.headers.get_content_type() != 'image/webp':
-                    raise InvalidPreview
-                data = artifact.read(size + 1)
-            if len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest) or data[:4] != b'RIFF' or data[8:12] != b'WEBP':
-                raise InvalidPreview
-            frames.append(data)
+            items.append((url, size, digest))
     except (ValueError, RecursionError):
         raise InvalidPreview from None
-    return frames
+    _check_frame_control(deadline, cancelled)
+    if len(items) == 1:
+        worker_count = 1
+    else:
+        worker_count = min(MAX_FRAME_FETCH_CONCURRENCY, len(items))
+    results = [None] * len(items)
+    state_lock = Lock()
+    stop = Event()
+    done = Event()
+    failure = []
+    active_responses = {}
+    next_item = [0]
+    opener = build_opener(ProxyHandler({}), NoRedirect())
+
+    def record_failure(error):
+        with state_lock:
+            if failure:
+                return
+            failure.append(error)
+            stop.set()
+            responses = list(active_responses.values())
+        _wake_frame_slots()
+        for active in responses:
+            _abort_response(active)
+
+    def worker():
+        while True:
+            if stop.is_set():
+                return
+            with state_lock:
+                if stop.is_set() or next_item[0] >= len(items):
+                    return
+                index = next_item[0]
+                next_item[0] += 1
+            url, size, digest = items[index]
+            try:
+                _acquire_frame_slot(stop, deadline, cancelled)
+                try:
+                    if stop.is_set():
+                        raise _FrameBatchStopped()
+                    remaining = _check_frame_control(deadline, cancelled)
+                    timeout = 105 if remaining is None else min(105, max(0.001, remaining))
+                    with opener.open(Request(url, headers={'Accept': 'image/webp'}, method='GET'), timeout=timeout) as artifact:
+                        with state_lock:
+                            if stop.is_set():
+                                raise _FrameBatchStopped()
+                            active_responses[id(artifact)] = artifact
+                        try:
+                            if artifact.headers.get_content_type() != 'image/webp':
+                                raise InvalidPreview
+                            data = artifact.read(size + 1)
+                        finally:
+                            with state_lock:
+                                active_responses.pop(id(artifact), None)
+                    if stop.is_set():
+                        raise _FrameBatchStopped()
+                    _check_frame_control(deadline, cancelled)
+                    if (len(data) != size or not hmac.compare_digest(hashlib.sha256(data).hexdigest(), digest)
+                            or data[:4] != b'RIFF' or data[8:12] != b'WEBP'):
+                        raise InvalidPreview
+                    results[index] = data
+                finally:
+                    _release_frame_slot()
+            except _FrameBatchStopped:
+                return
+            except LeaseLost as error:
+                record_failure(error)
+                return
+            except InvalidPreview as error:
+                record_failure(error)
+                return
+            except StorageError as error:
+                record_failure(error)
+                return
+            except HTTPError as error:
+                status = error.code
+                error.close()
+                if stop.is_set():
+                    return
+                record_failure(_storage_error(status))
+                return
+            except (URLError, HTTPException, OSError, ValueError):
+                if stop.is_set():
+                    return
+                try:
+                    _check_frame_control(deadline, cancelled)
+                except LeaseLost as error:
+                    record_failure(error)
+                    return
+                record_failure(StorageUnavailable())
+                return
+
+    def watcher():
+        while not done.wait(_FRAME_WAIT_SECONDS):
+            if stop.is_set():
+                return
+            try:
+                _check_frame_control(deadline, cancelled)
+            except LeaseLost as error:
+                record_failure(error)
+                return
+
+    watcher_thread = None
+    if deadline is not None or cancelled is not None:
+        watcher_thread = Thread(target=watcher, name='frame-fetch-watch', daemon=True)
+        watcher_thread.start()
+    threads = [Thread(target=worker, name=f'frame-fetch-{index}', daemon=True) for index in range(worker_count)]
+    for thread in threads:
+        thread.start()
+    try:
+        while True:
+            alive = [thread for thread in threads if thread.is_alive()]
+            if not alive:
+                break
+            if failure:
+                grace_deadline = time.monotonic() + 1.0
+                for thread in threads:
+                    if thread.is_alive():
+                        thread.join(timeout=max(0.0, grace_deadline - time.monotonic()))
+                break
+            alive[0].join(timeout=_FRAME_WAIT_SECONDS)
+    finally:
+        done.set()
+        if watcher_thread is not None:
+            watcher_thread.join(timeout=1)
+    if failure:
+        raise failure[0]
+    if any(result is None for result in results):
+        raise StorageUnavailable()
+    return results
 
 
 def matches(pattern, value):
@@ -304,7 +524,7 @@ class Client:
         self._resources = ResourceReporter()
 
     def _request(self, method, path, *, payload=None, bearer=None, lease=None, timeout=10,
-                 image=False, max_frames=MAX_FRAME_COUNT):
+                 image=False, max_frames=MAX_FRAME_COUNT, frame_deadline=None, frame_cancelled=None):
         headers = {"X-AI-Schema-Version": str(AI_SCHEMA_VERSION), "Accept": "application/json"}
         if bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
@@ -320,7 +540,8 @@ class Client:
         try:
             with opener.open(request, timeout=timeout) as response:
                 if image:
-                    return _read_frames(response, max_frames=max_frames, api_url=self.config.url)
+                    return _read_frames(response, max_frames=max_frames, api_url=self.config.url,
+                                        deadline=frame_deadline, cancelled=frame_cancelled)
                 data = response.read(MAX_JSON + 1)
         except HTTPError as error:
             error.close()
@@ -447,13 +668,25 @@ class Client:
     def _job_request(self, action, lease, *, method="POST", **kwargs):
         return self._authorized(method, f"/jobs/{lease.job.id}/{action}", lease=lease, **kwargs)
 
-    def frames(self, lease) -> list[bytes]:
+    def frames(self, lease, *, deadline=None, cancelled=None) -> list[bytes]:
         try:
             max_frames = frame_limit(job_profile(lease.job, lease.job.task))
         except PluginError:
             raise InvalidPreview from None
-        return self._job_request("input", lease, method="GET", image=True, timeout=105,
-                                 max_frames=max_frames)
+        deadline = lease.expires if deadline is None else deadline
+        for attempt in range(2):
+            _check_frame_control(deadline, cancelled)
+            remaining = _frame_remaining(deadline)
+            timeout = 105 if remaining is None else min(105, max(0.001, remaining))
+            try:
+                return self._job_request("input", lease, method="GET", image=True, timeout=timeout,
+                                         max_frames=max_frames, frame_deadline=deadline,
+                                         frame_cancelled=cancelled)
+            except StorageGenerationError:
+                if attempt == 1:
+                    raise
+                _check_frame_control(deadline, cancelled)
+        raise ProtocolError()
 
     def renew(self, lease):
         return deadline(self._job_request("renew", lease).get("leaseExpiresAt"))

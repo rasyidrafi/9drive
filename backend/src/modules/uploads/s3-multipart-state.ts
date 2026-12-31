@@ -100,7 +100,12 @@ function validChecksums(value: unknown, count: number): value is string[] {
 }
 
 export function hasFinalPart(session: UploadSession, manifest: Manifest) {
-  return BigInt(manifest.etags.length) * BigInt(partSizeOf(session)) >= session.sizeBytes
+  const NO_PARTS = 0n
+  const ONE_PART = 1n
+  const partSize = BigInt(partSizeOf(session))
+  const parts = BigInt(manifest.etags.length)
+  return parts > NO_PARTS && parts * partSize >= session.sizeBytes &&
+    (parts - ONE_PART) * partSize < session.sizeBytes
 }
 
 export function isActiveMultipart(session: UploadSession) {

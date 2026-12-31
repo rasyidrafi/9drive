@@ -18,21 +18,31 @@ export async function requestQuotaRefresh(tx: Prisma.TransactionClient, accountI
   })
 }
 
-// WHY: Refresh clicks for the same snapshot must not invalidate an in-flight audit.
+// WHY: Repeated clicks must not invalidate an in-flight audit or bypass failure cooldown.
 export async function queueQuotaAudit(tx: Prisma.TransactionClient, accountId: string) {
   await tx.compressionQuotaRefresh.createMany({ data: [{ accountId, revision: randomUUID() }], skipDuplicates: true })
 }
 
-// WHY: A complete object can be visible to LIST before publication releases its reservation.
-export async function reservedKeys(accountId: string, page: { Key?: string }[]) {
-  const keys = page.flatMap(({ Key }) => Key === undefined ? [] : [Key])
-  if (!keys.length) return new Set<string>()
+export class QuotaHoldSnapshotChangedError extends Error {
+  constructor() {
+    super('Quota hold snapshot changed during scan.')
+    this.name = 'QuotaHoldSnapshotChangedError'
+  }
+}
+
+export async function loadQuotaHoldKeys(accountId: string) {
   const held = await prisma.compressionObject.findMany({
-    where: { accountId, ...compressionHolds(), objectId: { in: keys } }, select: { objectId: true },
+    where: { accountId, ...compressionHolds() }, select: { objectId: true },
   })
   const uploads = await prisma.$queryRaw<{ objectId: string | null }[]>`SELECT JSON_UNQUOTE(JSON_EXTRACT(s3_parts, '$.key')) AS objectId
     FROM upload_sessions WHERE target_connected_account_id = ${accountId} AND status IN ('s3_multipart', 's3_busy')`
-  const reserved = new Set(held.map(item => item.objectId))
-  for (const upload of uploads) if (upload.objectId !== null) reserved.add(upload.objectId)
-  return reserved
+  const keys = new Set(held.map(item => item.objectId))
+  for (const upload of uploads) if (upload.objectId !== null) keys.add(upload.objectId)
+  return keys
+}
+
+export function sameQuotaHoldKeys(left: ReadonlySet<string>, right: ReadonlySet<string>) {
+  if (left.size !== right.size) return false
+  for (const key of left) if (!right.has(key)) return false
+  return true
 }

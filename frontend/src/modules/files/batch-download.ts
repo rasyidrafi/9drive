@@ -49,6 +49,7 @@ const defaultTimeout = 600_000
 const defaultInterval = 2_000
 const maxInterval = 15_000
 const requestTimeout = 20_000
+const cancelTimeout = 5_000
 const requestTimedOut = 408
 const serverError = 500
 const rateLimited = 429
@@ -61,8 +62,8 @@ function transient(error: unknown) {
     error.status === rateLimited || error.status === requestTimedOut
 }
 
-function requestArchive(body: object, prepareSignal: AbortSignal) {
-  const signal = AbortSignal.any([prepareSignal, AbortSignal.timeout(requestTimeout)])
+function requestArchive(body: object, { signal: caller, timeoutMs = requestTimeout }: { signal: AbortSignal; timeoutMs?: number }) {
+  const signal = AbortSignal.any([caller, AbortSignal.timeout(timeoutMs)])
   signal.throwIfAborted()
   return new Promise<unknown>((resolve, reject) => {
     const abort = () => reject(new DOMException('Archive request stopped', 'AbortError'))
@@ -79,7 +80,7 @@ async function retryArchiveRequest(body: object, { signal, progress, interval }:
   let delay = interval
   for (let failures = 1; ; failures++) {
     try {
-      return await requestArchive(body, signal)
+      return await requestArchive(body, { signal })
     } catch (error) {
       signal.throwIfAborted()
       if (!transient(error)) throw error
@@ -91,12 +92,16 @@ async function retryArchiveRequest(body: object, { signal, progress, interval }:
   }
 }
 
-async function prepare({ signal, fileIds, progress, pollIntervalMs = defaultInterval }: DownloadOptions) {
+type PendingArchive = { archiveId?: string }
+
+async function prepare(options: DownloadOptions, pending: PendingArchive) {
+  const { signal, fileIds, progress, pollIntervalMs = defaultInterval } = options
   const interval = Math.max(1, Math.min(pollIntervalMs, maxInterval))
   let delay = interval
   progress('Queueing archive…')
   // WHY: The server reuses an active selection even if the enqueue response was lost.
   let job = parseArchive(await retryArchiveRequest({ fileIds }, { signal, progress, interval }))
+  pending.archiveId = job.archiveId
   while (job.status === 'queued' || job.status === 'running') {
     progress(job.status === 'queued' ? 'Archive queued…' : 'Preparing archive…')
     await wait(delay, signal)
@@ -107,6 +112,15 @@ async function prepare({ signal, fileIds, progress, pollIntervalMs = defaultInte
   }
   if (job.status === 'failed') throw new Error('Archive preparation failed. Please retry.')
   return downloadUrl(job)
+}
+
+async function cancelPendingArchive(archiveId: string) {
+  try {
+    await requestArchive({ archiveId, cancel: true }, { signal: new AbortController().signal, timeoutMs: cancelTimeout })
+    return true
+  } catch {
+    return false
+  }
 }
 
 function nextDelay(delay: number) {
@@ -130,12 +144,17 @@ async function download(url: string, { destination, signal }: DownloadOptions) {
 
 export async function saveBatchZip(options: DownloadOptions) {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? defaultTimeout)
+  const pending: PendingArchive = {}
   let url: string
   try {
-    url = await prepare({ ...options, signal: AbortSignal.any([options.signal, timeout]) })
+    url = await prepare({ ...options, signal: AbortSignal.any([options.signal, timeout]) }, pending)
   } catch (error) {
-    if (options.signal.aborted) throw new DOMException('Download cancelled', 'AbortError')
-    if (timeout.aborted) throw new Error('Archive preparation timed out. Retry with the same selection to resume.')
+    if (options.signal.aborted) {
+      if (pending.archiveId !== undefined && await cancelPendingArchive(pending.archiveId))
+        throw new DOMException('Download cancelled', 'AbortError')
+      throw new Error('Stopped waiting for archive preparation. It may still finish on the server; retry the same selection to resume.')
+    }
+    if (timeout.aborted) throw new Error('Archive preparation may still be pending on the server. Retry the same selection to resume.')
     throw error
   }
   try {

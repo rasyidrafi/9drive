@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { HTTP } from '../../utils/http-status.js'
 import { buildS3ObjectKey, getS3ConfigForAccount } from '../s3/s3.service.js'
 import type { ObjectInfo, ObjectVersion, PromoteObject, Session, StartUpload, StorageContext } from './provider.js'
-import { assertSuccess, headObject, isNoSuchUpload, isNotFound, responseStatus, withS3 } from './s3-object.js'
+import { assertSuccess, headObject, isNoSuchUpload, isNotFound, type InspectTarget, type ObjectReadOptions, responseStatus, withS3 } from './s3-object.js'
 
 const ZERO_BYTES = 0n
 
@@ -44,8 +44,14 @@ export async function abort(file: StorageContext, state: Session): Promise<void>
   })
 }
 
-export async function inspect(file: StorageContext, id: string): Promise<ObjectInfo | null> {
-  return await withS3(file, ({ bucket, client }) => headObject(client, { bucket, key: id }))
+export async function inspect(file: StorageContext, target: InspectTarget): Promise<ObjectInfo | null> {
+  const options: ObjectReadOptions = typeof target === 'string' ? {} : target
+  const id = typeof target === 'string' ? target : target.id
+  options.signal?.throwIfAborted()
+  return await withS3(file, async ({ bucket, client }) => {
+    options.signal?.throwIfAborted()
+    return await headObject(client, { bucket, key: id, ...options })
+  })
 }
 
 // WHY: An unqualified S3 delete leaves old bytes behind when bucket versioning is active.

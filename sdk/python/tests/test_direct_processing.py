@@ -88,6 +88,10 @@ class Handler(BaseHTTPRequestHandler):
             if payload["action"] == "ack" and self.server.readback and "verifiedEtag" not in payload:
                 result = {"url": self.server.storage_url + "/object/readback?X-Amz-Signature=example&X-Amz-SignedHeaders=host%3Bif-match",
                           "etag": '"version"'}
+                if self.server.readback_sha256 is not None:
+                    result["sha256"] = self.server.readback_sha256
+                if self.server.readback_extra:
+                    result.update(self.server.readback_extra)
                 data = json.dumps(result).encode()
                 self.send_response(202)
                 self.send_header("Content-Length", str(len(data)))
@@ -160,6 +164,8 @@ class DirectTests(unittest.TestCase):
         self.storage.upload = None
         self.storage.etag = '"version"'
         self.control.readback = False
+        self.control.readback_sha256 = None
+        self.control.readback_extra = None
         self.storage.modified = None
         self.control.dated_digest = None
         self.storage.range_header = "bytes 1-3/6"
@@ -198,6 +204,49 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(self.storage.calls[0][2]["If-Match"], '"version"')
         self.assertEqual(self.storage.calls[1][2]["Range"], "bytes=1-3")
         self.assertTrue(all(b"abcd" not in call[3] for call in self.control.calls))
+
+    def test_strong_readback_accepts_old_and_digest_bound_ticket_variants(self):
+        self.control.readback = True
+        self.storage.upload = None
+        self.client.upload_output(self.lease, "out.webp", b"abcd")
+        self.assertEqual([call[0] for call in self.storage.calls], ["PUT", "GET"])
+        self.assertEqual(json.loads(self.control.calls[-1][3])["verifiedEtag"], '"version"')
+
+        self.control.readback_sha256 = hashlib.sha256(b"abcd").hexdigest()
+        self.control.calls.clear()
+        self.storage.calls.clear()
+        self.storage.upload = None
+        self.client.upload_output(self.lease, "out.webp", b"abcd")
+        self.assertEqual([call[0] for call in self.storage.calls], ["PUT", "GET"])
+        self.assertEqual(json.loads(self.control.calls[-1][3])["verifiedEtag"], '"version"')
+
+        for shas in ("0" * 64, self.control.readback_sha256.upper()):
+            self.control.calls.clear()
+            self.storage.calls.clear()
+            self.storage.upload = None
+            self.control.readback_sha256 = shas
+            with self.assertRaises(ProtocolError):
+                self.client.upload_output(self.lease, "out.webp", b"abcd")
+            self.assertEqual([call[0] for call in self.storage.calls], ["PUT"])
+            self.assertNotIn("verifiedEtag", json.loads(self.control.calls[-1][3]))
+
+        self.control.calls.clear()
+        self.storage.calls.clear()
+        self.storage.upload = None
+        self.control.readback_sha256 = hashlib.sha256(b"abcd").hexdigest()
+        self.control.readback_extra = {"extra": 1}
+        with self.assertRaises(ProtocolError):
+            self.client.upload_output(self.lease, "out.webp", b"abcd")
+        self.assertEqual([call[0] for call in self.storage.calls], ["PUT"])
+
+        self.control.calls.clear()
+        self.storage.calls.clear()
+        self.storage.upload = b"abce"
+        self.control.readback_extra = None
+        with self.assertRaises(ProtocolError):
+            self.client.upload_output(self.lease, "out.webp", b"abcd")
+        self.assertEqual([call[0] for call in self.storage.calls], ["PUT", "GET"])
+        self.assertNotIn("verifiedEtag", json.loads(self.control.calls[-1][3]))
 
     def test_lost_write_reply_is_reconciled_only_after_verified_readback(self):
         self.control.readback = True

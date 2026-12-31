@@ -72,6 +72,11 @@ export type ProcessingWorkerClientLike = {
     filePath: string
     signal: AbortSignal
   }): Promise<void>
+  uploadOutputs?(options: {
+    job: ProcessingJob
+    outputs: readonly { name: string; filePath: string }[]
+    signal: AbortSignal
+  }): Promise<void>
   complete(
     job: ProcessingJob,
     options: { result: Record<string, unknown>; signal: AbortSignal },
@@ -299,6 +304,16 @@ async function uploadOutputs(
     signal: AbortSignal
   },
 ): Promise<void> {
+  if (job.task === 'video.rendition' && client.uploadOutputs !== undefined) {
+    assertLease(signal)
+    await client.uploadOutputs({
+      job,
+      outputs: names.map(name => ({ name, filePath: join(outputDir, name) })),
+      signal,
+    })
+    assertLease(signal)
+    return
+  }
   for (const name of names) {
     assertLease(signal)
     await client.uploadOutput({

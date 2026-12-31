@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -80,18 +81,18 @@ class AdaptiveFrameParsingTests(unittest.TestCase):
             self.open.reset_mock()
             with self.assertRaises(InvalidPreview):
                 _read_frames(response('application/json', frame_manifest(5)))
-            self.assertEqual(self.open.call_count, 2)
+            self.open.assert_not_called()
 
     def test_client_passes_the_resolved_profile_limit_to_the_parser(self):
         client = Client(Config('https://example.invalid/api/worker/v2/ai', ()))
-        v2_lease = Lease(V2_JOB, 'lease', 100.0)
+        v2_lease = Lease(V2_JOB, 'lease', time.monotonic() + 100)
         data = frame_manifest(12)
         client._job_request = Mock(side_effect=lambda *args, max_frames, **kwargs:
                                    _read_frames(response('application/json', data), max_frames=max_frames))
         self.assertEqual(client.frames(v2_lease), [WEBP] * 12)
         self.assertEqual(client._job_request.call_args.kwargs['max_frames'], 12)
 
-        v1_lease = Lease(V1_JOB, 'lease', 100.0)
+        v1_lease = Lease(V1_JOB, 'lease', time.monotonic() + 100)
         client._job_request = Mock(side_effect=lambda *args, max_frames, **kwargs:
                                    _read_frames(response('application/json', frame_manifest(5)),
                                                 max_frames=max_frames))
@@ -106,7 +107,7 @@ class AdaptiveFrameParsingTests(unittest.TestCase):
         client = Client(Config('https://example.invalid/api/worker/v2/ai', ()))
         client._job_request = Mock()
         with self.assertRaises(InvalidPreview):
-            client.frames(Lease(job, 'lease', 100.0))
+            client.frames(Lease(job, 'lease', time.monotonic() + 100))
         client._job_request.assert_not_called()
 
 

@@ -30,7 +30,7 @@ function requestAccess({
   if (invalidated || !needOriginal) return undefined
   const controller = new AbortController()
   controllers.current.add(controller)
-  void requestPreviewAccess(fileId, { signal: controller.signal })
+  void requestPreviewAccess(fileId, { signal: controller.signal, direct: 'auto' })
     .then(
       (result) => {
         if (controller.signal.aborted || stopped.current) return
@@ -114,13 +114,15 @@ export function usePreviewRefresh({
   fileId,
   version,
   refs,
+  setAccess,
 }: {
   fileId: string
   version: string | undefined
   refs: StageRefs
+  setAccess: StageMediaState['setAccess']
 }) {
   const { controllers, stopped } = refs
-  return useCallback(async () => {
+  const refreshAccess = useCallback(async () => {
     const isStopped = () => stopped.current
     if (isStopped()) throw new Error('Preview closed')
     const controller = new AbortController()
@@ -128,15 +130,21 @@ export function usePreviewRefresh({
     try {
       const fresh = await requestPreviewAccess(fileId, {
         signal: controller.signal,
+        direct: 'auto',
       })
       if (isStopped() || controller.signal.aborted) throw new Error('Preview closed')
       if (fresh.version !== version)
         throw new Error('The file has been replaced. Reopen it to continue.')
-      return fresh.url
+      setAccess(previous => previous !== undefined && previous.version === fresh.version
+        ? { ...previous, directUrl: fresh.directUrl, directExpiresAt: fresh.directExpiresAt }
+        : previous)
+      return fresh
     } finally {
       controllers.current.delete(controller)
     }
-  }, [controllers, fileId, stopped, version])
+  }, [controllers, fileId, setAccess, stopped, version])
+  const refresh = useCallback(async () => (await refreshAccess()).url, [refreshAccess])
+  return { refresh, refreshAccess }
 }
 
 export function useStageRetry(state: StageMediaState) {
@@ -184,11 +192,12 @@ export function useStageAccess({
     state,
     invalidate,
   })
-  const refresh = usePreviewRefresh({
+  const { refresh, refreshAccess } = usePreviewRefresh({
     fileId,
     version: state.access?.version,
     refs,
+    setAccess: state.setAccess,
   })
   const retry = useStageRetry(state)
-  return { needOriginal, refresh, retry }
+  return { needOriginal, refresh, refreshAccess, retry }
 }

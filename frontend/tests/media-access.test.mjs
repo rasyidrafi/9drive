@@ -12,7 +12,7 @@ test('private playback access uses an authenticated POST and the API-relative ca
   const calls = []
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init })
-    return Response.json({ path: '/files/preview/new-token', version: 'source-v1', directUrl: 'https://cdn.test/video' })
+    return Response.json({ path: '/files/preview/new-token', version: 'source-v1', directUrl: 'https://cdn.test/video', directExpiresAt: 1_800_000_000_000 })
   }
   const vite = await createServer({ configFile: false, envFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
@@ -33,4 +33,8 @@ test('private playback access uses an authenticated POST and the API-relative ca
   assert.match(value.url, /\/files\/preview\/new-token$/)
   assert.equal(value.version, 'source-v1')
   assert.equal(value.directUrl, 'https://cdn.test/video')
+  assert.equal(value.directExpiresAt, 1_800_000_000_000)
+  const auto = await requestPreviewAccess('file/id', { signal, direct: 'auto' })
+  assert.match(calls[1].url, /\/files\/file%2Fid\/preview-token\?direct=auto$/)
+  assert.equal(auto.directUrl, 'https://cdn.test/video')
 })

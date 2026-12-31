@@ -6,8 +6,59 @@ import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 
 export const DEFAULT_DIRECT_PLAYBACK_TTL_SECONDS = 300
 export const MAX_DIRECT_PLAYBACK_TTL_SECONDS = 900
+const DIRECT_HEAD_TIMEOUT_MS = 10_000
+const AMZ_DATE_PATTERN = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/
+const directExpirySecondMs = 1_000
+const monthIndexOffset = 1
 
 type TrustedEndpoint = { hostname: string; port: string }
+export type DirectPlayback = { url: string; expiresAt: number }
+export type DirectPlaybackOptions = { signal?: AbortSignal }
+
+function createDirectHeadDeadline(signal?: AbortSignal) {
+  const controller = new AbortController()
+  let cleanupAbort: () => void = () => undefined
+  if (signal !== undefined) {
+    const source = signal
+    if (source.aborted) {
+      controller.abort(source.reason)
+      return { signal: controller.signal, dispose: () => undefined }
+    }
+    const onAbort = () => controller.abort(source.reason ?? new Error('Direct playback inspection was cancelled.'))
+    source.addEventListener('abort', onAbort, { once: true })
+    cleanupAbort = () => source.removeEventListener('abort', onAbort)
+  }
+  const timer = setTimeout(() => controller.abort(new Error('Direct playback inspection timed out.')), DIRECT_HEAD_TIMEOUT_MS)
+  timer.unref()
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer)
+      cleanupAbort()
+    },
+  }
+}
+
+function parseAmzDate(value: string | null): number | undefined {
+  if (value === null) return undefined
+  const match = AMZ_DATE_PATTERN.exec(value)
+  if (match === null) return undefined
+  const [, year, month, day, hour, minute, second] = match
+  const parsed = Date.UTC(
+    Number(year), Number(month) - monthIndexOffset, Number(day),
+    Number(hour), Number(minute), Number(second),
+  )
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function signedExpiry({ url, expiresIn, issuedAt }: { url: URL; expiresIn: number; issuedAt: number }): number {
+  const expires = Number(url.searchParams.get('X-Amz-Expires') ?? url.searchParams.get('X-Goog-Expires'))
+  const signedAt = parseAmzDate(url.searchParams.get('X-Amz-Date') ?? url.searchParams.get('X-Goog-Date'))
+  if (signedAt !== undefined && Number.isFinite(expires) && expires > 0) {
+    return signedAt + expires * directExpirySecondMs
+  }
+  return issuedAt + expiresIn * directExpirySecondMs
+}
 
 function normalizeHostname(hostname: string) {
   return hostname.toLowerCase().replace(/\.$/, '')
@@ -100,24 +151,37 @@ type SigningOptions = {
   config: NonNullable<Awaited<ReturnType<typeof getS3ConfigForAccount>>>
   expiresIn: number
   trust: EndpointTrust
+  signal?: AbortSignal
 }
 
-async function signPlaybackUrl(key: string, { config, expiresIn, trust }: SigningOptions) {
-  const { client, release } = acquireS3Client(config)
+async function signPlaybackUrl(key: string, { config, expiresIn, trust, signal }: SigningOptions): Promise<DirectPlayback | undefined> {
+  const deadline = createDirectHeadDeadline(signal)
+  const issuedAt = Date.now()
   try {
-    // WHY: Chrome aborts demuxing when a provider returns ETag "" across range reads,
-    // WHY: so fail closed to the HLS/proxy path instead of a Direct stream that cannot play.
-    const head = await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }))
-    if (head.ETag === undefined || head.ETag === '' || head.ETag === '""') return undefined
-    const signed = await getSignedUrl(
-      client,
-      new GetObjectCommand({ Bucket: config.bucket, Key: key, ResponseCacheControl: 'private, no-store' }),
-      { expiresIn },
-    )
-    const url = parseHttpsUrl(signed)
-    return url && isTrustedHost(url, trust) ? url.href : undefined
+    const { client, release } = acquireS3Client(config)
+    try {
+      deadline.signal.throwIfAborted()
+      // WHY: Chrome aborts demuxing when a provider returns ETag "" across range reads,
+      // WHY: so fail closed to the HLS/proxy path instead of a Direct stream that cannot play.
+      const head = await client.send(
+        new HeadObjectCommand({ Bucket: config.bucket, Key: key }),
+        { abortSignal: deadline.signal },
+      )
+      deadline.signal.throwIfAborted()
+      if (head.ETag === undefined || head.ETag === '' || head.ETag === '""') return undefined
+      const signed = await getSignedUrl(
+        client,
+        new GetObjectCommand({ Bucket: config.bucket, Key: key, ResponseCacheControl: 'private, no-store' }),
+        { expiresIn },
+      )
+      const url = parseHttpsUrl(signed)
+      if (!url || !isTrustedHost(url, trust)) return undefined
+      return { url: url.href, expiresAt: signedExpiry({ url, expiresIn, issuedAt }) }
+    } finally {
+      release()
+    }
   } finally {
-    release()
+    deadline.dispose()
   }
 }
 
@@ -133,8 +197,9 @@ function registeredEndpoint(value: string | null | undefined) {
 }
 
 // DESIGN: Only for already-authorized private videos. The preview route can issue a fresh signed redirect.
-export async function directPlaybackUrl(file: File): Promise<string | undefined> {
+export async function directPlayback(file: File, options: DirectPlaybackOptions = {}): Promise<DirectPlayback | undefined> {
   try {
+    options.signal?.throwIfAborted()
     if (!isEligibleVideo(file)) return undefined
 
     const expiresIn = parseExpiry(mediaConfig.playbackTtlSeconds)
@@ -142,11 +207,16 @@ export async function directPlaybackUrl(file: File): Promise<string | undefined>
 
     const target = await playbackTarget(file)
     if (!target) return undefined
-    return await signPlaybackUrl(file.providerFileId, { ...target, expiresIn })
+    options.signal?.throwIfAborted()
+    return await signPlaybackUrl(file.providerFileId, { ...target, expiresIn, signal: options.signal })
   } catch {
     // WHY: Fail closed without logging signed URLs, credentials or provider errors.
     return undefined
   }
+}
+
+export async function directPlaybackUrl(file: File, options: DirectPlaybackOptions = {}): Promise<string | undefined> {
+  return (await directPlayback(file, options))?.url
 }
 
 async function playbackTarget(file: File) {

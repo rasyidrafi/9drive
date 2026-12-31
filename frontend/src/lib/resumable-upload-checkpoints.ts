@@ -10,6 +10,7 @@ import {
 import {
   fingerprintUpload,
   isNonEmptyUploadString,
+  isUploadRequestId,
   listUploadCheckpoints,
   removeUploadCheckpoint,
   saveUploadCheckpoint,
@@ -39,7 +40,10 @@ export async function recordCheckpoint({ item, file, mimeType, signal }: Checkpo
   const fingerprint = checkpointFingerprint({ item, file, mimeType, owner })
   try {
     await editCheckpoint({ owner, signal }, () => {
-      saveUploadCheckpoint(owner, { fingerprint, sessionId, partSize })
+      saveUploadCheckpoint(owner, {
+        fingerprint, sessionId, partSize,
+        ...(isUploadRequestId(item.requestId) && { requestId: item.requestId }),
+      })
     })
   } catch {
     // WHY: A checkpoint is optional; the live transfer can continue.
@@ -69,10 +73,12 @@ export function restoreSession(state: UploadState, { item, file, mimeType }: Che
       saved.fingerprint === fingerprint &&
       !state.isSessionInUse(saved.sessionId, item),
   )
-  if (checkpoint)
+  if (checkpoint) {
     item.session = {
       provider: 's3',
       sessionId: checkpoint.sessionId,
       partSize: checkpoint.partSize,
     }
+    if (isUploadRequestId(checkpoint.requestId)) item.requestId = checkpoint.requestId
+  }
 }

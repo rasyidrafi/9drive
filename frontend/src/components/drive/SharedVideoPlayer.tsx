@@ -47,7 +47,11 @@ function NativePlayback({ src, poster, title, onRefresh, onThumbnailAction, capt
   })
   async function retry() {
     try {
-      if (onRefresh) setRenewed({ original: src, url: await onRefresh() })
+      if (onRefresh) {
+        const fresh = await onRefresh()
+        const url = typeof fresh === 'string' ? fresh : fresh.url
+        setRenewed({ original: src, url })
+      }
       setAttempt(value => value + 1)
       setFailed(false)
     } catch { setFailed(true) }

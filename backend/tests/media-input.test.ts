@@ -1,5 +1,6 @@
 import { afterEach, mock, spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import type { Request, Response } from 'express'
 
 Object.assign(process.env, {
@@ -40,7 +41,9 @@ function fixture() {
   const sign = spyOn(signed, 'signedInput').mockResolvedValue({ url: 'https://storage.invalid/object', etag: '"version"' })
   const allowed = spyOn(restrictions, 'assertOriginalPreviewAllowed').mockResolvedValue(undefined)
   let output: unknown
-  const response = { set: () => response, json: (value: unknown) => { output = value }, setHeader: () => response } as unknown as Response
+  const response = Object.assign(new EventEmitter(), {
+    set: () => response, json: (value: unknown) => { output = value }, setHeader: () => response, destroyed: false,
+  }) as unknown as Response
   const request = { headers: { range: 'bytes=2-4' } } as Request
   return { job, lease, inspect, sign, update, allowed, response, request, output: () => output,
     setEtag: (value: string | null) => { etag = value } }
@@ -110,4 +113,24 @@ test('storage generation rejection does not strand a valid thumbnail lease until
   await assert.rejects(serveInput({ req: f.request, res: f.response }, access), { status: 502, code: 'MEDIA_INPUT_UNAVAILABLE' })
   assert.equal(f.sign.mock.calls.length, 0)
   assert.equal(f.output(), undefined)
+})
+
+test('response close aborts source inspection and skips pinning or signing', async () => {
+  const f = fixture()
+  let inspectSignal: AbortSignal | undefined
+  f.inspect.mockImplementation(((_file: unknown, options: { signal?: AbortSignal }) => {
+    inspectSignal = options.signal
+    return new Promise((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => reject(new Error('inspection aborted')), { once: true })
+    })
+  }) as never)
+  const pending = serveInput({ req: f.request, res: f.response }, access)
+  while (inspectSignal === undefined) await Promise.resolve()
+  ;(f.response as unknown as EventEmitter).emit('close')
+  await pending
+  assert.equal(inspectSignal.aborted, true)
+  assert.equal(f.update.mock.calls.length, 0)
+  assert.equal(f.sign.mock.calls.length, 0)
+  assert.equal(f.output(), undefined)
+  assert.equal((f.response as unknown as EventEmitter).listenerCount('close'), 0)
 })

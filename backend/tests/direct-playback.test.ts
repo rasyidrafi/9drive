@@ -82,6 +82,47 @@ async function withConfig(getConfig: () => unknown) {
   return () => calls
 }
 
+function signedExpiry(url: URL) {
+  const date = url.searchParams.get('X-Amz-Date') ?? ''
+  const iso = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${date.slice(9, 11)}:${date.slice(11, 13)}:${date.slice(13, 15)}Z`
+  return Date.parse(iso) + Number(url.searchParams.get('X-Amz-Expires')) * 1000
+}
+
+test('directPlayback reports actual signed expiry without extending the configured TTL', async () => {
+  const { directPlayback, config } = await loadServices()
+  configurePlayback()
+  process.env.S3_DIRECT_PLAYBACK_TTL_SECONDS = '120'
+  await withConfig(() => config)
+  const playback = await directPlayback(video)
+  assert.ok(playback)
+  const url = new URL(playback.url)
+  assert.equal(Number(url.searchParams.get('X-Amz-Expires')), 120)
+  assert.equal(playback.expiresAt, signedExpiry(url))
+})
+
+test('directPlayback aborts the provider HEAD when the caller cancels', async () => {
+  const { directPlayback, config } = await loadServices()
+  configurePlayback()
+  await withConfig(() => config)
+  let headSignal: AbortSignal | undefined
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation((async (_command: unknown, options?: { abortSignal?: AbortSignal }) => {
+    headSignal = options?.abortSignal
+    return await new Promise((_resolve, reject) => {
+      options?.abortSignal?.addEventListener('abort', () => reject(options.abortSignal?.reason), { once: true })
+    })
+  }) as never)
+  try {
+    const controller = new AbortController()
+    const pending = directPlayback(video, { signal: controller.signal })
+    while (headSignal === undefined) await Promise.resolve()
+    controller.abort(new Error('cancelled'))
+    assert.equal(await pending, undefined)
+    assert.equal(headSignal.aborted, true)
+  } finally {
+    send.mockRestore()
+  }
+})
+
 test('directPlaybackUrl signs an allowlisted HTTPS S3 GET with a short expiry', async () => {
   const { directPlaybackUrl, config } = await loadServices()
   configurePlayback()

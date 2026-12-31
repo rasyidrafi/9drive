@@ -1,6 +1,8 @@
 import { prisma } from '../../config/prisma.js'
 import { cleanPrivateArtifacts } from '../s3/private-artifacts.js'
 import { syncS3Quota } from '../s3/s3.service.js'
+import { QuotaHoldSnapshotChangedError } from '../s3/quota-holds.js'
+import { QUOTA_AUDIT_BATCH, QUOTA_SCAN_LEASE_MS, QUOTA_SCAN_TIMEOUT_MS, quotaFailureNextCheck, quotaRescheduleCheck } from '../s3/quota-audit.js'
 import { randomUUID } from 'node:crypto'
 import { reconcile } from './object-journal.js'
 import { decide, endAttempt } from './publication.js'
@@ -38,24 +40,67 @@ async function queueExpiringQuotas(now: Date) {
   })
 }
 
+async function settleQuotaSuccess(marker: { accountId: string; revision: string }, leaseUntil: Date) {
+  const deleted = await prisma.compressionQuotaRefresh.deleteMany({
+    where: { accountId: marker.accountId, revision: marker.revision, leaseUntil },
+  })
+  if (deleted.count) return
+  // WHY: Revision changed while LIST ran; keep the newer dirty generation but release only our lease.
+  await prisma.compressionQuotaRefresh.updateMany({
+    where: { accountId: marker.accountId, leaseUntil },
+    data: { failures: 0, leaseUntil: null, nextCheck: quotaRescheduleCheck(new Date()) },
+  })
+}
+
+async function settleQuotaFailure(marker: { accountId: string; failures: number }, leaseUntil: Date) {
+  const failures = marker.failures + 1
+  await prisma.compressionQuotaRefresh.updateMany({
+    where: { accountId: marker.accountId, leaseUntil },
+    data: { failures, leaseUntil: null, nextCheck: quotaFailureNextCheck(failures, { settledAt: new Date() }) },
+  })
+}
+
+async function settleQuotaStaleHold(marker: { accountId: string }, leaseUntil: Date) {
+  // WHY: A concurrent hold or publication change needs a fresh snapshot, not a provider failure backoff.
+  await prisma.compressionQuotaRefresh.updateMany({
+    where: { accountId: marker.accountId, leaseUntil },
+    data: { failures: 0, leaseUntil: null, nextCheck: quotaRescheduleCheck(new Date()) },
+  })
+}
+
 async function refreshS3Quotas() {
+  const now = new Date()
   const pending = await prisma.compressionQuotaRefresh.findMany({
-    where: { nextCheck: { lte: new Date() }, account: { provider: 's3', status: 'connected', s3StorageConfig: { status: 'active' } } },
-    take: 50,
+    where: {
+      nextCheck: { lte: now },
+      OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+      account: { provider: 's3', status: 'connected', s3StorageConfig: { status: 'active' } },
+    },
+    take: QUOTA_AUDIT_BATCH,
     orderBy: { nextCheck: 'asc' },
   })
   for (const marker of pending) {
-    const nextCheck = new Date(Date.now() + JOURNAL_RETRY_MS)
+    const claimedAt = new Date()
+    const leaseUntil = new Date(claimedAt.getTime() + QUOTA_SCAN_LEASE_MS)
     const claimed = await prisma.compressionQuotaRefresh.updateMany({
-      where: marker,
-      data: { nextCheck },
+      where: {
+        accountId: marker.accountId,
+        revision: marker.revision,
+        nextCheck: marker.nextCheck,
+        OR: [{ leaseUntil: null }, { leaseUntil: { lte: claimedAt } }],
+      },
+      data: { leaseUntil, nextCheck: leaseUntil },
     })
     if (!claimed.count) continue
     try {
-      await syncS3Quota(marker.accountId, AbortSignal.timeout(JOURNAL_RETRY_MS))
-      // WHY: A concurrent reconciliation can dirty the account again while LIST is in flight.
-      await prisma.compressionQuotaRefresh.deleteMany({ where: { ...marker, nextCheck } })
-    } catch {
+      await syncS3Quota(marker.accountId, AbortSignal.timeout(QUOTA_SCAN_TIMEOUT_MS))
+      await settleQuotaSuccess(marker, leaseUntil)
+    } catch (error) {
+      if (error instanceof QuotaHoldSnapshotChangedError) {
+        await settleQuotaStaleHold(marker, leaseUntil).catch(() => undefined)
+        continue
+      }
+      await settleQuotaFailure(marker, leaseUntil).catch(() => undefined)
       console.warn('[compression] S3 quota refresh deferred.')
     }
   }

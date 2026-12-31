@@ -1,7 +1,8 @@
 import { MAX_GROUPING_BYTES } from '../workers/processing-limits.js'
 import { linkageReply, LINKAGE_BYTES, type LinkageRequest } from './people/linkage.js'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { dispatch as platformDispatch } from '../workers/dispatch.js'
+import { groupingCooldownActive, recordGroupingCapacity, recordGroupingFailure, type GroupingLane } from './people/grouping-cooldown.js'
 import { groupingContract, groupingReply, parseGroupingRequest, sameGroupingScope, type GroupingPairing, type GroupingRequest } from './people-remote-contract.js'
 import { getFace } from './people/match-evidence.js'
 import { hasVectorEvidence } from './people/representatives.js'
@@ -141,34 +142,67 @@ export async function externalMergeProposal(
   { userId, book, input, signal, dispatch, check }: ExternalOptions & { book: Book; input: GroupingEvidence },
 ): Promise<ExternalProposal> {
   const request = groupingEvidence(book, input)
-  return await groupingDispatch({ userId, signal, dispatch, check }, { request, limit: MAX_PROPOSAL_BYTES,
+  return await groupingDispatch({ userId, signal, dispatch, check }, { lane: 'proposal', request, limit: MAX_PROPOSAL_BYTES,
     parse: reply => scopedPairing(reply, request) })
 }
 
 export function externalLinkage(options: ExternalOptions, request: LinkageRequest) {
-  return groupingDispatch(options, { request, limit: LINKAGE_BYTES, parse: value => {
+  return groupingDispatch(options, { lane: 'linkage', request, limit: LINKAGE_BYTES, parse: value => {
     const reply = linkageReply.parse(value)
     if (!sameGroupingScope(reply.scope, request.scope)) throw new Error('Stale linkage proposal')
     return reply.joins
   } })
 }
 
-async function groupingDispatch<T>({ userId, signal, dispatch, check }: ExternalOptions,
-  { request, limit, parse }: { request: GroupingRequest | LinkageRequest; limit: number; parse: (value: unknown) => T }) {
-  const run = dispatch ?? platformDispatch
+function groupingEvidenceDigest(content: string, snapshot: string) {
+  return createHash('sha256').update(content.replace(`"snapshot":"${snapshot}"`, '"snapshot":""')).digest('hex')
+}
+
+function hasName(value: unknown, name: string) {
+  return typeof value === 'object' && value !== null && 'name' in value && value.name === name
+}
+
+function groupingUnavailable(cause: unknown, signal: AbortSignal) {
+  return (signal.aborted && hasName(signal.reason, 'TimeoutError')) || hasName(cause, 'TimeoutError') ||
+    (cause instanceof Error && cause.message === 'Processing attempts exhausted')
+}
+
+async function prepareGroupingEvidence({ userId, signal, check }: ExternalOptions,
+  { request, lane }: { request: GroupingRequest | LinkageRequest; lane: GroupingLane }) {
   const content = JSON.stringify(request)
   if (Buffer.byteLength(content) > MAX_GROUPING_BYTES) throw new Error('Grouping evidence exceeds limit.')
   if ('book' in request) parseGroupingRequest(request)
   await checkExternal({ signal, check })
+  const evidence = groupingEvidenceDigest(content, request.scope.snapshot)
+  if (groupingCooldownActive({ userId, lane, evidence })) {
+    throw new GroupingDispatchError(new Error('People grouping temporarily unavailable'))
+  }
+  return evidence
+}
+
+async function groupingDispatch<T>({ userId, signal, dispatch, check }: ExternalOptions,
+  { lane, request, limit, parse }: { lane: GroupingLane; request: GroupingRequest | LinkageRequest; limit: number; parse: (value: unknown) => T }) {
+  const run = dispatch ?? platformDispatch
+  const evidence = await prepareGroupingEvidence({ userId, signal, check }, { request, lane })
+  let reply: Record<string, unknown>
   try {
-    const reply = await run({
+    reply = await run({
       userId,
       task: PEOPLE_GROUPING_TASK,
       signal,
       params: { request },
       priority: GROUPING_PRIORITY,
       check: check ?? (() => Promise.resolve(!signal.aborted)),
+      onState: state => {
+        if (state.claimed) recordGroupingCapacity({ userId, lane })
+      },
     })
+  } catch (cause) {
+    if (groupingUnavailable(cause, signal)) recordGroupingFailure({ userId, lane, evidence })
+    throw new GroupingDispatchError(cause)
+  }
+  recordGroupingCapacity({ userId, lane })
+  try {
     const bytes = Buffer.byteLength(JSON.stringify(reply))
     if (bytes <= 0 || bytes > limit) throw new Error('Invalid processing output.')
     await checkExternal({ signal, check })

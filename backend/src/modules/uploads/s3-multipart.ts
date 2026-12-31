@@ -1,5 +1,5 @@
 import type { UploadSession } from '@prisma/client'
-import { finalize } from './s3-multipart-completion.js'
+import { finalize, reconcileFinalPart } from './s3-multipart-completion.js'
 import { withS3Upload } from './s3-multipart-provider.js'
 import {
   claim,
@@ -34,9 +34,11 @@ export async function getS3MultipartProgress(session: UploadSession): Promise<S3
   const provider = { started: false }
   try {
     return await withS3Upload(locked, {
-      work: (lease) => {
+      work: async (lease) => {
+        const durable = manifestOf(locked)
+        const reconciled = await reconcileFinalPart(locked, { ...lease, manifest: durable })
         provider.started = true
-        return finalize(locked, { ...lease, manifest })
+        return await finalize(locked, { ...lease, manifest: reconciled })
       },
     })
   } finally {

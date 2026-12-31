@@ -118,11 +118,12 @@ function videoSources(runtime: StageRuntime, access: NonNullable<StageRuntime['s
     poster: (runtime.manifestSources.poster ?? runtime.state.thumb) || undefined,
     driveUrl: access.driveUrl,
     directUrl: access.directUrl,
+    directExpiresAt: access.directExpiresAt,
   }
 }
 
 function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
-  const { state, manifestSources, manifestState, retryManifest, accountId, refresh } = runtime
+  const { state, manifestSources, manifestState, retryManifest, accountId, refresh, refreshAccess } = runtime
   const access = state.access
   if (!access) return null
   return (
@@ -146,6 +147,7 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       resumeKey={`${viewer.file.id}:${access.version}`}
       accountId={accountId}
       onRefresh={refresh}
+      onRefreshAccess={refreshAccess}
     />
   )
 }

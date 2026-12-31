@@ -192,19 +192,32 @@ model PrivateArtifact {
   verifiedModifiedAt DateTime? @map("verified_modified_at")
   verifyAfter DateTime? @map("verify_after")
   deleteAfter DateTime? @map("delete_after")
+  storageFingerprint String? @map("storage_fingerprint") @db.Char(64)
+  attemptKind String? @map("attempt_kind") @db.VarChar(16)
+  attemptId String? @map("attempt_id") @db.Char(36)
+  writeExpiresAt DateTime? @map("write_expires_at")
+  abandonedAt DateTime? @map("abandoned_at")
+  absenceSeenAt DateTime? @map("absence_seen_at")
+  reclaimClaimedAt DateTime? @map("reclaim_claimed_at")
+  reclaimAfter DateTime? @map("reclaim_after")
 
   @@unique([accountId, objectKey])
   @@index([userId, fileId])
   @@index([deleteAfter])
   @@index([userId, verifyAfter])
+  @@index([writeExpiresAt])
+  @@index([reclaimAfter])
+  @@index([attemptKind, attemptId])
   @@map("private_artifacts")
 }
 
 model CompressionQuotaRefresh {
-  accountId String           @id @map("account_id") @db.Char(36)
-  revision  String           @db.Char(36)
-  nextCheck DateTime         @default(now()) @map("next_check")
-  account   ConnectedAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  accountId  String           @id @map("account_id") @db.Char(36)
+  revision   String           @db.Char(36)
+  nextCheck  DateTime         @default(now()) @map("next_check")
+  failures   Int              @default(0)
+  leaseUntil DateTime?        @map("lease_until")
+  account    ConnectedAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
   @@index([nextCheck])
   @@map("compression_quota_refreshes")
@@ -609,6 +622,7 @@ model ProcessingJob {
   id String @id @default(uuid()) @db.Char(36)
   userId String @db.Char(36)
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  groupingEvidence ProcessingGroupingEvidence?
   task String @db.VarChar(40)
   status String @default("queued") @db.VarChar(20)
   executionMode String @default("external-only") @db.VarChar(24)
@@ -635,6 +649,17 @@ model ProcessingJob {
   @@index([workerId,status])
   @@index([expiresAt])
   @@map("processing_jobs")
+}
+
+model ProcessingGroupingEvidence {
+  jobId     String        @id @db.Char(36)
+  params    Json
+  expiresAt DateTime
+  createdAt DateTime      @default(now())
+  job       ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("processing_grouping_evidence")
 }
 
 model RegisteredWorker {

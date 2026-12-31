@@ -52,6 +52,7 @@ const canceled = () => Response.json({ status: 'canceled' })
 const rejected = (status = 400) => Response.json({ message: 'Failed' }, { status })
 const pathOf = url => new URL(url, 'https://example.test').pathname.replace(/^\/api\//, '/')
 const checkpointRecords = () => [...storage].filter(([key]) => key.startsWith('9drive:upload-checkpoints:'))
+const initRequestRecords = () => [...storage].filter(([key]) => key.startsWith('9drive:upload-init-requests:'))
 const fileIdentities = new WeakMap()
 function testFile(parts, name, options) {
   const file = new File(parts, name, options)
@@ -705,7 +706,8 @@ test('multipart checkpoints bind content identity and destination, ignore tamper
   assert.equal(first.getSavedUploadCount(), 1)
   const [[key, raw]] = checkpointRecords()
   const [checkpoint] = JSON.parse(raw)
-  assert.deepEqual(Object.keys(checkpoint).sort(), ['expiresAt', 'fingerprint', 'partSize', 'sessionId'])
+  assert.deepEqual(Object.keys(checkpoint).sort(), ['expiresAt', 'fingerprint', 'partSize', 'requestId', 'sessionId'])
+  assert.match(checkpoint.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
   const { sha256, allowDuplicate } = fileIdentities.get(file)
   assert.equal(checkpoint.fingerprint, createHash('sha256').update(JSON.stringify([
     'test-user', 'folder', 'target', file.name, 'image/avif', file.size, sha256, allowDuplicate,
@@ -824,6 +826,7 @@ test('a saved upload can be discarded without the original file, and retained on
   assert.equal(await restarted.discardSavedUploads(), true)
   assert.equal(restarted.getSavedUploadCount(), 0)
   assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
 })
 
 test('Web Locks serialize a shared saved session and prevent cross-tab discard', async () => {
@@ -1012,6 +1015,625 @@ test('expired sessions are removed and only explicit retry starts a fresh upload
   await upload.retryFailedUpload(0)
   assert.equal(inits, 2)
   assert.equal(upload.progress.status, 'done')
+})
+
+test('persisted init request key is stored before the response, replayed after reload, and cleaned at completion', async () => {
+  const file = testFile(['persisted'], 'persisted.txt')
+  let mode = 'lost'
+  const initBodies = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      const body = JSON.parse(options.body)
+      initBodies.push(body)
+      const records = initRequestRecords()
+      assert.equal(records.length, 1)
+      const [saved] = JSON.parse(records[0][1])
+      assert.equal(saved.requestId, body.requestId)
+      assert.equal(saved.fingerprint.length, 64)
+      if (mode === 'lost') throw new TypeError('Init response lost')
+      return init('recovered-init', 's3', S3_PART)
+    }
+    if (path.includes('/ack/')) return complete()
+    assert.fail(`unexpected ${path}`)
+  })
+  const first = setup()
+  await first.uploadFiles(uploadOptions([file], { folderId: 'folder', targetAccountId: 'storage' }))
+  assert.equal(first.progress.files[0].status, 'error')
+  assert.equal(new Set(initBodies.map(body => body.requestId)).size, 1)
+  const requestId = initBodies[0].requestId
+  const [[key, raw]] = initRequestRecords()
+  assert.equal(`${key}${raw}`.includes(file.name), false)
+  assert.deepEqual(Object.keys(JSON.parse(raw)[0]).sort(), ['expiresAt', 'fingerprint', 'requestId'])
+  mode = 'ready'
+  initBodies.length = 0
+  const reloaded = setup()
+  await reloaded.uploadFiles(uploadOptions([file], { folderId: 'folder', targetAccountId: 'storage' }))
+  assert.equal(reloaded.progress.status, 'done')
+  assert.equal(reloaded.commits, 1)
+  assert.equal(initBodies.length, 1)
+  assert.equal(initBodies[0].requestId, requestId)
+  assert.equal(initBodies[0].allowDuplicate, false)
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('persisted init key stays scoped to owner and duplicate consent', async () => {
+  const file = testFile(['scope'], 'scope.txt')
+  const identity = { ...fileIdentities.get(file), allowDuplicate: false }
+  const bodies = []
+  mockDirectFetch((url, options) => {
+    assert.ok(pathOf(url).endsWith('/init'))
+    const body = JSON.parse(options.body)
+    bodies.push({ id: body.requestId, allowDuplicate: body.allowDuplicate })
+    return rejected(400)
+  })
+  const run = async (nextIdentity) => {
+    bodies.length = 0
+    await setup().uploadFiles({ files: [file], identities: [nextIdentity], folderId: null })
+    assert.equal(new Set(bodies.map(entry => entry.id)).size, 1)
+    return bodies[0]
+  }
+  const original = await run(identity)
+  assert.equal(original.allowDuplicate, false)
+  assert.equal((await run(identity)).id, original.id)
+  const consent = await run({ ...identity, allowDuplicate: true })
+  assert.notEqual(consent.id, original.id)
+  assert.equal(consent.allowDuplicate, true)
+  setAuthSession({ accessToken: 'other', sessionId: 'other-refresh', user: { id: 'other-user' } })
+  const otherOwner = await run(identity)
+  assert.notEqual(otherOwner.id, original.id)
+  assert.equal(otherOwner.allowDuplicate, false)
+  setAuthSession({ accessToken: 'initial', sessionId: 'refresh', user: { id: 'test-user' } })
+  const replay = await run(identity)
+  assert.equal(replay.id, original.id)
+  assert.equal(replay.allowDuplicate, false)
+})
+
+test('ambiguous PUT reconciles status and replays the same part without starting a new session', async () => {
+  const file = largeFile('put')
+  let inits = 0
+  let puts = 0
+  const putOffsets = []
+  let statusReads = 0
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { inits++; return init('put-session', 's3', S3_PART) }
+    if (path.includes('/status/')) { statusReads++; return uploading(String(2 * S3_PART), S3_PART) }
+    const { offset, bytes } = JSON.parse(options.body)
+    return offset + bytes >= file.size ? complete() : uploading(String(offset + bytes), S3_PART)
+  }, (options, descriptor) => {
+    puts++
+    putOffsets.push(descriptor.offset)
+    if (puts === 3) throw new TypeError('Lost PUT response')
+    return new Response(null, { status: 200 })
+  })
+  const upload = setup()
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(inits, 1)
+  assert.equal(statusReads, 1)
+  assert.equal(puts, 4)
+  assert.deepEqual(putOffsets, [0, S3_PART, 2 * S3_PART, 2 * S3_PART])
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('lost final acknowledgement reconciles a stale final offset and replays completion in the same session', async () => {
+  const file = largeFile('ack')
+  let inits = 0
+  let finalAcks = 0
+  let statusReads = 0
+  const putOffsets = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { inits++; return init('final-session', 's3', S3_PART) }
+    if (path.includes('/status/')) { statusReads++; return uploading(String(2 * S3_PART), S3_PART) }
+    const { offset, bytes } = JSON.parse(options.body)
+    if (offset + bytes < file.size) return uploading(String(offset + bytes), S3_PART)
+    finalAcks++
+    if (finalAcks === 1) throw new TypeError('Lost final acknowledgement')
+    return complete()
+  }, (options, descriptor) => {
+    putOffsets.push(descriptor.offset)
+    return new Response(null, { status: 200 })
+  })
+  const upload = setup()
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(inits, 1)
+  assert.equal(finalAcks, 2)
+  assert.equal(statusReads, 1)
+  assert.deepEqual(putOffsets, [0, S3_PART, 2 * S3_PART], 'the confirmed final PUT is not resent for an ACK-only replay')
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('busy final status keeps the checkpoint and only explicit retry resumes the same session', async () => {
+  const file = largeFile('busy')
+  let inits = 0
+  let recovered = false
+  let statusReads = 0
+  const busy = () => Response.json({ code: 'UPLOAD_SESSION_BUSY', message: 'A request is already working on this upload.' }, { status: 409 })
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { inits++; return init('busy-session', 's3', S3_PART) }
+    if (path.includes('/status/')) {
+      statusReads++
+      return recovered ? uploading(String(2 * S3_PART), S3_PART) : busy()
+    }
+    const { offset, bytes } = JSON.parse(options.body)
+    if (offset + bytes < file.size) return uploading(String(offset + bytes), S3_PART)
+    return recovered ? complete() : busy()
+  })
+  const upload = setup()
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.files[0].status, 'error')
+  assert.equal(inits, 1)
+  assert.equal(checkpointRecords().length, 1)
+  assert.equal(initRequestRecords().length, 1)
+  assert.ok(statusReads > 1)
+  recovered = true
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(inits, 1)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('expired session response rotates the persisted init key and starts fresh only on explicit retry', async () => {
+  const file = testFile(['expire'], 'expire.txt')
+  let inits = 0
+  const received = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      inits++
+      received.push(JSON.parse(options.body).requestId)
+      if (inits === 1) return init('expired-1', 's3', S3_PART)
+      return init('expired-2', 's3', S3_PART)
+    }
+    if (path.includes('/status/')) return rejected(410)
+    return inits === 1 ? rejected(503) : complete()
+  })
+  const upload = setup()
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.files[0].status, 'error')
+  assert.equal(inits, 1)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(inits, 2)
+  assert.notEqual(received[1], received[0])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('old completion preserves a newer binding for the same fingerprint', async () => {
+  const file = testFile(['old-complete'], 'old-complete.txt')
+  const initGate = deferred()
+  const putGate = deferred()
+  let initCalls = 0
+  let oldRequestId
+  let newerRequestId
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      initCalls++
+      const body = JSON.parse(options.body)
+      if (initCalls === 1) { oldRequestId = body.requestId; return initGate.promise }
+      if (initCalls === 2) { assert.equal(body.requestId, oldRequestId); return rejected(410) }
+      newerRequestId = body.requestId
+      return rejected(400)
+    }
+    if (path.includes('/ack/')) return complete()
+    assert.fail(`unexpected ${path}`)
+  }, async () => {
+    await putGate.promise
+    return new Response(null, { status: 200 })
+  })
+  const oldTab = setup()
+  const oldWork = oldTab.uploadFiles(uploadOptions([file]))
+  await until(() => initCalls === 1)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, oldRequestId)
+  const newTab = setup()
+  await newTab.uploadFiles(uploadOptions([file]))
+  assert.equal(newTab.progress.files[0].status, 'error')
+  assert.deepEqual(initRequestRecords(), [])
+  await newTab.retryFailedUpload(0)
+  assert.notEqual(newerRequestId, oldRequestId)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+  initGate.resolve(init('old-session', 's3', S3_PART))
+  putGate.resolve()
+  await oldWork
+  assert.equal(oldTab.progress.status, 'done')
+  assert.equal(oldTab.commits, 1)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+})
+
+test('old cancellation preserves a newer binding for the same fingerprint', async () => {
+  const file = testFile(['old-cancel'], 'old-cancel.txt')
+  const initGate = deferred()
+  const putStarted = deferred()
+  let initCalls = 0
+  let oldRequestId
+  let newerRequestId
+  let deletes = 0
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      initCalls++
+      const body = JSON.parse(options.body)
+      if (initCalls === 1) { oldRequestId = body.requestId; return initGate.promise }
+      if (initCalls === 2) { assert.equal(body.requestId, oldRequestId); return rejected(410) }
+      newerRequestId = body.requestId
+      return rejected(400)
+    }
+    if (options.method === 'DELETE') { deletes++; return canceled() }
+    assert.fail(`unexpected ${path}`)
+  }, options => {
+    putStarted.resolve()
+    return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
+  })
+  const oldTab = setup()
+  const oldWork = oldTab.uploadFiles(uploadOptions([file]))
+  await until(() => initCalls === 1)
+  const newTab = setup()
+  await newTab.uploadFiles(uploadOptions([file]))
+  await newTab.retryFailedUpload(0)
+  assert.notEqual(newerRequestId, oldRequestId)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+  initGate.resolve(init('old-session', 's3', S3_PART))
+  await putStarted.promise
+  await oldTab.cancelUpload(0)
+  await oldWork
+  assert.equal(oldTab.progress.files[0].status, 'canceled')
+  assert.equal(deletes, 1)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+})
+
+test('restoring a checkpoint uses its own request binding instead of a newer concurrent one', async () => {
+  const file = largeFile('restore-newer')
+  let phase = 'seed'
+  mockDirectFetch((url) => {
+    const path = pathOf(url)
+    if (phase === 'seed') {
+      if (path.endsWith('/init')) return init('restore-session', 's3', S3_PART)
+      return rejected(400)
+    }
+    if (path.includes('/status/')) return complete()
+    assert.fail(`unexpected ${path}`)
+  })
+  await setup().uploadFiles(uploadOptions([file]))
+  assert.equal(checkpointRecords().length, 1)
+  const [[checkpointKey]] = checkpointRecords()
+  const [checkpoint] = JSON.parse(storage.get(checkpointKey))
+  const newerRequestId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const [[bindingKey, rawBinding]] = initRequestRecords()
+  const [binding] = JSON.parse(rawBinding)
+  storage.set(bindingKey, JSON.stringify([{ ...binding, requestId: newerRequestId }]))
+  phase = 'restore'
+  const resumed = setup()
+  await resumed.uploadFiles(uploadOptions([file]))
+  assert.equal(resumed.progress.status, 'done')
+  assert.equal(resumed.commits, 1)
+  assert.notEqual(checkpoint.requestId, newerRequestId)
+  assert.equal(storage.has(checkpointKey), false)
+  assert.equal(JSON.parse(storage.get(bindingKey))[0].requestId, newerRequestId)
+})
+
+test('fresh rotation adopts a concurrent binding instead of overwriting it under Web Locks', async () => {
+  const lockNames = []
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    locks: { request(name, options, callback) { lockNames.push(name); return Promise.resolve(callback({ name })) } },
+  } })
+  onTestFinished(() => oldNavigator ? Object.defineProperty(globalThis, 'navigator', oldNavigator) : delete globalThis.navigator)
+  const file = testFile(['rotate'], 'rotate.txt')
+  let inits = 0
+  let ackAttempts = 0
+  const received = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      inits++
+      received.push(JSON.parse(options.body).requestId)
+      return inits === 1 ? init('old-session', 's3', S3_PART) : rejected(400)
+    }
+    if (path.includes('/status/')) return rejected(410)
+    if (path.includes('/ack/')) return ++ackAttempts === 1 ? rejected(503) : complete()
+    assert.fail(`unexpected ${path}`)
+  })
+  const oldTab = setup()
+  await oldTab.uploadFiles(uploadOptions([file]))
+  assert.equal(oldTab.progress.files[0].status, 'error')
+  assert.deepEqual(initRequestRecords(), [])
+  const newTab = setup()
+  await newTab.uploadFiles(uploadOptions([file]))
+  const newerRequestId = received.at(-1)
+  assert.notEqual(newerRequestId, received[0])
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+  await oldTab.retryFailedUpload(0)
+  assert.equal(received.at(-1), newerRequestId)
+  assert.equal(JSON.parse(initRequestRecords()[0][1])[0].requestId, newerRequestId)
+  assert.ok(lockNames.some(name => name.startsWith('9drive:upload-init-requests:')))
+})
+
+test('discarding a checkpoint preserves a newer concurrent binding', async () => {
+  const file = largeFile('discard-newer')
+  let deletes = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init('discard-newer', 's3', S3_PART)
+    if (options.method === 'DELETE') { deletes.push(path); return canceled() }
+    return rejected()
+  })
+  await setup().uploadFiles(uploadOptions([file]))
+  assert.equal(checkpointRecords().length, 1)
+  const [[checkpointKey, rawCheckpoint]] = checkpointRecords()
+  const [checkpoint] = JSON.parse(rawCheckpoint)
+  const newerRequestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+  assert.notEqual(checkpoint.requestId, newerRequestId)
+  const [[bindingKey, rawBinding]] = initRequestRecords()
+  const [binding] = JSON.parse(rawBinding)
+  storage.set(bindingKey, JSON.stringify([{ ...binding, requestId: newerRequestId }]))
+  assert.equal(await setup().discardSavedUploads(), true)
+  assert.deepEqual(deletes, ['/uploads/resumable/discard-newer'])
+  assert.equal(storage.has(checkpointKey), false)
+  assert.equal(JSON.parse(storage.get(bindingKey))[0].requestId, newerRequestId)
+})
+
+test('discarding a legacy checkpoint does not guess the binding from sessionId', async () => {
+  const sessionId = '11111111-1111-4111-8111-111111111111'
+  const file = largeFile('discard-legacy')
+  const deletes = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init(sessionId, 's3', S3_PART)
+    if (options.method === 'DELETE') { deletes.push(path); return canceled() }
+    return rejected()
+  })
+  await setup().uploadFiles(uploadOptions([file]))
+  const [[checkpointKey, rawCheckpoint]] = checkpointRecords()
+  const [checkpoint] = JSON.parse(rawCheckpoint)
+  const legacy = {
+    fingerprint: checkpoint.fingerprint, sessionId: checkpoint.sessionId,
+    partSize: checkpoint.partSize, expiresAt: checkpoint.expiresAt,
+  }
+  storage.set(checkpointKey, JSON.stringify([legacy]))
+  const [[bindingKey]] = initRequestRecords()
+  const [binding] = JSON.parse(storage.get(bindingKey))
+  storage.set(bindingKey, JSON.stringify([{ ...binding, requestId: sessionId }]))
+  assert.equal(await setup().discardSavedUploads(), true)
+  assert.deepEqual(deletes, [`/uploads/resumable/${sessionId}`])
+  assert.equal(storage.has(checkpointKey), false)
+  assert.equal(JSON.parse(storage.get(bindingKey))[0].requestId, sessionId)
+})
+
+test('init request bindings remain bounded per owner', async () => {
+  const key = '9drive:upload-init-requests:test-user'
+  const seeded = Array.from({ length: 100 }, (_, index) => ({
+    fingerprint: (index + 1).toString(16).padStart(64, '0'),
+    requestId: `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, '0')}`,
+    expiresAt: Date.now() + 60_000,
+  }))
+  storage.set(key, JSON.stringify(seeded))
+  let sentId
+  mockDirectFetch((url, options) => {
+    assert.ok(pathOf(url).endsWith('/init'))
+    sentId = JSON.parse(options.body).requestId
+    return rejected(400)
+  })
+  await setup().uploadFiles(uploadOptions([testFile(['bounded'], 'bounded.txt')]))
+  const saved = JSON.parse(storage.get(key))
+  assert.equal(saved.length, 32)
+  assert.equal(saved.at(-1).requestId, sentId)
+  assert.equal(saved.some(entry => entry.requestId === seeded[0].requestId), false)
+})
+
+test('failed acknowledgement with unchanged status replays ACK with the same body before any data resend', async () => {
+  const upload = setup()
+  const file = testFile(['abcd', 'efgh', 'ij'], 'ack-only.txt')
+  const partSize = 4
+  const ackBodies = []
+  const events = []
+  let lost = false
+  let statusReads = 0
+  let puts = 0
+  let sentBytes = 0
+  const fetch = mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { events.push('init'); return init('ack-only', 's3', partSize) }
+    if (path.includes('/status/')) {
+      statusReads++
+      events.push('status')
+      return uploading('0', partSize)
+    }
+    if (path.includes('/ack/')) {
+      ackBodies.push(options.body)
+      const { offset, bytes } = JSON.parse(options.body)
+      if (offset === 0 && !lost) {
+        lost = true
+        events.push('ack-lost')
+        throw new TypeError('Lost acknowledgement')
+      }
+      events.push(`ack-${offset}`)
+      return offset + bytes >= file.size ? complete() : uploading(String(offset + bytes), partSize)
+    }
+    assert.fail(`unexpected ${path}`)
+  }, (options, descriptor) => {
+    puts++
+    sentBytes += descriptor.bytes
+    return new Response(null, { status: 200 })
+  })
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(statusReads, 1)
+  assert.equal(ackBodies.length, 4)
+  assert.equal(ackBodies[0], ackBodies[1], 'ACK replay must reuse the exact checksum and body')
+  assert.deepEqual(ackBodies.slice(1).map(body => JSON.parse(body).offset), [0, 4, 8])
+  assert.equal(puts, 3, 'one PUT per chunk')
+  assert.equal(sentBytes, file.size, 'originally sent bytes are counted once')
+  const partPosts = fetch.mock.calls.filter(([url]) => String(url).includes('/uploads/resumable/part/'))
+  assert.equal(partPosts.length, 3, 'ACK-only replay does not re-sign or resend a part')
+  assert.deepEqual(events, ['init', 'ack-lost', 'status', 'ack-0', 'ack-4', 'ack-8'])
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('ambiguous PUT is not treated as confirmed and only ACK follows a successful PUT', async () => {
+  const upload = setup()
+  const file = testFile(['abcd'], 'ambiguous-put.txt')
+  const events = []
+  const ackBodies = []
+  let puts = 0
+  let statusReads = 0
+  let acks = 0
+  const fetch = mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { events.push('init'); return init('put-ambiguous', 's3', 4) }
+    if (path.includes('/status/')) { statusReads++; events.push('status'); return uploading('0', 4) }
+    if (path.includes('/ack/')) { acks++; events.push('ack'); ackBodies.push(options.body); return complete() }
+    assert.fail(`unexpected ${path}`)
+  }, (options, descriptor) => {
+    puts++
+    if (puts === 1) { events.push('put-failed'); throw new TypeError('Lost PUT response') }
+    events.push('put-ok')
+    assert.equal(descriptor.bytes, 4)
+    return new Response(null, { status: 200 })
+  })
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(puts, 2)
+  assert.equal(statusReads, 1)
+  assert.equal(acks, 1)
+  assert.deepEqual(events, ['init', 'put-failed', 'status', 'put-ok', 'ack'])
+  const partPosts = fetch.mock.calls.filter(([url]) => String(url).includes('/uploads/resumable/part/'))
+  assert.equal(partPosts.length, 2, 'an ambiguous PUT is re-signed and resent only after status reconciliation')
+  assert.equal(JSON.parse(partPosts[0][1].body).sha256, JSON.parse(partPosts[1][1].body).sha256)
+  assert.equal(acks, 1)
+  assert.equal(JSON.parse(ackBodies[0]).sha256, JSON.parse(partPosts[1][1].body).sha256)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('provider part rejection fails with resumable status without rewriting the part', async () => {
+  const upload = setup()
+  const file = testFile(['abcd'], 'part-rejection.txt')
+  let mismatched = true
+  let statusReads = 0
+  let acks = 0
+  let puts = 0
+  const fetch = mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init('part-mismatch', 's3', 4)
+    if (path.includes('/status/')) { statusReads++; return uploading('0', 4) }
+    if (path.includes('/ack/')) {
+      acks++
+      return mismatched
+        ? Response.json({ code: 'UPLOAD_PART_MISMATCH', message: 'The uploaded part did not match its expected size and checksum.' }, { status: 409 })
+        : complete()
+    }
+    assert.fail(`unexpected ${path}`)
+  }, () => { puts++; return new Response(null, { status: 200 }) })
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.files[0].status, 'error')
+  assert.equal(upload.progress.files[0].errorCode, 'DIRECT_UPLOAD_PROVIDER')
+  assert.equal(upload.progress.files[0].canRetry, true)
+  assert.equal(upload.commits, 0)
+  assert.equal(puts, 1)
+  assert.equal(acks, 1)
+  assert.equal(statusReads, 1)
+  assert.equal(checkpointRecords().length, 1)
+  assert.equal(initRequestRecords().length, 1)
+  mismatched = false
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(puts, 2)
+  assert.equal(acks, 2)
+  assert.equal(statusReads, 2)
+  const partPosts = fetch.mock.calls.filter(([url]) => String(url).includes('/uploads/resumable/part/'))
+  assert.equal(partPosts.length, 2)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('acknowledgement retries share one bounded budget and completion publishes once', async () => {
+  const upload = setup()
+  const file = testFile(['abcd'], 'ack-bounded.txt')
+  const ackBodies = []
+  let acks = 0
+  let statusReads = 0
+  let puts = 0
+  let failed = true
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) return init('ack-bounded', 's3', 4)
+    if (path.includes('/status/')) {
+      statusReads++
+      return failed ? uploading('0', 4) : complete()
+    }
+    if (path.includes('/ack/')) {
+      acks++
+      ackBodies.push(options.body)
+      throw new TypeError('Lost acknowledgement')
+    }
+    assert.fail(`unexpected ${path}`)
+  }, () => { puts++; return new Response(null, { status: 200 }) })
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.files[0].status, 'error')
+  assert.equal(upload.commits, 0)
+  assert.equal(acks, 4)
+  assert.equal(statusReads, 4)
+  assert.equal(puts, 1)
+  assert.equal(new Set(ackBodies).size, 1, 'every ACK replay reuses the exact prepared body')
+  assert.equal(checkpointRecords().length, 1)
+  assert.equal(initRequestRecords().length, 1)
+  failed = false
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(acks, 4, 'a completed status wins without another ACK')
+  assert.equal(statusReads, 5)
+  assert.equal(puts, 1)
+  assert.deepEqual(checkpointRecords(), [])
+  assert.deepEqual(initRequestRecords(), [])
+})
+
+test('lost final acknowledgement with unchanged status replays ACK only and completes once', async () => {
+  const upload = setup()
+  const file = testFile(['abcd'], 'final-ack.txt')
+  const events = []
+  const bodies = []
+  let puts = 0
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) { events.push('init'); return init('final-ack', 's3', 4) }
+    if (path.includes('/status/')) { events.push('status'); return uploading('0', 4) }
+    if (path.includes('/ack/')) {
+      bodies.push(options.body)
+      if (bodies.length === 1) {
+        events.push('ack-lost')
+        throw new TypeError('Lost final acknowledgement')
+      }
+      events.push('ack-complete')
+      return complete()
+    }
+    assert.fail(`unexpected ${path}`)
+  }, () => { puts++; events.push('put'); return new Response(null, { status: 200 }) })
+  await upload.uploadFiles(uploadOptions([file]))
+  assert.equal(upload.progress.status, 'done')
+  assert.equal(upload.commits, 1)
+  assert.equal(puts, 1)
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0], bodies[1])
+  assert.deepEqual(events, ['init', 'put', 'ack-lost', 'status', 'ack-complete'])
 })
 
 afterEach(() => mock.restore())

@@ -114,6 +114,29 @@ test('inspect maps metadata and only reports null for missing objects', async ()
   assert.equal(lookups.length, 5)
 })
 
+test('inspect forwards caller abort and a finite deadline to the SDK send', async () => {
+  mockConfig()
+  const signals: AbortSignal[] = []
+  spyOn(S3Client.prototype, 'send').mockImplementation((async (command: HeadObjectCommand, options?: { abortSignal?: AbortSignal }) => {
+    assert.ok(command instanceof HeadObjectCommand)
+    const signal = options?.abortSignal
+    assert.ok(signal)
+    signals.push(signal)
+    return await new Promise((_resolve, reject) => {
+      if (signal.aborted) { reject(signal.reason); return }
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  }) as never)
+  const controller = new AbortController()
+  const pending = s3.inspect(source, { id: 'key-abort', signal: controller.signal })
+  while (signals.length === 0) await Promise.resolve()
+  controller.abort(new Error('inspection cancelled'))
+  await assert.rejects(pending, /inspection cancelled/)
+  assert.equal(signals[0]?.aborted, true)
+  await assert.rejects(s3.inspect(source, { id: 'key-timeout', timeoutMs: 20 }), /timed out/)
+  assert.equal(signals[1]?.aborted, true)
+})
+
 
 
 

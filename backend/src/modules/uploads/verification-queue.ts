@@ -11,6 +11,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { pinVerificationSource } from '../verification/direct-s3.js'
 import { verificationDeadlineMs, verificationHeartbeatHeader, verificationLeaseMs, verificationSlots } from '../verification/lease-policy.js'
 import type { PinnedTransferWorker } from '../verification/remote-auth.js'
+import { canEmitFirstVerificationTicket, isFirstVerificationTicket } from '../verification/first-verification-ticket.js'
 import { claimOutputCheck, deferOutputCheck, finishOutputCheck } from './output-verification.js'
 import { acceptPublicationCheck } from '../renditions/publication-check.js'
 import { acceptVerifiedDigest } from './content-verification.js'
@@ -98,8 +99,12 @@ async function pinTarget(target: Target) {
   const signal = inspectionSignal(target.file)
   try {
     const source = await pinVerificationSource(target.file, signal)
-    if (!signal.aborted && !expired(target.file)) return source
+    // WHY: A ticket outside first-verification shape is a pinning bug that would strand a lease.
+    // WHY: Dated tickets without a digest are emitted only while the digest is still unknown.
+    const valid = isFirstVerificationTicket(source.input) && canEmitFirstVerificationTicket(source.input, target.file.contentSha256)
+    if (valid && !signal.aborted && !expired(target.file)) return source
     source.release()
+    if (!valid) throw new Error('Invalid verification ticket')
     signal.throwIfAborted()
   } catch (error) {
     await defer(target, error)

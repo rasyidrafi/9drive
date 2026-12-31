@@ -9,7 +9,14 @@ import { activeThumbnailOverride, thumbnailVersion } from '../media/version.js'
 import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { browserGrants } from '../s3/browser-artifacts.js'
 import { type PlaybackIndex, segmentName } from './playback-index.js'
-import { artifactDirectory, requestRendition, renditionVersion, type Rendition } from './queue.js'
+import {
+  cachedPlayback,
+  type CompactPlayback,
+  playbackFingerprint,
+  playbackOnce,
+  storePlayback,
+} from './playback-index-cache.js'
+import { artifactDirectory, requestRendition, renditionRoot, renditionVersion, type Rendition } from './queue.js'
 import { type ArtifactReceipt, readReceipt } from './remote-artifacts.js'
 
 const maxPosterBytes = 2_097_152
@@ -28,8 +35,8 @@ function hash(parts: string[]) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
-function revision(file: File, playback: PlaybackIndex) {
-  return hash([renditionVersion(file), playback.job])
+function revision(file: File, job: string) {
+  return hash([renditionVersion(file), job])
 }
 
 async function checkCurrent(file: File, refresh: RefreshPreview) {
@@ -87,18 +94,48 @@ export async function privatePlayback(file: File, { rendition, refresh }: {
   rendition: Rendition; refresh: RefreshPreview
 }) {
   const index = rendition.playback
-  const playback = index && { revision: revision(file, index), variants: index.variants, grid: index.grid }
+  const playback = index && { revision: revision(file, index.job), variants: index.variants, grid: index.grid }
   // WHY: A missing proof or an unavailable signer leaves the checked single-asset route usable.
   const images = await imagesFor(file, rendition).catch(() => undefined)
   await checkCurrent(file, refresh)
   return { playback, ...images }
 }
 
-function segmentNames(playback: PlaybackIndex, { height, first }: { height: number; first: number }) {
-  const tier = playback.variants?.find(item => item.height === height)
-  if (!tier || first > tier.durations.length) throw unavailable()
-  const count = Math.min(windowSize, tier.durations.length - first + 1)
+function segmentNames(playback: CompactPlayback, { height, first }: { height: number; first: number }) {
+  const tier = playback.tiers.find(item => item.height === height)
+  if (!tier || first > tier.segmentCount) throw unavailable()
+  const count = Math.min(windowSize, tier.segmentCount - first + 1)
   return [`${height}p-init.mp4`, ...Array.from({ length: count }, (_item, offset) => segmentName(height, first + offset))]
+}
+
+function compactPlayback(playback: PlaybackIndex): CompactPlayback {
+  return {
+    job: playback.job,
+    tiers: (playback.variants ?? []).map(({ height, durations }) => ({ height, segmentCount: durations.length })),
+  }
+}
+
+// WHY: Window grants repeat for every small range with the same immutable publication.
+// WHY: Reuse only a compact validated index bound to the current publication fingerprint;
+// WHY: misses and fingerprint changes reload and validate the full manifest again.
+async function segmentPlayback(file: File): Promise<CompactPlayback | undefined> {
+  if (renditionRoot() === undefined || file.status !== 'active' || file.deletedAt != null) return undefined
+  const directory = artifactDirectory(file)
+  const before = await playbackFingerprint(directory)
+  if (before !== undefined) {
+    const cached = cachedPlayback(directory, before.key)
+    if (cached !== undefined) return cached
+  }
+  return await playbackOnce(`${directory}:${before?.key ?? 'missing'}`, async () => {
+    const { playback, hls } = await requestRendition(file)
+    if (hls === undefined || !playback) return undefined
+    const compact = compactPlayback(playback)
+    if (before !== undefined) {
+      const after = await playbackFingerprint(directory)
+      if (after?.manifest === before.manifest) storePlayback({ directory, fingerprint: after.key, value: compact })
+    }
+    return compact
+  })
 }
 
 // WHY: Resolve the active private preview again after signing. Public shares never enter this path.
@@ -108,8 +145,8 @@ export async function segmentWindow(file: File, { parts, refresh }: {
   const path = segmentPath.safeParse(parts)
   if (!path.success) throw unavailable()
   const [, requested, height, first] = path.data
-  const { playback, hls } = await requestRendition(file)
-  if (hls === undefined || !playback || revision(file, playback) !== requested) throw unavailable()
+  const playback = await segmentPlayback(file)
+  if (!playback || revision(file, playback.job) !== requested) throw unavailable()
   const names = segmentNames(playback, { height: Number(height), first: Number(first) })
   const resources = await Promise.all(names.map(async name => ({
     name, receipt: await receiptFor(file, { name, maxBytes: maxSegmentBytes, job: playback.job }),

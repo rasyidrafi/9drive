@@ -89,18 +89,64 @@ test('rejects invalid jobs and unsafe URLs', async () => {
   }
 })
 
-test('cancels polling and times out', async () => {
-  globalThis.fetch = async () => Response.json({ archiveId: 'job', status: 'queued' })
+test('fences a pending archive before reporting user cancellation', async () => {
+  const requests = []
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    requests.push(body)
+    if (body.cancel === true) return new Response(null, { status: 204 })
+    if (body.fileIds) return Response.json({ archiveId: 'job', status: 'queued' })
+    return new Promise(() => {})
+  }
   const controller = new AbortController()
-  const pending = run({ signal: controller.signal, pollIntervalMs: 1000 })
-  setTimeout(() => controller.abort(), 5)
+  const pending = run({ signal: controller.signal, pollIntervalMs: 1 })
+  setTimeout(() => controller.abort(), 10)
   await assert.rejects(pending, { name: 'AbortError' })
-  await assert.rejects(run({ timeoutMs: 5, pollIntervalMs: 1000 }), /timed out/)
+  assert.deepEqual(requests, [{ fileIds: ['one'] }, { archiveId: 'job' }, { archiveId: 'job', cancel: true }])
+})
+
+test('does not claim cancellation when the fence is not acknowledged', async () => {
+  const requests = []
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body)
+    requests.push(body)
+    if (body.cancel === true) return Response.json({ code: 'ARCHIVE_UNAVAILABLE', message: 'Not cancelled.' }, { status: 409 })
+    if (body.fileIds) return Response.json({ archiveId: 'job', status: 'queued' })
+    return new Promise(() => {})
+  }
+  const controller = new AbortController()
+  const pending = run({ signal: controller.signal, pollIntervalMs: 1 })
+  setTimeout(() => controller.abort(), 10)
+  await assert.rejects(pending, error => error.name !== 'AbortError' && /may still finish/.test(error.message))
+  assert.ok(requests.some(request => request.cancel === true))
+})
+
+test('does not claim cancellation before an archive id is known', async () => {
+  const requests = []
+  globalThis.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    return new Promise(() => {})
+  }
+  const controller = new AbortController()
+  const pending = run({ signal: controller.signal })
+  setTimeout(() => controller.abort(), 5)
+  await assert.rejects(pending, error => error.name !== 'AbortError' && /may still finish/.test(error.message))
+  assert.deepEqual(requests, [{ fileIds: ['one'] }])
+})
+
+test('keeps a pending archive resumable after the browser preparation deadline', async () => {
+  const requests = []
+  globalThis.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    return Response.json({ archiveId: 'job', status: 'queued' })
+  }
+  await assert.rejects(run({ timeoutMs: 5, pollIntervalMs: 1000 }), /may still be pending on the server.*same selection/)
+  assert.deepEqual(requests, [{ fileIds: ['one'] }])
 })
 
 test('times out an in-flight request but does not apply the preparation deadline to the ZIP stream', async () => {
   globalThis.fetch = () => new Promise(() => {})
-  await assert.rejects(run({ timeoutMs: 10 }), /preparation timed out/)
+  await assert.rejects(run({ timeoutMs: 10 }), /may still be pending on the server/)
   const chunks = []
   globalThis.fetch = async (url) => {
     if (!url.startsWith('https://storage.test/')) return Response.json({ archiveId: 'job', status: 'ready', url: 'https://storage.test/archive' })

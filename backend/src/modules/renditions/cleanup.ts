@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { File } from '@prisma/client'
+import { artifactStamp, loadCleanupState, saveCleanupState, scanCleanupArtifacts, type CleanupState, type IndexedArtifact } from './cleanup-index.js'
 import { readReceipt } from './remote-artifacts.js'
 import { artifactDirectory, directoryAgeMs, ensureRoot, jobDirectory, loadJob, readJson, readManifest, releaseSlot, renditionRoot, renditionVersion, setting, writeJsonAtomic, type RenditionKind } from './queue.js'
 
@@ -110,7 +111,9 @@ export async function discardStaleRendition(file: File, observation: { name: str
   } finally { await rmdir(guard).catch(() => undefined) }
 }
 
-async function evict(root: string, { version, graceMs }: { version: string; graceMs: number }): Promise<boolean> {
+async function evict(root: string, { version, graceMs, expectedStamp }: {
+  version: string; graceMs: number; expectedStamp: string
+}): Promise<boolean> {
   const guard = path.join(root, 'evicting', version)
   try { await mkdir(guard, { mode: 0o700 }) } catch { return false }
   try {
@@ -118,6 +121,8 @@ async function evict(root: string, { version, graceMs }: { version: string; grac
     // WHY: Recheck after taking the eviction guard: a viewer may have just touched
     // WHY: A viewer may also retain it while the candidates are being sorted.
     if (await hasLivePins(root, { version, now: Date.now() }) || await directoryAgeMs(target) < graceMs) return false
+    // WHY: A stale index entry must never retire a replacement publication.
+    if ((await artifactStamp(target))?.manifestStamp !== expectedStamp) return false
     const trash = path.join(root, 'trash', `${version}-${randomUUID()}`)
     try { await rename(target, trash) } catch { return false }
     await rm(trash, { recursive: true, force: true }).catch(() => undefined)
@@ -203,56 +208,109 @@ async function clearAbandonedEvictions(root: string) {
 
 }
 
-async function readCandidate(dir: string, version: string) {
-  const manifest = await readManifest(dir, version)
-  // WHY: Corrupt/incomplete directories are not trusted and are recoverable.
-  return {
-    version, bytes: manifest?.bytes ?? 0, age: await directoryAgeMs(dir), invalid: !manifest,
-    account: manifest?.account ?? '', cost: Math.min(manifest?.renderMs ?? 0, HOUR_MS),
-  }
-}
-
-async function scanArtifacts(root: string) {
-  const candidates: Awaited<ReturnType<typeof readCandidate>>[] = []
-  const byAccount = new Map<string, number>()
-  let total = 0
-  for (const entry of await entries(path.join(root, 'artifacts'))) {
-    if (!entry.isDirectory() || !hash.test(entry.name)) continue
-    const dir = path.join(root, 'artifacts', entry.name)
-    const item = await readCandidate(dir, entry.name)
-    const { bytes, account } = item
-    total += bytes
-    byAccount.set(account, (byAccount.get(account) ?? 0) + bytes)
-    candidates.push(item)
-  }
-  // WHY: Give expensive encodes up to an hour of recency credit under pressure.
-  candidates.sort((first, second) => (second.age - second.cost) - (first.age - first.cost) || second.bytes - first.bytes)
-  return { candidates, byAccount, total }
-}
-
 function exceedsLimit(value: number, limit: number): boolean {
   return limit !== 0 && !(value <= limit)
 }
 
-async function enforceQuotas(root: string): Promise<void> {
-  const { candidates, byAccount, total } = await scanArtifacts(root)
-  let remaining = total
-  const accountQuota = setting('RENDITION_ACCOUNT_MAX_BYTES', { fallback: 0, min: 0, max: MAX_QUOTA_BYTES })
-  const quota = setting('RENDITION_CACHE_MAX_BYTES', { fallback: DEFAULT_QUOTA_BYTES, min: 0, max: MAX_QUOTA_BYTES })
-  const maxAge = setting('RENDITION_CACHE_MAX_AGE_MS', { fallback: RETENTION_MS, min: 0, max: MAX_CACHE_AGE_MS })
-  const grace = setting('RENDITION_EVICTION_GRACE_MS', { fallback: DEFAULT_EVICTION_GRACE_MS, min: 0, max: RETENTION_MS })
-  const batch = setting('RENDITION_CLEANUP_BATCH', { fallback: DEFAULT_CLEANUP_BATCH, min: 1, max: MAX_CLEANUP_BATCH })
-  let removed = 0
-  for (const item of candidates) {
-    if (removed >= batch) break
-    const used = byAccount.get(item.account) ?? 0
-    if (!item.invalid && !exceedsLimit(item.age, maxAge) && !exceedsLimit(remaining, quota) && !exceedsLimit(used, accountQuota)) continue
-    if (await evict(root, { version: item.version, graceMs: grace })) {
-      remaining -= item.bytes
-      byAccount.set(item.account, used - item.bytes)
-      removed++
-    }
+type QuotaLimits = { accountQuota: number; quota: number; maxAge: number; grace: number; batch: number }
+type QuotaUsage = { byAccount: Map<string, number>; remaining: number }
+type IndexedEntry = [string, IndexedArtifact]
+
+type EvictOutcome = { removed: boolean; changed: boolean }
+
+function quotaLimits(): QuotaLimits {
+  return {
+    accountQuota: setting('RENDITION_ACCOUNT_MAX_BYTES', { fallback: 0, min: 0, max: MAX_QUOTA_BYTES }),
+    quota: setting('RENDITION_CACHE_MAX_BYTES', { fallback: DEFAULT_QUOTA_BYTES, min: 0, max: MAX_QUOTA_BYTES }),
+    maxAge: setting('RENDITION_CACHE_MAX_AGE_MS', { fallback: RETENTION_MS, min: 0, max: MAX_CACHE_AGE_MS }),
+    grace: setting('RENDITION_EVICTION_GRACE_MS', { fallback: DEFAULT_EVICTION_GRACE_MS, min: 0, max: RETENTION_MS }),
+    batch: setting('RENDITION_CLEANUP_BATCH', { fallback: DEFAULT_CLEANUP_BATCH, min: 1, max: MAX_CLEANUP_BATCH }),
   }
+}
+
+function quotaUsage(records: Map<string, IndexedArtifact>): QuotaUsage {
+  let total = 0
+  const byAccount = new Map<string, number>()
+  for (const item of records.values()) {
+    total += item.bytes
+    byAccount.set(item.account, (byAccount.get(item.account) ?? 0) + item.bytes)
+  }
+  return { byAccount, remaining: total }
+}
+
+function ageAt(now: number, mtimeMs: number): number {
+  return Math.max(0, now - mtimeMs)
+}
+
+function accountBytes(item: IndexedArtifact, usage: QuotaUsage): number {
+  return usage.byAccount.get(item.account) ?? 0
+}
+
+function exceedsQuota(item: IndexedArtifact, { usage, limits }: { usage: QuotaUsage; limits: QuotaLimits }): boolean {
+  return exceedsLimit(usage.remaining, limits.quota) || exceedsLimit(accountBytes(item, usage), limits.accountQuota)
+}
+
+function isEvictionCandidate(item: IndexedArtifact, { now, usage, limits }: {
+  now: number; usage: QuotaUsage; limits: QuotaLimits
+}): boolean {
+  return item.invalid || exceedsLimit(ageAt(now, item.mtimeMs), limits.maxAge) || exceedsQuota(item, { usage, limits })
+}
+
+function evictionOrder(now: number): (first: IndexedEntry, second: IndexedEntry) => number {
+  return ([, first], [, second]) =>
+    (ageAt(now, second.mtimeMs) - second.renderMs) - (ageAt(now, first.mtimeMs) - first.renderMs) || second.bytes - first.bytes
+}
+
+async function verifyExpired(root: string, { version, item, now, maxAge }: {
+  version: string; item: IndexedArtifact; now: number; maxAge: number
+}): Promise<{ evict: boolean; changed: boolean }> {
+  // WHY: A touch after indexing must not let a stale mtime expire a live rendition.
+  const currentAge = await directoryAgeMs(path.join(root, 'artifacts', version))
+  if (exceedsLimit(currentAge, maxAge)) return { evict: true, changed: false }
+  const currentMtimeMs = now - currentAge
+  if (currentMtimeMs === item.mtimeMs) return { evict: false, changed: false }
+  item.mtimeMs = currentMtimeMs
+  return { evict: false, changed: true }
+}
+
+async function evictCandidate(root: string, { version, item, state, usage, limits, now }: {
+  version: string; item: IndexedArtifact; state: CleanupState; usage: QuotaUsage; limits: QuotaLimits; now: number
+}): Promise<EvictOutcome> {
+  const expired = exceedsLimit(ageAt(now, item.mtimeMs), limits.maxAge)
+  const overQuota = exceedsQuota(item, { usage, limits })
+  if (!item.invalid && !expired && !overQuota) return { removed: false, changed: false }
+  if (expired && !item.invalid && !overQuota) {
+    const check = await verifyExpired(root, { version, item, now, maxAge: limits.maxAge })
+    if (!check.evict) return { removed: false, changed: check.changed }
+  }
+  if (!await evict(root, { version, graceMs: limits.grace, expectedStamp: item.manifestStamp })) {
+    return { removed: false, changed: false }
+  }
+  usage.remaining -= item.bytes
+  usage.byAccount.set(item.account, accountBytes(item, usage) - item.bytes)
+  state.records.delete(version)
+  return { removed: true, changed: true }
+}
+
+async function enforceQuotas(root: string, state: CleanupState): Promise<boolean> {
+  const limits = quotaLimits()
+  const now = Date.now()
+  const usage = quotaUsage(state.records)
+  // WHY: Only items currently over a limit can become eligible as bytes are freed;
+  // WHY: filtering first preserves the existing oldest-first order among them.
+  const candidates = [...state.records.entries()].filter(([, item]) =>
+    isEvictionCandidate(item, { now, usage, limits }))
+  // WHY: Give expensive encodes up to an hour of recency credit under pressure.
+  candidates.sort(evictionOrder(now))
+  let removed = 0
+  let changed = false
+  for (const [version, item] of candidates) {
+    if (removed >= limits.batch) break
+    const outcome = await evictCandidate(root, { version, item, state, usage, limits, now })
+    if (outcome.changed) changed = true
+    if (outcome.removed) removed++
+  }
+  return changed
 }
 
 // DESIGN: One bounded eviction/repair pass; never visits or deletes provider originals.
@@ -272,6 +330,9 @@ export async function cleanupRenditions(root: string, kind: RenditionKind): Prom
     return
   }
   try {
-    await enforceQuotas(root)
+    const state = await loadCleanupState(root)
+    let changed = await scanCleanupArtifacts(root, state)
+    if (await enforceQuotas(root, state)) changed = true
+    if (changed) await saveCleanupState(root, state)
   } finally { await rm(lock, { recursive: true, force: true }).catch(() => undefined) }
 }

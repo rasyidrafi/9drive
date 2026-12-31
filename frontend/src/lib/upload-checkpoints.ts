@@ -6,14 +6,20 @@ export const BYTES_PER_MIB = 1_048_576
 export const MILLISECONDS_PER_SECOND = 1_000
 export const CHECKPOINTS_CHANGED = '9drive:upload-checkpoints-changed'
 const SECONDS_PER_DAY = 86_400
-const CHECKPOINT_TTL_MS = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND
+export const CHECKPOINT_TTL_MS = SECONDS_PER_DAY * MILLISECONDS_PER_SECOND
 
 export function isNonEmptyUploadString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }
 
-export type UploadCheckpoint = { fingerprint: string; sessionId: string; partSize: number; expiresAt: number }
+export type UploadCheckpoint = { fingerprint: string; sessionId: string; partSize: number; expiresAt: number; requestId?: string }
 export type UploadIdentity = { sha256: string; allowDuplicate: boolean }
+
+const UPLOAD_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+export function isUploadRequestId(value: unknown): value is string {
+  return typeof value === 'string' && UPLOAD_REQUEST_ID_PATTERN.test(value)
+}
 
 export function getUploadOwner() {
   try {
@@ -45,7 +51,14 @@ function validCheckpoints(parsed: unknown): UploadCheckpoint[] {
   const now = Date.now()
   if (!Array.isArray(parsed)) return []
   return parsed.filter((entry: unknown) => isCheckpoint(entry, now))
-    .map(({ fingerprint, sessionId, partSize, expiresAt }) => ({ fingerprint, sessionId, partSize, expiresAt }))
+    .map((entry) => {
+      const { fingerprint, sessionId, partSize, expiresAt, requestId } = entry
+      return {
+        fingerprint, sessionId, partSize, expiresAt,
+        // WHY: Legacy checkpoints predate requestId; ignore malformed values rather than guessing a request identity.
+        ...(isUploadRequestId(requestId) && { requestId }),
+      }
+    })
 }
 
 export function listUploadCheckpoints(owner: string | null): UploadCheckpoint[] {

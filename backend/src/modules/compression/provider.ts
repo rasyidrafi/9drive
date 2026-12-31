@@ -13,6 +13,7 @@ export type StartUpload = { id: string; size: bigint; mime: string }
 export type ObjectVersion = { id: string; etag: string }
 type ExpectedVersion = { etag: string | null; size: bigint | null; sha256?: string | null }
 export type PromoteObject = ObjectVersion & { name: string }
+export type ReadOptions = { signal?: AbortSignal; timeoutMs?: number }
 export type Job = CompressionJob & { file: Source }
 export const includeFile = { file: { include: { connectedAccount: true } } } as const
 export function conflict(): never {
@@ -90,8 +91,9 @@ function pinOutput(info: ObjectInfo, digest: string | null | undefined) {
   return { ...info, etag, observedEtag: info.observedEtag ?? info.etag, checksum }
 }
 
-export async function inspectVersion(file: StorageContext, expected: ExpectedVersion & { id: string }) {
-  const info = await provider(file).inspect(file, expected.id)
+export async function inspectVersion(file: StorageContext, options: ExpectedVersion & { id: string } & ReadOptions) {
+  const { signal, timeoutMs, ...expected } = options
+  const info = await provider(file).inspect(file, { id: expected.id, signal, timeoutMs })
   return info === null ? null : pinOutput(info, expected.sha256)
 }
 function pinChanged({ stored, currentPin, digest }: { stored: string | null | undefined; currentPin: string; digest: string | null }): boolean {
@@ -107,18 +109,18 @@ function sourceConflicts(job: Job, info: ObjectInfo): boolean {
     pinChanged({ stored: file.checksum, currentPin: info.checksum, digest: file.contentSha256 })
 }
 
-export async function inspectSource(job: Job) {
+export async function inspectSource(job: Job, options: ReadOptions = {}) {
   const file = job.file
   current(job)
-  const observed = await provider(file).inspect(file, file.providerFileId)
+  const observed = await provider(file).inspect(file, { id: file.providerFileId, ...options })
   if (!observed) conflict()
   const info = { ...observed, etag: sourcePin(observed, { digest: file.contentSha256 }) }
   if (sourceConflicts(job, info)) conflict()
   return info
 }
-async function outputHead(job: Job) {
+async function outputHead(job: Job, options: ReadOptions) {
   if (job.objectId == null || job.objectId === '' || job.objectId === job.file.providerFileId) conflict()
-  const info = await current(job).inspect(job.file, job.objectId)
+  const info = await current(job).inspect(job.file, { id: job.objectId, ...options })
   if (!info || info.id !== job.objectId || info.size !== job.outputBytes || info.mimeType !== job.outputMime) conflict()
   return info
 }
@@ -129,12 +131,12 @@ function checkedOutput(job: Job, info: ObjectInfo) {
   return pinOutput(info, job.sha256)
 }
 
-export async function inspectOutput(job: Job) {
-  return checkedOutput(job, await outputHead(job))
+export async function inspectOutput(job: Job, options: ReadOptions = {}) {
+  return checkedOutput(job, await outputHead(job, options))
 }
 
-export async function inspectOutputForRead(job: Job) {
-  const info = await outputHead(job)
+export async function inspectOutputForRead(job: Job, options: ReadOptions = {}) {
+  const info = await outputHead(job, options)
   if (job.workerProof == null || job.sha256 == null || !['review', 'completed'].includes(job.status) ||
     job.outputEtag == null || job.outputEtag === '' ||
     !sameOutputPin({ pin: job.outputEtag, info, expected: { digest: job.sha256, size: job.outputBytes, knownModifiedMs: job.outputModifiedAt?.getTime() } })) conflict()

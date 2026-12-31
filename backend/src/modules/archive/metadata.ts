@@ -6,9 +6,10 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { sourceVersion } from '../media/version.js'
 import { workerTransaction } from '../workers/runtime.js'
+import { ARCHIVE_OVERHEAD_BYTES, MAX_ARCHIVE_BYTES } from './zip-format.js'
 
-export const maxArchiveBytes = 4_294_967_295
-export const archiveOverhead = 1_048_576n
+export const maxArchiveBytes = MAX_ARCHIVE_BYTES
+export const archiveOverhead = BigInt(ARCHIVE_OVERHEAD_BYTES)
 const maxInputBytes = BigInt(maxArchiveBytes) - archiveOverhead
 const lifetimeMs = 3_600_000
 const maxOutstandingArchives = 8
@@ -28,6 +29,20 @@ function eligible(userId: string) {
 
 export async function enqueueArchive(userId: string, fileIds: string[]) {
   return await workerTransaction(tx => createArchive(tx, { userId, ids: [...new Set(fileIds)] }))
+}
+
+export async function cancelArchive(userId: string, archiveId: string) {
+  const now = new Date()
+  // WHY: Fence publication immediately without shortening an earlier signed PUT's write horizon.
+  const cancelled = await prisma.archiveJob.updateMany({
+    where: { id: archiveId, userId, expiresAt: { gt: now }, status: { in: ['queued', 'running'] } },
+    data: { status: 'failed', leaseHash: null, expiresAt: now, availableAt: now },
+  })
+  if (cancelled.count) return
+  const current = await prisma.archiveJob.findFirst({ where: { id: archiveId, userId }, select: { status: true } })
+  // WHY: Cancellation sets expiresAt to now. A retry can acknowledge the same fenced row until cleanup removes it.
+  if (current?.status === 'failed') return
+  unavailable()
 }
 
 function sameSources(job: ArchiveJob, sources: z.infer<typeof snapshot>) {

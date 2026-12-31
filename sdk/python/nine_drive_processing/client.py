@@ -634,10 +634,18 @@ def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], 
         condition = ("If-Unmodified-Since", modified)
         signed_header = "if-unmodified-since"
     else:
+        if set(ticket) not in ({"etag", "url"}, {"etag", "sha256", "url"}):
+            raise ProtocolError()
         etag = ticket.get("etag")
-        if (ticket.keys() != {"etag", "url"} or not isinstance(etag, str) or len(etag) > 1024
+        if (not isinstance(etag, str) or len(etag) > 1024
                 or re.fullmatch(r'"[^"\x00-\x1f\x7f]+"', etag) is None):
             raise ProtocolError()
+        if "sha256" in ticket:
+            expected_digest = ticket.get("sha256")
+            if (not isinstance(expected_digest, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None
+                    or expected_digest != declaration["digest"]):
+                raise ProtocolError()
         condition = ("If-Match", etag)
         signed_header = "if-match"
     connection, target = Client._storage(client, ticket["url"], timeout)

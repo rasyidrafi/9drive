@@ -13,7 +13,7 @@ import unicodedata
 
 from . import PluginError
 from .aggregation import aggregate
-from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, TransportError, WorkerError,
+from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, StorageError, TransportError, WorkerError,
                      completion_envelope, encode_json)
 from .faces import MAX_FRAME_CANDIDATES, QUALITY_FIELDS
 from .host_budget import LeaseLost, host_slot
@@ -280,6 +280,8 @@ def _classification(result, job):
 
 
 def _transient(error):
+    if isinstance(error, StorageError):
+        return error.transient or error.generation
     return isinstance(error, TransportError) or isinstance(error, ApiError) and error.transient
 
 
@@ -567,9 +569,14 @@ def process_job(client, lease, plugin):
         if keeper.lost:
             return "lease lost"
         try:
-            frames = client.frames(lease)
+            frames = client.frames(lease, deadline=lambda: keeper.expires, cancelled=lambda: keeper.lost)
+        except LeaseLost:
+            return "lease lost"
         except InvalidPreview as error:
             return _report_failure(client, lease, keeper, "INVALID_INPUT", error)
+        except StorageError as error:
+            code = "TEMPORARY" if _transient(error) else "INVALID_INPUT"
+            return _report_failure(client, lease, keeper, code, error)
         except WorkerError as error:
             if _transient(error):
                 return _report_failure(client, lease, keeper, "TEMPORARY", error)

@@ -11,6 +11,8 @@ const END_LENGTH = 22
 const MAX_NAME_BYTES = 1024
 const MAX_SUFFIX_BYTES = 8
 export const MAX_ZIP_VALUE = 0xffffffff
+export const MAX_ARCHIVE_BYTES = MAX_ZIP_VALUE
+export const ARCHIVE_OVERHEAD_BYTES = 1_048_576
 
 const LOCAL = { signature: 0, version: 4, flags: 6, nameLength: 26 } as const
 const CENTRAL = {

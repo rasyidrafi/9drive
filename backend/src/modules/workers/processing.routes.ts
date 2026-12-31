@@ -23,6 +23,15 @@ import { signArtifactPut, confirmArtifact } from '../s3/direct-artifact.js'
 import { changed } from '../renditions/source-provider.js'
 import { processingObjectKey } from './processing-object.js'
 import { OUTPUT_NAME_PATTERN, prepareReceipt, recoverOutputReceipts } from './processing-receipts.js'
+import {
+  DETACHED_GROUPING_EXECUTION_MODES,
+  GROUPING_EVIDENCE_UNAVAILABLE_ERROR,
+  GROUPING_TASK,
+  deleteDetachedGroupingEvidence,
+  isDetachedGroupingExecutionMode,
+  isDetachedGroupingJob,
+  readDetachedGroupingParams,
+} from './grouping-evidence.js'
 
 export const PROCESSING_LEASE_MS = 120_000
 export { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
@@ -383,8 +392,12 @@ function claimTasks(row: WorkerRow): string[] {
 
 function executionAllowed(job: ProcessingJob, options: ClaimOptions): boolean {
   if (options.worker.id === 'builtin' || options.worker.id === BUILTIN_ID) return false
-  return job.executionMode === 'external-only' ||
-    (job.executionMode === 'specific' && job.targetWorkerId === options.worker.id)
+  if (job.executionMode === 'external-only') return true
+  if (job.executionMode === 'specific') return job.targetWorkerId === options.worker.id
+  if (job.task !== GROUPING_TASK) return false
+  if (job.executionMode === DETACHED_GROUPING_EXECUTION_MODES['external-only']) return true
+  return job.executionMode === DETACHED_GROUPING_EXECUTION_MODES.specific &&
+    job.targetWorkerId === options.worker.id
 }
 
 function isClaimable(job: ProcessingJob, options: ClaimOptions): boolean {
@@ -399,6 +412,52 @@ function workerCanClaim(job: ProcessingJob, options: ClaimOptions): boolean {
     options.tasks.includes(job.task) &&
     (options.maxInputBytes === undefined || scratchInputBytes(job) <= options.maxInputBytes) &&
     (options.worker.capabilities == null ? !needsRange(job) : canProcess(options.worker.capabilities, job))
+}
+
+async function rejectDetachedClaim(
+  tx: Prisma.TransactionClient,
+  options: { candidate: ProcessingJob; worker: ProcessingWorker; leaseToken: string; now: Date },
+): Promise<void> {
+  const { candidate, worker, leaseToken, now } = options
+  await tx.processingJob.updateMany({
+    where: {
+      id: candidate.id,
+      userId: worker.userId,
+      workerId: worker.id,
+      status: LEASED_STATUS,
+      leaseHash: tokenHash(leaseToken),
+      task: candidate.task,
+      executionMode: candidate.executionMode,
+    },
+    data: {
+      status: FAILED_STATUS,
+      errorCode: GROUPING_EVIDENCE_UNAVAILABLE_ERROR,
+      completedAt: now,
+      workerId: null,
+      leaseHash: null,
+      leaseExpiresAt: null,
+      etaAt: null,
+    },
+  })
+  await deleteDetachedGroupingEvidence({ db: tx, jobId: candidate.id }).catch(() => undefined)
+}
+
+async function reconstructClaimedParams(
+  tx: Prisma.TransactionClient,
+  options: { candidate: ProcessingJob; worker: ProcessingWorker; leaseToken: string; now: Date },
+): Promise<{ ok: true; params: unknown } | { ok: false }> {
+  const { candidate, worker, leaseToken, now } = options
+  if (!isDetachedGroupingExecutionMode(candidate.executionMode)) {
+    return { ok: true, params: candidate.params }
+  }
+  const params = candidate.task === GROUPING_TASK
+    ? await readDetachedGroupingParams({ db: tx, jobId: candidate.id })
+    : null
+  if (params === null) {
+    await rejectDetachedClaim(tx, { candidate, worker, leaseToken, now })
+    return { ok: false }
+  }
+  return { ok: true, params }
 }
 
 async function claimCandidate(
@@ -439,15 +498,18 @@ async function claimCandidate(
         errorCode: null,
       },
     })
-    if (updated.count === 1) {
-      return {
-        id: candidate.id,
-        task: candidate.task,
-        leaseToken,
-        params: candidate.params,
-        inputBytes: candidate.inputBytes.toString(),
-        priority: clampPriority(candidate.priority),
-      }
+    if (updated.count !== 1) continue
+    const payload = await reconstructClaimedParams(tx, {
+      candidate, worker: options.worker, leaseToken, now: options.now,
+    })
+    if (!payload.ok) continue
+    return {
+      id: candidate.id,
+      task: candidate.task,
+      leaseToken,
+      params: payload.params,
+      inputBytes: candidate.inputBytes.toString(),
+      priority: clampPriority(candidate.priority),
     }
   }
   return null
@@ -485,6 +547,8 @@ function claimCandidatesWhere({ worker, tasks, now }: { worker: ProcessingWorker
       { OR: [
         { executionMode: 'external-only' },
         { executionMode: 'specific', targetWorkerId: worker.id },
+        { executionMode: DETACHED_GROUPING_EXECUTION_MODES['external-only'], task: GROUPING_TASK },
+        { executionMode: DETACHED_GROUPING_EXECUTION_MODES.specific, task: GROUPING_TASK, targetWorkerId: worker.id },
       ] },
     ],
     expiresAt: { gt: now },
@@ -645,6 +709,9 @@ async function completeJob({ worker, proof, result }: CompleteOptions): Promise<
       },
     })
     if (updated.count !== 1) staleLease()
+    if (isDetachedGroupingJob(job)) {
+      await deleteDetachedGroupingEvidence({ db: prisma, jobId: job.id }).catch(() => undefined)
+    }
   } finally {
     await lock.release()
   }
@@ -667,6 +734,9 @@ async function failJob(worker: ProcessingWorker, proof: LeaseProof): Promise<voi
       },
     })
     if (updated.count !== 1) staleLease()
+    if (isDetachedGroupingJob(job)) {
+      await deleteDetachedGroupingEvidence({ db: prisma, jobId: job.id }).catch(() => undefined)
+    }
   } finally {
     await lock.release()
   }
@@ -763,7 +833,8 @@ async function storeOutput({ req, worker, proof }: OutputRequest) {
     await requireLease({ worker, proof })
     const source = await requireOutputSource(job)
     if (input.action === 'sign') {
-      const signed = await signArtifactPut(source.file, { ...options, expiresAt: job.leaseExpiresAt })
+      const signed = await signArtifactPut(source.file, { ...options, expiresAt: job.leaseExpiresAt,
+        intent: { kind: 'processing', id: job.id } })
       await requireLease({ worker, proof })
       if (!await processingSource(job)) notFound()
       return signed

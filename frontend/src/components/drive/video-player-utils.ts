@@ -3,7 +3,27 @@ import type { PreviewAssets } from '@/lib/video-index'
 import { videoTierAspectRatio, type PlaybackTier } from '@/lib/video-quality'
 import type { ManifestResult } from '@/lib/media-manifest'
 import type Hls from 'hls.js'
+import type { PreviewAccess } from '@/lib/media-access'
 import type { ThumbnailActionHandler } from './video-thumbnail'
+
+export type PreviewRefreshResult = string | PreviewAccess
+
+export type NormalizedPreviewRefresh = {
+  url: string
+  directUrl?: string
+  directExpiresAt?: number
+  structured: boolean
+}
+
+export function normalizePreviewRefresh(result: PreviewRefreshResult): NormalizedPreviewRefresh {
+  if (typeof result === 'string') return { url: result, structured: false }
+  return {
+    url: result.url,
+    directUrl: result.directUrl,
+    directExpiresAt: result.directExpiresAt,
+    structured: true,
+  }
+}
 
 export type SourceChoice = 'preview' | '720' | 'original' | 'drive'
 export type SourceKind = 'hls' | 'direct' | 'proxy'
@@ -35,10 +55,12 @@ export type VideoPlayerProps = PreviewAssets & {
   title: string
   resumeKey?: string
   driveUrl?: string
-  onRefresh?: () => Promise<string>
+  onRefresh?: () => Promise<PreviewRefreshResult>
+  onRefreshAccess?: () => Promise<PreviewAccess>
   storyboard?: string
   accountId?: string
   directUrl?: string
+  directExpiresAt?: number
   captureRef?: RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
   onDownloadOriginal?: () => void
@@ -61,6 +83,44 @@ export const maxCaptionBytes = 2_097_152
 export const hlsNetworkError = 2
 export const hlsFatalError = 3
 export const hlsNativeError = 4
+
+const AMZ_DATE_PATTERN = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/
+const directExpirySecondMs = 1_000
+const monthIndexOffset = 1
+
+function parseSignedDate(value: string | null): number | undefined {
+  if (value === null) return undefined
+  const match = AMZ_DATE_PATTERN.exec(value)
+  if (match === null) return undefined
+  const [, year, month, day, hour, minute, second] = match
+  const parsed = Date.UTC(
+    Number(year), Number(month) - monthIndexOffset, Number(day),
+    Number(hour), Number(minute), Number(second),
+  )
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function signedDirectExpiry(parsed: URL): number | undefined {
+  const signedAt = parseSignedDate(
+    parsed.searchParams.get('X-Amz-Date') ?? parsed.searchParams.get('X-Goog-Date'),
+  )
+  if (signedAt === undefined) return undefined
+  const expires = Number(
+    parsed.searchParams.get('X-Amz-Expires') ?? parsed.searchParams.get('X-Goog-Expires'),
+  )
+  if (!Number.isFinite(expires) || expires <= 0) return undefined
+  return signedAt + expires * directExpirySecondMs
+}
+
+export function previewUrlExpiresAt(url: string | undefined): number | undefined {
+  if (!hasText(url)) return undefined
+  try {
+    const base = typeof window === 'undefined' ? undefined : window.location.href
+    return signedDirectExpiry(base === undefined ? new URL(url) : new URL(url, base))
+  } catch {
+    return undefined
+  }
+}
 
 export function hasText(value: string | undefined): value is string {
   return value !== undefined && value.length > 0

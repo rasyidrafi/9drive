@@ -1,5 +1,6 @@
 import { cancelAttempt, markCancelPending } from '@/lib/resumable-upload-cancellation'
 import { removeCheckpoint } from '@/lib/resumable-upload-checkpoints'
+import { forgetInitRequest } from '@/lib/resumable-upload-init-requests'
 import type { UploadJob, UploadState } from '@/lib/resumable-upload-state'
 import { transfer } from '@/lib/resumable-upload-transfer'
 import {
@@ -55,8 +56,12 @@ async function handleUploadFailure(
   }
   if (isExpiredSession(error) && !item.cancelRequested) {
     if (item.session) await resetExpiredSession(state, { job, session: item.session })
+    const retired = item.requestId
+    await forgetInitRequest({ owner: item.owner, requestId: retired })
     item.initUncertain = false
+    item.initRetiredRequestId = retired
     item.requestId = crypto.randomUUID()
+    item.initRequestFresh = true
   }
   await handleFailedTransfer(state, { job, error })
 }
@@ -71,6 +76,7 @@ export async function runUploadJob(state: UploadState, job: UploadJob) {
     const completed = await transfer(state, job)
     if (completed) {
       if (item.session) await removeCheckpoint({ owner: item.owner, sessionId: item.session.sessionId })
+      await forgetInitRequest({ owner: item.owner, requestId: item.requestId })
       state.finish(job, 'completed')
     } else if (item.cancelRequested && state.isCurrent(batch)) await cancelAttempt(state, job)
   } catch (error) {

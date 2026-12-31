@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PlayerRefs, PlaybackProgress } from './video-player-playback'
 import { useAssetOrigin } from './video-player-playback'
 import {
@@ -6,13 +6,15 @@ import {
   type VideoPlayerProps, type Settings,
 } from './video-player-utils'
 
-export function useSourceSelection({ src, directUrl }: Pick<VideoPlayerProps, 'src' | 'directUrl'>) {
+export function useSourceSelection({ src, directUrl, directExpiresAt }: Pick<VideoPlayerProps, 'src' | 'directUrl' | 'directExpiresAt'>) {
   const [base, setBase] = useState(src)
   const [liveDirect, setLiveDirect] = useState(directUrl)
+  const [liveDirectExpiresAt, setLiveDirectExpiresAt] = useState(directExpiresAt)
   const [choice, setChoice] = useState<SourceChoice>('preview')
   const [noDirect, setNoDirect] = useState(false)
   return {
-    base, setBase, liveDirect, setLiveDirect, choice, setChoice, noDirect, setNoDirect,
+    base, setBase, liveDirect, setLiveDirect, liveDirectExpiresAt, setLiveDirectExpiresAt,
+    choice, setChoice, noDirect, setNoDirect,
   }
 }
 export type SourceSelection = ReturnType<typeof useSourceSelection>
@@ -58,16 +60,18 @@ export type ResolvedSources = ReturnType<typeof useResolvedSources>
 type SourceSyncInput = {
   src: string
   directUrl?: string
+  directExpiresAt?: number
   kind: SourceKind
   selection: SourceSelection
   progress: PlaybackProgress
   refs: PlayerRefs
 }
 
-export function useSourceSync({ src, directUrl, kind, selection, progress, refs }: SourceSyncInput) {
-  const { setBase, setLiveDirect, setNoDirect } = selection
+export function useSourceSync({ src, directUrl, directExpiresAt, kind, selection, progress, refs }: SourceSyncInput) {
+  const { liveDirect, setBase, setLiveDirect, setLiveDirectExpiresAt, setNoDirect } = selection
   const { advance } = progress
   const { originalProp, oldDirect, recoveryAttempted } = refs
+  const oldDirectExpiresAt = useRef(directExpiresAt)
   useEffect(() => {
     if (originalProp.current === src) return
     originalProp.current = src
@@ -79,10 +83,15 @@ export function useSourceSync({ src, directUrl, kind, selection, progress, refs 
   useEffect(() => {
     if (oldDirect.current === directUrl) return
     oldDirect.current = directUrl
-    if (kind === 'direct') advance()
+    if (kind === 'direct' && liveDirect !== directUrl) advance()
     setLiveDirect(directUrl)
     setNoDirect(false)
-  }, [directUrl, kind, advance, oldDirect, setLiveDirect, setNoDirect])
+  }, [directUrl, kind, advance, oldDirect, liveDirect, setLiveDirect, setNoDirect])
+  useEffect(() => {
+    if (oldDirectExpiresAt.current === directExpiresAt) return
+    oldDirectExpiresAt.current = directExpiresAt
+    setLiveDirectExpiresAt(directExpiresAt)
+  }, [directExpiresAt, setLiveDirectExpiresAt])
 }
 
 type SettingsActionsInput = {

@@ -352,6 +352,61 @@ test('cleanup honors quota, recent use, renewable filesystem pins, and stale res
   assert.equal(await readManifest(artifactDirectory(first), renditionVersion(first)), undefined)
 })
 
+test('cleanup does not evict a replacement publication using an out-of-slice invalid index entry', async () => {
+  const root = await tempRoot()
+  process.env.RENDITION_EVICTION_GRACE_MS = '0'
+  await ensureRoot(root)
+  const version = '0'.repeat(64)
+  const directory = path.join(root, 'artifacts', version)
+  await mkdir(directory, { recursive: true })
+  await writeFile(path.join(directory, 'preview.webp'), 'fixture')
+  await writeJsonAtomic(path.join(directory, '.manifest.json'), { version, state: 'ready', image: 'preview.webp', bytes: 7, publishedAt: Date.now() })
+  const { saveCleanupState } = await import('../src/modules/renditions/cleanup-index.js')
+  await saveCleanupState(root, { cursor: version, records: {
+    [version]: { account: '', bytes: 0, renderMs: 0, mtimeMs: 0, manifestStamp: 'old:missing', invalid: true },
+  } })
+  const other = 'f'.repeat(64)
+  await mkdir(path.join(root, 'artifacts', other))
+  await cleanupRenditions(root, 'image')
+  assert.ok(await readManifest(directory, version))
+})
+
+test('cleanup resumes bounded artifact scans across passes and preserves pins until release', async () => {
+  const root = await tempRoot()
+  process.env.RENDITION_CACHE_MAX_BYTES = '1'
+  process.env.RENDITION_EVICTION_GRACE_MS = '0'
+  process.env.RENDITION_CLEANUP_BATCH = '10000'
+  let pinned = file('pinned')
+  for (let attempt = 0; renditionVersion(pinned).startsWith('f'); attempt++) pinned = file(`pinned-${attempt}`)
+  const pinnedVersion = renditionVersion(pinned)
+  const pinnedDir = artifactDirectory(pinned)
+  const manifest = (version: string) => JSON.stringify({
+    version, state: 'original', bytes: 100, publishedAt: Date.now(),
+    account: 'a'.repeat(64), queueMs: 0, renderMs: 0,
+  })
+  await mkdir(pinnedDir, { recursive: true })
+  await writeFile(path.join(pinnedDir, '.manifest.json'), manifest(pinnedVersion))
+  const versions = [pinnedVersion]
+  for (let index = 0; index < 139; index++) {
+    const version = 'f' + index.toString(16).padStart(63, '0')
+    versions.push(version)
+    const dir = path.join(root, 'artifacts', version)
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, '.manifest.json'), manifest(version))
+  }
+  assert.equal(new Set(versions).size, 140)
+  const pin = await retainRendition(pinned)
+  assert.ok(pin)
+  await cleanupRenditions(root, 'image')
+  assert.equal((await readdir(path.join(root, 'artifacts'))).length, 13)
+  assert.ok(await readManifest(pinnedDir, pinnedVersion))
+  await cleanupRenditions(root, 'image')
+  assert.deepEqual(await readdir(path.join(root, 'artifacts')), [pinnedVersion])
+  await pin.release()
+  await cleanupRenditions(root, 'image')
+  assert.deepEqual(await readdir(path.join(root, 'artifacts')), [])
+})
+
 test('malicious or missing artifact targets are not returned as ready', async () => {
   const root = await tempRoot()
   const source = file()

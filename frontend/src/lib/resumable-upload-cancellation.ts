@@ -1,4 +1,5 @@
 import { removeCheckpoint } from '@/lib/resumable-upload-checkpoints'
+import { forgetInitRequest } from '@/lib/resumable-upload-init-requests'
 import {
   type Batch,
   getUploadEntry,
@@ -18,6 +19,7 @@ import {
 } from '@/lib/resumable-upload-transport'
 import {
   getUploadOwner,
+  isUploadRequestId,
   listUploadCheckpoints,
   notifyCheckpointChange,
 } from '@/lib/upload-checkpoints'
@@ -45,6 +47,7 @@ export async function markCancelPending(state: UploadState, job: UploadJob) {
     }
   }
   publishCancelPending(state, job)
+  await forgetInitRequest({ owner, requestId: job.item.requestId })
 }
 
 function cancellationRequest({ item }: UploadJob) {
@@ -67,7 +70,10 @@ export async function cancelAttempt(state: UploadState, job: UploadJob) {
         return status
       },
     )
-    if (result) state.finish(job, result)
+    if (result) {
+      await forgetInitRequest({ owner: job.item.owner, requestId: job.item.requestId })
+      state.finish(job, result)
+    }
   } catch (error) {
     if (!state.isCurrent(batch)) return
     if (isCancelPending(error)) {
@@ -116,26 +122,27 @@ async function getDiscardOutcome(request: SessionRequest): Promise<DiscardOutcom
   }
 }
 
-async function discardCheckpoint(state: UploadState, request: SessionRequest) {
-  const { owner, signal, sessionId } = request
+async function discardCheckpoint(state: UploadState, request: SessionRequest & { requestId?: string }) {
+  const { owner, signal, sessionId, requestId } = request
   try {
-    return (
-      (await withLock({ name: sessionLock(request), signal, ifAvailable: true }, async () => {
-        checkOwner(owner)
-        if (!listUploadCheckpoints(owner).some((entry) => entry.sessionId === sessionId))
-          return true
-        const status = await getDiscardOutcome(request)
-        const batch = state.activeBatch()
-        await removeCheckpoint(request)
-        if (batch && state.isCurrent(batch)) {
-          forIdleSessionJobs({ batch, sessionId }, (job) => {
-            if (status === 'cancel_pending') publishCancelPending(state, job)
-            else state.finish(job, status)
-          })
-        }
+    const discarded = (await withLock({ name: sessionLock(request), signal, ifAvailable: true }, async () => {
+      checkOwner(owner)
+      if (!listUploadCheckpoints(owner).some((entry) => entry.sessionId === sessionId))
         return true
-      })) === true
-    )
+      const status = await getDiscardOutcome(request)
+      const batch = state.activeBatch()
+      await removeCheckpoint(request)
+      if (batch && state.isCurrent(batch)) {
+        forIdleSessionJobs({ batch, sessionId }, (job) => {
+          if (status === 'cancel_pending') publishCancelPending(state, job)
+          else state.finish(job, status)
+        })
+      }
+      return true
+    })) === true
+    // WHY: Legacy checkpoints have no requestId; never guess one from sessionId or a shared fingerprint.
+    if (discarded && isUploadRequestId(requestId)) await forgetInitRequest({ owner, requestId })
+    return discarded
   } catch {
     return false
   } finally {
@@ -154,8 +161,8 @@ export async function discardSavedUploads(state: UploadState) {
   try {
     // WHY: Keep saved-upload deletion and its retries serial rather than issuing an unbounded batch of DELETEs.
     let allDiscarded = true
-    for (const { sessionId } of saved) {
-      if (!(await discardCheckpoint(state, { owner, signal: controller.signal, sessionId }))) allDiscarded = false
+    for (const { sessionId, requestId } of saved) {
+      if (!(await discardCheckpoint(state, { owner, signal: controller.signal, sessionId, requestId }))) allDiscarded = false
     }
     return allDiscarded
   } finally {

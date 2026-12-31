@@ -5,6 +5,39 @@ import type { ObjectInfo, StorageContext } from './provider.js'
 
 export type S3Target = { bucket: string; key: string }
 type S3Access = { bucket: string; client: S3Client }
+const DEFAULT_OBJECT_INSPECTION_TIMEOUT_MS = 15_000
+const MAX_OBJECT_INSPECTION_TIMEOUT_MS = 60_000
+
+export type ObjectReadOptions = { signal?: AbortSignal; timeoutMs?: number }
+export type InspectTarget = string | ({ id: string } & ObjectReadOptions)
+
+export function createObjectReadDeadline(options: ObjectReadOptions = {}) {
+  const controller = new AbortController()
+  let cleanupAbort: () => void = () => undefined
+  if (options.signal !== undefined) {
+    const source = options.signal
+    if (source.aborted) {
+      controller.abort(source.reason)
+      return { signal: controller.signal, dispose: () => undefined }
+    }
+    const onAbort = () => controller.abort(source.reason ?? new Error('Object inspection was cancelled.'))
+    source.addEventListener('abort', onAbort, { once: true })
+    cleanupAbort = () => source.removeEventListener('abort', onAbort)
+  }
+  const requested = options.timeoutMs
+  const timeoutMs = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(Math.floor(requested), MAX_OBJECT_INSPECTION_TIMEOUT_MS)
+    : DEFAULT_OBJECT_INSPECTION_TIMEOUT_MS
+  const timer = setTimeout(() => controller.abort(new Error('Object inspection timed out.')), timeoutMs)
+  timer.unref()
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer)
+      cleanupAbort()
+    },
+  }
+}
 
 type Failure = {
   name?: string
@@ -125,15 +158,23 @@ function objectInfo(response: HeadObjectCommandOutput, key: string): ObjectInfo 
 
 export async function headObject(
   client: S3Client,
-  { bucket, key }: S3Target,
+  target: S3Target & ObjectReadOptions,
 ): Promise<ObjectInfo | null> {
+  const deadline = createObjectReadDeadline(target)
   try {
-    const response = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+    deadline.signal.throwIfAborted()
+    const response = await client.send(
+      new HeadObjectCommand({ Bucket: target.bucket, Key: target.key }),
+      { abortSignal: deadline.signal },
+    )
+    deadline.signal.throwIfAborted()
     if (responseStatus(response) === HTTP.NOT_FOUND) return null
     assertSuccess(response, 'The S3 object metadata could not be read.')
-    return objectInfo(response, key)
+    return objectInfo(response, target.key)
   } catch (error) {
-    if (isNotFound(error)) return null
+    if (!deadline.signal.aborted && isNotFound(error)) return null
     throw error
+  } finally {
+    deadline.dispose()
   }
 }

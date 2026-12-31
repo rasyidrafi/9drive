@@ -220,7 +220,7 @@ async function leasedThumbnail(request: RenderRequest, { before, selected }: { b
   const { artifact } = selected
   const { file, job } = before
   if (artifact.bytes > MAX_PREVIEW_BYTES) return null
-  const url = await signArtifactGet(file, { ...artifact, expiresAt: job.leaseExpiresAt }).catch(async (error: unknown) => {
+  const url = await signArtifactGet(file, { ...artifact, expiresAt: job.leaseExpiresAt, signal: request.signal }).catch(async (error: unknown) => {
     if (!artifactNeedsRepair(error)) throw error
     await enqueue({ file, priority: previewPriority, repair: selected.thumbnail })
     return undefined
@@ -246,22 +246,138 @@ async function currentLease(before: LeaseSnapshot, request: RenderRequest) {
 
 type VerifiedFrame = { frame: PreviewFrame; verified: Awaited<ReturnType<typeof verifyArtifactHead>> }
 
-async function cachedFrames({ file, job, profile }: LeaseSnapshot): Promise<VerifiedFrame[] | null> {
+const MAX_FRAME_IO_CONCURRENCY = 3
+
+function frameIoAbort(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  return reason instanceof Error ? reason : new Error('Frame I/O aborted', { cause: reason })
+}
+
+
+type FrameIoWaiter = { signal: AbortSignal; grant: () => void; cancel: () => void }
+let frameIoActive = 0
+const frameIoWaiters: FrameIoWaiter[] = []
+
+function createFrameIoRelease() {
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    releaseFrameIo()
+  }
+}
+
+function releaseFrameIo(): void {
+  while (frameIoWaiters.length > 0) {
+    const waiter = frameIoWaiters.shift()
+    if (waiter === undefined) break
+    if (waiter.signal.aborted) {
+      waiter.cancel()
+      continue
+    }
+    waiter.grant()
+    return
+  }
+  frameIoActive -= 1
+}
+
+function acquireFrameIo(signal: AbortSignal): Promise<() => void> {
+  if (signal.aborted) return Promise.reject(frameIoAbort(signal))
+  if (frameIoActive < MAX_FRAME_IO_CONCURRENCY) {
+    frameIoActive += 1
+    return Promise.resolve(createFrameIoRelease())
+  }
+  return new Promise((resolve, reject) => {
+    let onAbort: () => void = () => undefined
+    const remove = () => signal.removeEventListener('abort', onAbort)
+    const waiter: FrameIoWaiter = {
+      signal,
+      grant: () => {
+        remove()
+        resolve(createFrameIoRelease())
+      },
+      cancel: () => {
+        remove()
+        reject(frameIoAbort(signal))
+      },
+    }
+    onAbort = () => {
+      const index = frameIoWaiters.indexOf(waiter)
+      if (index >= 0) frameIoWaiters.splice(index, 1)
+      waiter.cancel()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    frameIoWaiters.push(waiter)
+  })
+}
+
+async function mapFrameIo<T, R>(items: readonly T[], { signal, run }: {
+  signal: AbortSignal; run: (item: T, signal: AbortSignal) => Promise<R>
+}): Promise<R[]> {
+  signal.throwIfAborted()
+  const results = new Map<number, { value: R }>()
+  const pending = items.entries()
+  const stop = new AbortController()
+  const combined = AbortSignal.any([signal, stop.signal])
+  const { promise: failure, resolve: reportFailure } = Promise.withResolvers<{ error: unknown }>()
+  const fail = (error: unknown) => {
+    reportFailure({ error })
+    stop.abort(error)
+  }
+  const onAbort = () => fail(frameIoAbort(signal))
+  signal.addEventListener('abort', onAbort, { once: true })
+  const worker = async () => {
+    while (!combined.aborted) {
+      const next = pending.next()
+      if (next.done) return
+      const [index, item] = next.value
+      try {
+        const release = await acquireFrameIo(combined)
+        try {
+          combined.throwIfAborted()
+          results.set(index, { value: await run(item, combined) })
+        } finally {
+          release()
+        }
+      } catch (error) {
+        fail(error)
+        return
+      }
+    }
+  }
+  try {
+    const workers = Array.from({ length: Math.min(MAX_FRAME_IO_CONCURRENCY, items.length) }, () => worker())
+    const outcome = await Promise.race([Promise.all(workers), failure])
+    if ('error' in outcome) throw outcome.error
+    signal.throwIfAborted()
+    return items.map((_item, index) => {
+      const result = results.get(index)
+      if (result === undefined) throw new Error('Missing frame I/O result')
+      return result.value
+    })
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+async function cachedFrames({ file, job, profile }: LeaseSnapshot, signal: AbortSignal): Promise<VerifiedFrame[] | null> {
   if (job.task !== 'face.analysis') return null
   const samples = parseFrameSamplesForProfile(job.frameDigests, profile)
   if (!samples.length) return null
-  const frames: VerifiedFrame[] = []
-  for (const { digest, timestampMs } of samples) {
+  const receipts = await mapFrameIo(samples, { signal, run: async ({ digest, timestampMs }) => {
     const receipt = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
-    if (!receipt) return null
-    try {
-      frames.push({ frame: { ...receipt, timestampMs }, verified: await verifyArtifactHead(file, receipt) })
-    } catch (error) {
-      if (artifactNeedsRepair(error)) return null
-      throw error
-    }
+    return receipt ? { receipt, timestampMs } : null
+  } })
+  if (receipts.some(item => item === null)) return null
+  const present = receipts.filter((item): item is NonNullable<typeof item> => item !== null)
+  try {
+    return await mapFrameIo(present, { signal, run: async ({ receipt, timestampMs }, abortSignal) => ({
+      frame: { ...receipt, timestampMs }, verified: await verifyArtifactHead(file, { ...receipt, signal: abortSignal }),
+    }) })
+  } catch (error) {
+    if (artifactNeedsRepair(error)) return null
+    throw error
   }
-  return frames
 }
 
 async function persistFrames({ file, job }: LeaseSnapshot, { request, frames, proof }: {
@@ -304,16 +420,14 @@ async function initialFrameProof(snapshot: LeaseSnapshot, request: RenderRequest
 
 async function bindFrames(snapshot: LeaseSnapshot, { request, beginCommit }: { request: RenderRequest; beginCommit: () => void }) {
   const { file } = snapshot
-  const cached = await cachedFrames(snapshot)
+  const cached = await cachedFrames(snapshot, request.signal)
   if (cached) return withinFrameBudget(cached.map(item => item.frame)) && await currentLease(snapshot, request) ? cached : null
   const proof = await initialFrameProof(snapshot, request)
   const frames = await renderFrames(snapshot, request)
   if (!withinFrameBudget(frames)) return null
-  const inspected: VerifiedFrame[] = []
-  for (const frame of frames) {
-    request.signal.throwIfAborted()
-    inspected.push({ frame, verified: await verifyArtifactHead(file, frame) })
-  }
+  const inspected = await mapFrameIo(frames, { signal: request.signal, run: async (frame, signal) => ({
+    frame, verified: await verifyArtifactHead(file, { ...frame, signal }),
+  }) })
   if (proof !== null && await captureProviderProof(file, request.signal) !== proof) return null
   if (!await currentLease(snapshot, request)) return null
   beginCommit()
@@ -333,10 +447,10 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
 async function signedFrames(before: LeaseSnapshot, request: RenderRequest) {
   const selected = await sharedInput(before, request)
   if (!selected || !await currentLease(before, request)) return null
-  const frames = await Promise.all(selected.map(async ({ frame, verified }) => ({
-    url: await signArtifactGet(before.file, { ...frame, verified, expiresAt: before.job.leaseExpiresAt }),
+  const frames = await mapFrameIo(selected, { signal: request.signal, run: async ({ frame, verified }, signal) => ({
+    url: await signArtifactGet(before.file, { ...frame, verified, signal, expiresAt: before.job.leaseExpiresAt }),
     bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
-  })))
+  }) })
   return await currentLease(before, request) ? { frames } : null
 }
 

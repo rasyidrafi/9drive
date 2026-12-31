@@ -3,14 +3,59 @@ import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailVersion } from '../media/delivery.js'
-import { directPlaybackUrl } from '../renditions/direct.js'
+import { directPlayback } from '../renditions/direct.js'
 import { assertInlinePlaybackReady, deliverMedia, deliverMedium } from '../renditions/delivery.js'
-import { publishedVideoPlayback } from '../renditions/queue.js'
+import { artifactDirectory, readManifest, renditionVersion } from '../renditions/queue.js'
 import { issueOriginalAttachment, issuePreview, resolveOriginalAttachment, resolvePreview } from '../renditions/session.js'
 import { redirectToStorage } from './signed-file.js'
 
 const cacheControl = 'Cache-Control'
 const privateNoStore = 'private, no-store'
+
+type DirectPlaybackMode = 'always' | 'auto' | 'never'
+type PublishedPlayback = Awaited<ReturnType<typeof readManifest>>
+
+function directPlaybackMode(value: unknown): DirectPlaybackMode {
+  if (value === undefined) return 'always'
+  if (value === 'auto') return 'auto'
+  if (value === '1' || value === 'true') return 'always'
+  return 'never'
+}
+
+async function publishedPlaybackManifest(file: Parameters<typeof artifactDirectory>[0]): Promise<PublishedPlayback> {
+  try {
+    const directory = artifactDirectory(file)
+    return await readManifest(directory, renditionVersion(file))
+  } catch {
+    return undefined
+  }
+}
+
+function manifestAllowsDirect(manifest: PublishedPlayback): boolean {
+  return manifest?.safeOriginal === true || (manifest?.state === 'ready' && ((manifest.remux ?? manifest.hls ?? '') !== ''))
+}
+
+function manifestNeedsDirectByDefault(manifest: PublishedPlayback): boolean {
+  return manifest?.safeOriginal === true && (manifest.hls ?? '') === '' && (manifest.remux ?? '') === ''
+}
+
+async function requestDirectPlayback({ file, res, mode }: {
+  file: Parameters<typeof directPlayback>[0]; res: Response; mode: DirectPlaybackMode
+}) {
+  if (res.destroyed) return undefined
+  const abort = new AbortController()
+  const onClose = () => abort.abort()
+  res.once('close', onClose)
+  try {
+    const manifest = await publishedPlaybackManifest(file)
+    if (abort.signal.aborted || !manifestAllowsDirect(manifest) || (mode !== 'always' && !manifestNeedsDirectByDefault(manifest))) {
+      return undefined
+    }
+    return await directPlayback(file, { signal: abort.signal })
+  } finally {
+    res.removeListener('close', onClose)
+  }
+}
 
 export async function redirectPreview(req: Request, res: Response) {
   res.set(cacheControl, privateNoStore)
@@ -61,15 +106,17 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
   const restricted = file.pendingSha256 !== null
   const preview = issuePreview(file, user.sessionId)
   const video = file.mimeType.startsWith('video/')
-  const directUrl = !restricted && video && file.provider === 's3' && await publishedVideoPlayback(file)
-    ? await directPlaybackUrl(file) : undefined
+  const mode = directPlaybackMode(req.query.direct)
+  const direct = !restricted && video && file.provider === 's3' && mode !== 'never'
+    ? await requestDirectPlayback({ file, res, mode }) : undefined
+  if (res.destroyed) return
   return res
     .status(HTTP.CREATED)
     .set(cacheControl, 'no-store')
     .json({
       ...preview,
       animationDelaysMs: restricted ? undefined : file.animationDelaysMs ?? undefined,
-      directUrl,
+      ...(direct && { directUrl: direct.url, directExpiresAt: direct.expiresAt }),
     })
 }
 

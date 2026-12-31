@@ -10,6 +10,9 @@ export type UploadAttempt = {
   file?: File
   identity: UploadIdentity
   requestId: string
+  initFingerprint?: string
+  initRequestFresh?: boolean
+  initRetiredRequestId?: string
   initUncertain?: boolean
   folderId: string | null
   targetAccountId: string | null

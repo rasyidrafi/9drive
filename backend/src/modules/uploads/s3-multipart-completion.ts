@@ -1,9 +1,12 @@
-import { CompleteMultipartUploadCommand } from '@aws-sdk/client-s3'
+import { CompleteMultipartUploadCommand, type Part } from '@aws-sdk/client-s3'
 import { Prisma, type UploadSession } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { createAuditLog } from '../../utils/audit.js'
+import { HTTP } from '../../utils/http-status.js'
 import { enqueueAutomaticInTransaction } from '../compression/queue.js'
 import { enqueueInTransaction } from '../media/queue.js'
+import { requireStorageEtag } from '../s3/direct-requirements.js'
+import { uploadedPart } from '../s3/uploaded-part.js'
 import { UPLOAD_MEDIA_PRIORITY, resumablePublication } from './publication.js'
 import {
   abortProviderUpload,
@@ -27,6 +30,7 @@ import {
   type Manifest,
   manifestOf,
   nextTimestamp,
+  partSizeOf,
   progress,
   release,
   retireMultipartSession,
@@ -92,6 +96,77 @@ async function publish(session: UploadSession, { config, key }: { config: Config
   return progress({ ...session, status: 'completed' })
 }
 
+type FinalPartExpectation = { number: number; bytes: number; checksum: string; sameEtag: boolean; unreported: Manifest['unreported'] }
+type FinalPartLookup = { kind: 'gone' } | { kind: 'part'; part: Part | undefined }
+type FinalPartRequest = ProviderLease & { manifest: Manifest; number: number }
+
+function finalPartExpectation(session: LockedSession, manifest: Manifest): FinalPartExpectation {
+  if (!hasFinalPart(session, manifest)) throw expiredError()
+  const number = manifest.etags.length
+  const partSize = partSizeOf(session)
+  const bytes = Number(session.sizeBytes - BigInt(partSize) * BigInt(number - 1))
+  const checksum = manifest.checksums.at(number - 1)
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > partSize || checksum === undefined)
+    throw expiredError()
+  return { number, bytes, checksum, sameEtag: false, unreported: manifest.unreported }
+}
+
+async function lookupFinalPart(session: LockedSession, { manifest, config, client, abortSignal, number }: FinalPartRequest): Promise<FinalPartLookup> {
+  try {
+    const part = await uploadedPart(client, {
+      target: { Bucket: config.bucket, Key: manifest.key, UploadId: uploadIdOf(session) },
+      number,
+      signal: abortSignal,
+    })
+    return { kind: 'part', part }
+  } catch (error) {
+    // WHY: A lost completion reply leaves no multipart upload; finalize proves publication before publishing.
+    if (isS3Error(error, { name: 'NoSuchUpload', status: HTTP.NOT_FOUND })) return { kind: 'gone' }
+    throw error
+  }
+}
+
+function checksumMatches(part: Part, expected: FinalPartExpectation) {
+  if (part.ChecksumSHA256 === undefined) return expected.unreported === true && expected.sameEtag
+  return part.ChecksumSHA256 === expected.checksum
+}
+
+function verifiedFinalEtag(part: Part, expected: FinalPartExpectation) {
+  const { ETag } = part
+  // WHY: A provider without checksums can confirm the acknowledged ETag, not establish a different part.
+  if (part.PartNumber !== expected.number || part.Size !== expected.bytes || ETag === undefined || ETag === '' ||
+      !checksumMatches(part, expected))
+    throw upstreamError()
+  return ETag
+}
+
+async function replaceFinalEtag(session: LockedSession, { manifest, etag }: { manifest: Manifest; etag: string }): Promise<Manifest> {
+  const updated: Manifest = { ...manifest, etags: [...manifest.etags.slice(0, -1), etag] }
+  const { count } = await prisma.uploadSession.updateMany({
+    where: snapshot(session),
+    data: { s3Parts: updated },
+  })
+  if (!count) throw busyError()
+  return updated
+}
+
+export async function reconcileFinalPart(
+  session: LockedSession,
+  lease: ProviderLease & { manifest: Manifest },
+): Promise<Manifest> {
+  const { manifest } = lease
+  const expected = finalPartExpectation(session, manifest)
+  const lookup = await lookupFinalPart(session, { ...lease, number: expected.number })
+  if (lookup.kind === 'gone') return manifest
+  const { part } = lookup
+  if (part === undefined) throw upstreamError()
+  const sameEtag = part.ETag === manifest.etags.at(expected.number - 1)
+  const etag = verifiedFinalEtag(part, { ...expected, sameEtag })
+  if (part.ChecksumSHA256 === undefined) requireStorageEtag(etag)
+  if (sameEtag) return manifest
+  return await replaceFinalEtag(session, { manifest, etag })
+}
+
 export async function finalize(
   session: UploadSession,
   { manifest, config, client, abortSignal }: ProviderLease & { manifest: Manifest },
@@ -108,7 +183,7 @@ export async function finalize(
       }),
       { abortSignal },
     )
-  } catch (error) {
+  } catch {
     // WHY: NoSuchUpload can follow a lost completion reply; verify the exact object before publishing.
     if (
       !(await objectMatches(client, {
@@ -118,7 +193,7 @@ export async function finalize(
         abortSignal,
       }))
     ) {
-      if (isS3Error(error, { name: 'NoSuchUpload' })) throw expiredError()
+      // WHY: Missing object or stale metadata is ambiguous, not proof of abandonment; keep the session recoverable.
       throw upstreamError()
     }
   }

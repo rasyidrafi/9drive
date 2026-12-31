@@ -481,6 +481,7 @@ test('S3 full inputs and AI preview ranges use only signed storage headers and r
   }
   const bytes = await worker.readRange(job({ task: 'ai.preview', inputBytes: '5' }), { start: 1, end: 2, total: 5, signal })
   assert.equal(bytes.toString(), 'bc')
-  assert.deepEqual(api, ['s3','s3','s3'])
-  assert.deepEqual(storage, ['full','full','bytes=1-2'])
+  // A truncated transfer gets up to three attempts with a fresh ticket each time; ranges remain direct.
+  assert.deepEqual(api, ['s3', 's3', 's3', 's3', 's3'])
+  assert.deepEqual(storage, ['full', 'full', 'full', 'full', 'bytes=1-2'])
 })

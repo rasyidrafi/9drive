@@ -10,9 +10,9 @@ import { authenticatedUser, type AuthRequest } from '../../middleware/auth.middl
 import { requireStorageEtag, signedStorageUrl } from '../s3/direct-requirements.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
-import { finalize } from './s3-multipart-completion.js'
-import { withS3Upload } from './s3-multipart-provider.js'
-import { busyError, claim, expiredError, manifestOf, partSizeOf, progress, release, snapshot, uploadIdOf } from './s3-multipart-state.js'
+import { finalize, reconcileFinalPart } from './s3-multipart-completion.js'
+import { type ProviderLease, withS3Upload } from './s3-multipart-provider.js'
+import { busyError, claim, expiredError, hasFinalPart, type LockedSession, type Manifest, manifestOf, partSizeOf, progress, release, snapshot, uploadIdOf } from './s3-multipart-state.js'
 
 const partRequest = z.object({
   offset: z.number().int().nonnegative().safe(),
@@ -43,6 +43,34 @@ function validate(session: UploadSession, part: z.infer<typeof partRequest>) {
   if (offset % size !== ZERO_BYTES || remaining <= ZERO_BYTES || BigInt(part.bytes) !== (remaining < size ? remaining : size))
     throw new HttpError(HTTP.BAD_REQUEST, 'INVALID_UPLOAD_PART', 'Send exactly one aligned multipart part.')
   return { offset, next: offset + BigInt(part.bytes), number: Number(offset / size) + 1, checksum: Buffer.from(part.sha256, 'hex').toString('base64') }
+}
+
+type ExpectedPart = ReturnType<typeof validate>
+type AckMode = 'replay' | 'part' | 'final' | 'final-replay'
+type AckWorkMode = Exclude<AckMode, 'replay'>
+type AckContext = { session: UploadSession; manifest: Manifest; expected: ExpectedPart }
+
+function finalPartMode({ session, manifest, expected }: AckContext): AckWorkMode {
+  const isFinalPart = expected.next === session.sizeBytes
+  const recordedParts = manifest.etags.length
+  if (recordedParts === expected.number && isFinalPart) {
+    // WHY: The final manifest is durable before Complete; retries replay completion instead of an etag-count expiry.
+    if (!hasFinalPart(session, manifest) || manifest.checksums.at(expected.number - 1) !== expected.checksum)
+      throw offsetMismatch()
+    return 'final-replay'
+  }
+  if (recordedParts !== expected.number - 1) throw expiredError()
+  return isFinalPart ? 'final' : 'part'
+}
+
+function acknowledgementMode(context: AckContext): AckMode {
+  const { session, manifest, expected } = context
+  if (expected.offset < session.s3Offset) {
+    if (manifest.checksums.at(expected.number - 1) !== expected.checksum) throw offsetMismatch()
+    return 'replay'
+  }
+  if (expected.offset !== session.s3Offset) throw offsetMismatch()
+  return finalPartMode(context)
 }
 
 function offsetMismatch() {
@@ -95,38 +123,62 @@ export async function signUploadPart(req: AuthRequest, res: Response) {
   }
 }
 
+function manifestWithPart(manifest: Manifest, { uploaded, expected, etag }: { uploaded: Part | undefined; expected: ExpectedPart; etag: string }): Manifest {
+  return {
+    ...manifest,
+    ...(uploaded?.ChecksumSHA256 === undefined && { unreported: true as const }),
+    etags: [...manifest.etags, etag],
+    checksums: [...manifest.checksums, expected.checksum],
+  }
+}
+
+async function saveFinalManifest(locked: LockedSession, manifest: Manifest) {
+  const { count } = await prisma.uploadSession.updateMany({ where: snapshot(locked), data: { s3Parts: manifest } })
+  if (!count) throw busyError()
+}
+
+type AcknowledgementWork = {
+  state: { finalizing: boolean }; locked: LockedSession; lease: ProviderLease
+  expected: ExpectedPart; bytes: number; mode: AckWorkMode
+}
+
+async function processAcknowledgedPart({ state, locked, lease, expected, bytes, mode }: AcknowledgementWork) {
+  const lockedManifest = manifestOf(locked)
+  if (mode === 'final-replay') {
+    const reconciled = await reconcileFinalPart(locked, { ...lease, manifest: lockedManifest })
+    state.finalizing = true
+    return await finalize(locked, { ...lease, manifest: reconciled })
+  }
+  if (lockedManifest.etags.length !== expected.number - 1) throw busyError()
+  const uploaded = await uploadedPart(lease.client, {
+    target: { Bucket: lease.config.bucket, Key: lockedManifest.key, UploadId: uploadIdOf(locked) },
+    number: expected.number, signal: lease.abortSignal,
+  })
+  const etag = verifiedEtag(uploaded, { expected, bytes })
+  const updated = manifestWithPart(lockedManifest, { uploaded, expected, etag })
+  if (mode === 'part') {
+    if (!(await release(locked, { offset: expected.next, manifest: updated }))) throw busyError()
+    return progress({ ...locked, s3Offset: expected.next })
+  }
+  await saveFinalManifest(locked, updated)
+  state.finalizing = true
+  return await finalize(locked, { ...lease, manifest: updated })
+}
+
 export async function acknowledgeUploadPart(req: AuthRequest, res: Response) {
   const { session, part } = await input(req)
   if (session.status === 'completed') return res.json(progress(session))
   const expected = validate(session, part)
   const manifest = manifestOf(session)
-  if (expected.offset < session.s3Offset) {
-    if (manifest.checksums.at(expected.number - 1) !== expected.checksum) throw offsetMismatch()
-    return res.json(progress(session))
-  }
-  if (expected.offset !== session.s3Offset) throw offsetMismatch()
+  const mode = acknowledgementMode({ session, manifest, expected })
+  if (mode === 'replay') return res.json(progress(session))
   const locked = await claim(session)
   if (!locked) throw busyError()
   const state = { finalizing: false }
   try {
-    const result = await withS3Upload(locked, { work: async (lease) => {
-      const manifest = manifestOf(locked)
-      if (manifest.etags.length !== expected.number - 1) throw expiredError()
-      const uploaded = await uploadedPart(lease.client, {
-        target: { Bucket: lease.config.bucket, Key: manifest.key, UploadId: uploadIdOf(locked) },
-        number: expected.number, signal: lease.abortSignal,
-      })
-      const etag = verifiedEtag(uploaded, { expected, bytes: part.bytes })
-      const updated = { ...manifest, ...(uploaded?.ChecksumSHA256 === undefined && { unreported: true as const }), etags: [...manifest.etags, etag], checksums: [...manifest.checksums, expected.checksum] }
-      if (expected.next < locked.sizeBytes) {
-        if (!(await release(locked, { offset: expected.next, manifest: updated }))) throw busyError()
-        return progress({ ...locked, s3Offset: expected.next })
-      }
-      const saved = await prisma.uploadSession.updateMany({ where: snapshot(locked), data: { s3Parts: updated } })
-      if (!saved.count) throw busyError()
-      state.finalizing = true
-      return await finalize(locked, { ...lease, manifest: updated })
-    } })
+    const result = await withS3Upload(locked, {
+      work: (lease) => processAcknowledgedPart({ state, locked, lease, expected, bytes: part.bytes, mode }),
+    })
     return res.json(result)
   } finally {
     if (!state.finalizing) await release(locked).catch(() => undefined)

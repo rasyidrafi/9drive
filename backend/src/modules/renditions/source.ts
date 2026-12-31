@@ -3,7 +3,7 @@ import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
 import { sameOutputPin, type provider } from '../compression/provider.js'
 import { datedPinParts, isStrongEtagValue, sameValidatorGeneration } from '../s3/source-condition.js'
-import { abortable, abortFailure, changed, unavailable, type SourceFile, type SourceRange } from './source-provider.js'
+import { abortable, abortFailure, assertNotAborted, changed, unavailable, type SourceFile, type SourceRange } from './source-provider.js'
 
 type Provider = ReturnType<typeof provider>
 type ObjectInfo = NonNullable<Awaited<ReturnType<Provider['inspect']>>>
@@ -46,7 +46,7 @@ function isStalePinWithDigest({ file, info }: { file: SourceFile; info: ObjectIn
 async function inspectProvider(file: SourceFile, { store, signal }: Pick<SourceRange, 'signal'> & { store: Provider }) {
   let info: Awaited<ReturnType<Provider['inspect']>>
   try {
-    info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
+    info = await abortable(signal, { work: () => store.inspect(file, { id: file.providerFileId, signal }) })
   } catch {
     if (signal.aborted) throw abortFailure(signal)
     console.warn('[renditions] Source inspection unavailable')
@@ -58,10 +58,14 @@ async function inspectProvider(file: SourceFile, { store, signal }: Pick<SourceR
 
 export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
   const info = await inspectProvider(file, { store, signal })
+  assertNotAborted(signal)
   if (!matchesIdentity(info, { file, total })) rejectSource('IDENTITY')
   const matches = await matchesPublishedOutput(file, info)
+  assertNotAborted(signal)
   if (!matches || !hasExpectedMimeType(info, file)) {
+    assertNotAborted(signal)
     await requestPublicationCheck(file, info.etag)
+    assertNotAborted(signal)
     if (matches) rejectSource('MEDIA_TYPE')
     if (isDatedRepin({ file, info, total })) return info
     if (isStalePinWithDigest({ file, info })) return info

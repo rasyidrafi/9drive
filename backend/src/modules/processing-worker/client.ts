@@ -55,6 +55,8 @@ const WORKER_V2_PATH = '/worker/v2'
 const PROCESSING_SUFFIX = '/processing'
 const WORKER_NAMESPACE = '/worker/v2/processing'
 const EMPTY_JSON = '{}'
+const VIDEO_OUTPUT_WINDOW = 2
+const MAX_PROCESS_OUTPUT_TRANSFERS = 2
 
 export type ProcessingClientOptions = {
   apiTimeoutMs?: number
@@ -236,6 +238,69 @@ function signedOutput(value: unknown): { url: string; headers: Headers } {
     return { url: url.toString(), headers }
   } catch {
     throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
+  }
+}
+
+function assertOutputLease(signal: AbortSignal): void {
+  if (signal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
+}
+
+type OutputTransferWaiter = {
+  signal: AbortSignal
+  resolve: () => void
+  reject: (error: unknown) => void
+  onAbort: () => void
+}
+
+let activeOutputTransfers = 0
+const outputTransferWaiters: OutputTransferWaiter[] = []
+
+function acquireOutputTransfer(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(new ProcessingWorkerError(ERROR_LEASE_LOST))
+  if (activeOutputTransfers < MAX_PROCESS_OUTPUT_TRANSFERS) {
+    activeOutputTransfers += 1
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve, reject) => {
+    const waiter: OutputTransferWaiter = {
+      signal,
+      resolve,
+      reject,
+      onAbort: () => {
+        const index = outputTransferWaiters.indexOf(waiter)
+        if (index >= 0) outputTransferWaiters.splice(index, 1)
+        reject(new ProcessingWorkerError(ERROR_LEASE_LOST))
+      },
+    }
+    signal.addEventListener('abort', waiter.onAbort, { once: true })
+    outputTransferWaiters.push(waiter)
+  })
+}
+
+function releaseOutputTransfer(): void {
+  for (;;) {
+    const waiter = outputTransferWaiters.shift()
+    if (waiter === undefined) {
+      activeOutputTransfers -= 1
+      return
+    }
+    waiter.signal.removeEventListener('abort', waiter.onAbort)
+    if (waiter.signal.aborted) {
+      waiter.reject(new ProcessingWorkerError(ERROR_LEASE_LOST))
+      continue
+    }
+    waiter.resolve()
+    return
+  }
+}
+
+async function withOutputTransfer<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  await acquireOutputTransfer(signal)
+  try {
+    if (signal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
+    return await operation()
+  } finally {
+    releaseOutputTransfer()
   }
 }
 
@@ -436,40 +501,192 @@ export class ProcessingWorkerClient {
     }
   }
 
+  async uploadOutputs({
+    job,
+    outputs,
+    signal,
+  }: {
+    job: ProcessingJob
+    outputs: readonly { name: string; filePath: string }[]
+    signal: AbortSignal
+  }): Promise<void> {
+    validateLeaseJob(job)
+    for (const output of outputs) {
+      if (!isOutputName(output.name)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
+    }
+    if (job.task !== 'video.rendition') {
+      for (const output of outputs) {
+        assertOutputLease(signal)
+        await this.uploadOutput({
+          job,
+          name: output.name,
+          filePath: output.filePath,
+          signal,
+        })
+      }
+      return
+    }
+    await this.uploadVideoOutputs({ job, outputs, signal })
+  }
+
+  private async uploadVideoOutputs({
+    job,
+    outputs,
+    signal,
+  }: {
+    job: ProcessingJob
+    outputs: readonly { name: string; filePath: string }[]
+    signal: AbortSignal
+  }): Promise<void> {
+    if (outputs.length === 0) return
+    assertOutputLease(signal)
+    const stop = new AbortController()
+    const pipelineSignal = AbortSignal.any([signal, stop.signal])
+    let controlTail: Promise<void> = Promise.resolve()
+    const runControl = <T>(operation: () => Promise<T>): Promise<T> => {
+      const next = controlTail.then(async () => {
+        if (pipelineSignal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
+        return await operation()
+      })
+      controlTail = next.then(() => undefined, () => undefined)
+      return next
+    }
+    const runTransfer = <T>(operation: () => Promise<T>): Promise<T> =>
+      withOutputTransfer(pipelineSignal, operation)
+    const pending = outputs.values()
+    const outcome: { failure?: { error: unknown } } = {}
+    const worker = async (): Promise<void> => {
+      while (!pipelineSignal.aborted) {
+        const output = pending.next()
+        if (output.done) return
+        try {
+          await this.publishVideoOutput({
+            job,
+            name: output.value.name,
+            filePath: output.value.filePath,
+            signal: pipelineSignal,
+            runControl,
+            runTransfer,
+          })
+        } catch (error) {
+          outcome.failure ??= { error }
+          stop.abort()
+          return
+        }
+      }
+    }
+    const workers: Promise<void>[] = []
+    const window = Math.min(VIDEO_OUTPUT_WINDOW, outputs.length)
+    for (let index = 0; index < window; index++) workers.push(worker())
+    await Promise.allSettled(workers)
+    assertOutputLease(signal)
+    if (outcome.failure !== undefined) throw outcome.failure.error
+  }
+
+  private async publishVideoOutput({
+    job,
+    name,
+    filePath,
+    signal,
+    runControl,
+    runTransfer,
+  }: {
+    job: ProcessingJob
+    name: string
+    filePath: string
+    signal: AbortSignal
+    runControl: <T>(operation: () => Promise<T>) => Promise<T>
+    runTransfer: <T>(operation: () => Promise<T>) => Promise<T>
+  }): Promise<void> {
+    assertOutputLease(signal)
+    if (!isOutputName(name)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
+    const source = await openOutputSource(filePath)
+    try {
+      await this.publishOutputSource({
+        job,
+        name,
+        signal,
+        source,
+        runControl,
+        runTransfer,
+      })
+    } catch (error) {
+      if (error instanceof ProcessingWorkerError) throw error
+      assertOutputLease(signal)
+      throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED)
+    } finally {
+      await source.handle.close().catch(() => undefined)
+    }
+  }
+
   private async uploadOutputSource({ job, name, signal, source }: {
     job: ProcessingJob; name: string; signal: AbortSignal; source: OutputSource
   }): Promise<void> {
-      if (signal.aborted) throw new ProcessingWorkerError(ERROR_LEASE_LOST)
-      if (source.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
-      const bytes = Number(source.size)
-      const digest = await outputDigest(source, signal)
-      const path = `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
-      const post = async (action: 'sign' | 'ack', proof: { etag?: string; lastModified?: string } = {}): Promise<Response> => await this.request({
-        path, method: 'POST', headers: leaseHeaders(JSON_CONTENT_TYPE, job),
-        body: jsonBody({ action, bytes, digest, verifiedEtag: proof.etag, verifiedLastModified: proof.lastModified }, ERROR_OUTPUT_FAILED),
-        signal, timeoutMs: this.apiTimeoutMs, code: ERROR_OUTPUT_FAILED, leased: true,
+    await this.publishOutputSource({
+      job,
+      name,
+      signal,
+      source,
+      runControl: operation => operation(),
+      runTransfer: operation => operation(),
+    })
+  }
+
+  private async publishOutputSource({
+    job,
+    name,
+    signal,
+    source,
+    runControl,
+    runTransfer,
+  }: {
+    job: ProcessingJob
+    name: string
+    signal: AbortSignal
+    source: OutputSource
+    runControl: <T>(operation: () => Promise<T>) => Promise<T>
+    runTransfer: <T>(operation: () => Promise<T>) => Promise<T>
+  }): Promise<void> {
+    assertOutputLease(signal)
+    if (source.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
+    const bytes = Number(source.size)
+    const digest = await outputDigest(source, signal)
+    const path = `/jobs/${encodeURIComponent(job.id)}/output/${encodeURIComponent(name)}`
+    const post = async (action: 'sign' | 'ack', proof: { etag?: string; lastModified?: string } = {}): Promise<Response> => await this.request({
+      path, method: 'POST', headers: leaseHeaders(JSON_CONTENT_TYPE, job),
+      body: jsonBody({ action, bytes, digest, verifiedEtag: proof.etag, verifiedLastModified: proof.lastModified }, ERROR_OUTPUT_FAILED),
+      signal, timeoutMs: this.apiTimeoutMs, code: ERROR_OUTPUT_FAILED, leased: true,
+    })
+    // WHY: Reserve transfer capacity before signing so a queued PUT cannot age out its signed URL.
+    const { response, headers } = await runTransfer(async () => {
+      const { url, headers } = await runControl(async () => {
+        const signed = await post('sign')
+        if (!signed.ok) {
+          await discard(signed)
+          throw failure(signed.status, { leased: true, code: ERROR_OUTPUT_FAILED })
+        }
+        return signedOutput(await readJson(signed, ERROR_OUTPUT_FAILED))
       })
-      const signed = await post('sign')
-      if (!signed.ok) {
-        await discard(signed)
-        throw failure(signed.status, { leased: true, code: ERROR_OUTPUT_FAILED })
-      }
-      const { url, headers } = signedOutput(await readJson(signed, ERROR_OUTPUT_FAILED))
-      const response = await sendOutputStream({
-        url,
-        headers,
-        source,
-        signal,
-        timeoutMs: this.transferTimeoutMs,
-      })
-      if (!canAcknowledgePut(response, headers)) {
-        const status = response.status
-        await discard(response)
-        throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED, status)
-      }
+      assertOutputLease(signal)
+      const response = await sendOutputStream({ url, headers, source, signal, timeoutMs: this.transferTimeoutMs })
+      return { response, headers }
+    })
+    if (!canAcknowledgePut(response, headers)) {
+      const status = response.status
       await discard(response)
-      const ack = await acknowledgeUpload({ bytes, digest, signal }, (etag, lastModified) => post('ack', { etag, lastModified }))
+      throw new ProcessingWorkerError(ERROR_OUTPUT_FAILED, status)
+    }
+    await discard(response)
+    await source.handle.close().catch(() => undefined)
+    assertOutputLease(signal)
+    // WHY: Sign and ACK acquire the process budget before the per-job control lock.
+    await runTransfer(() => runControl(async () => {
+      const ack = await acknowledgeUpload(
+        { bytes, digest, signal },
+        (etag, lastModified) => post('ack', { etag, lastModified }),
+      )
       await discard(ack)
       if (ack.status !== HTTP.NO_CONTENT) throw failure(ack.status, { leased: true, code: ERROR_OUTPUT_FAILED })
+    }))
   }
 }

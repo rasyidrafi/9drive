@@ -62,7 +62,44 @@ function sourceChanged(): HttpError {
   return new HttpError(HTTP.CONFLICT, 'MEDIA_SOURCE_CHANGED', 'The media source has changed.')
 }
 
-export async function inspectMediaSource(job: Job): Promise<string> {
+function sourceInspectionDeadline(signal?: AbortSignal) {
+  const controller = new AbortController()
+  let cleanupAbort: () => void = () => undefined
+  if (signal !== undefined) {
+    const source = signal
+    if (source.aborted) {
+      controller.abort(source.reason)
+      return { signal: controller.signal, dispose: () => undefined }
+    }
+    const onAbort = () => controller.abort(source.reason ?? new Error('Source inspection was cancelled.'))
+    source.addEventListener('abort', onAbort, { once: true })
+    cleanupAbort = () => source.removeEventListener('abort', onAbort)
+  }
+  const timer = setTimeout(() => controller.abort(new Error('Source inspection timed out.')), SOURCE_INSPECTION_TIMEOUT_MS)
+  timer.unref()
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer)
+      cleanupAbort()
+    },
+  }
+}
+
+function requestCancellation(res: Response) {
+  const controller = new AbortController()
+  const onClose = () => controller.abort(new Error('Response closed'))
+  if (typeof res.once === 'function') res.once('close', onClose)
+  return {
+    signal: controller.signal,
+    isClosed: () => controller.signal.aborted || res.destroyed === true,
+    dispose: () => {
+      if (typeof res.removeListener === 'function') res.removeListener('close', onClose)
+    },
+  }
+}
+
+export async function inspectMediaSource(job: Job, signal?: AbortSignal): Promise<string> {
   if (job.file.provider !== 's3') throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'MEDIA_DIRECT_INPUT_UNAVAILABLE', 'Direct media input is unavailable for this provider.')
   const source = await prisma.file.findFirst({
     where: { id: job.file.id, userId: job.userId, status: 'active', deletedAt: null },
@@ -70,15 +107,21 @@ export async function inspectMediaSource(job: Job): Promise<string> {
   })
   if (!source || !sameFile(job.file, source)) throw sourceChanged()
   await assertOriginalPreviewAllowed(source)
-  const info = await inspectVersion(source, {
-    store: provider(source), total: source.sizeBytes, length: source.sizeBytes, signal: AbortSignal.timeout(SOURCE_INSPECTION_TIMEOUT_MS),
-  }).catch((error: unknown) => {
-    // WHY: A changed storage validator is an input failure. HTTP 409 tells the worker its lease is already gone.
-    if (error instanceof HttpError && error.code === 'RENDITION_SOURCE_CHANGED') {
-      throw new HttpError(HTTP.BAD_GATEWAY, 'MEDIA_INPUT_UNAVAILABLE', 'The storage source could not be verified.')
-    }
-    throw error
-  })
+  const deadline = sourceInspectionDeadline(signal)
+  let info: Awaited<ReturnType<typeof inspectVersion>>
+  try {
+    info = await inspectVersion(source, {
+      store: provider(source), total: source.sizeBytes, length: source.sizeBytes, signal: deadline.signal,
+    }).catch((error: unknown) => {
+      // WHY: A changed storage validator is an input failure. HTTP 409 tells the worker its lease is already gone.
+      if (error instanceof HttpError && error.code === 'RENDITION_SOURCE_CHANGED') {
+        throw new HttpError(HTTP.BAD_GATEWAY, 'MEDIA_INPUT_UNAVAILABLE', 'The storage source could not be verified.')
+      }
+      throw error
+    })
+  } finally {
+    deadline.dispose()
+  }
   if (info.etag.length > MAX_SOURCE_ETAG_LENGTH) throw sourceChanged()
   return sourcePin(info, { digest: source.contentSha256 })
 }
@@ -118,16 +161,64 @@ function requestedRange({ req, res }: { req: Request; res: Response }, size: big
   }
 }
 
-export async function serveInput({ req, res }: { req: Request; res: Response }, access: InputLease): Promise<void> {
-  const first = await prisma.$transaction(tx => checkLease(tx, access))
-  await assertOriginalPreviewAllowed(first.file)
-  const range = requestedRange({ req, res }, first.file.sizeBytes)
-  const etag = await inspectMediaSource(first)
-  const pinned = await pinSource({ access, initial: first, etag })
+async function authorizedInputLease({ access, cancellation }: {
+  access: InputLease; cancellation: ReturnType<typeof requestCancellation>
+}) {
+  const job = await prisma.$transaction(tx => checkLease(tx, access))
+  if (cancellation.isClosed()) return undefined
+  await assertOriginalPreviewAllowed(job.file)
+  return cancellation.isClosed() ? undefined : job
+}
+
+async function pinnedInputSource({ access, initial, etag, cancellation }: {
+  access: InputLease; initial: Job; etag: string; cancellation: ReturnType<typeof requestCancellation>
+}) {
+  if (cancellation.isClosed()) return undefined
+  const pinned = await pinSource({ access, initial, etag })
+  return cancellation.isClosed() ? undefined : pinned
+}
+
+async function signedTicket({ pinned, range, etag, cancellation }: {
+  pinned: Job; range: string | undefined; etag: string; cancellation: ReturnType<typeof requestCancellation>
+}) {
+  if (cancellation.isClosed()) return undefined
   const ticket = await signedInput({ file: pinned.file, leaseExpiresAt: pinned.leaseExpiresAt, range, etag }).catch(() => null)
   if (!ticket) throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'MEDIA_DIRECT_INPUT_UNAVAILABLE', 'Direct media input is unavailable for this provider.')
+  return cancellation.isClosed() ? undefined : ticket
+}
+
+async function currentInputMatches({ access, pinned, etag, cancellation }: {
+  access: InputLease; pinned: Job; etag: string; cancellation: ReturnType<typeof requestCancellation>
+}) {
   const current = await prisma.$transaction(tx => checkLease(tx, access))
+  if (cancellation.isClosed()) return false
   if (!sameSource(pinned, current) || current.sourceEtag !== etag) throw sourceChanged()
   await assertOriginalPreviewAllowed(current.file)
+  return !cancellation.isClosed()
+}
+
+async function serveCancellableInput({ req, res, access, cancellation }: {
+  req: Request; res: Response; access: InputLease; cancellation: ReturnType<typeof requestCancellation>
+}) {
+  const first = await authorizedInputLease({ access, cancellation })
+  if (!first) return
+  const range = requestedRange({ req, res }, first.file.sizeBytes)
+  const etag = await inspectMediaSource(first, cancellation.signal)
+  const pinned = await pinnedInputSource({ access, initial: first, etag, cancellation })
+  if (!pinned) return
+  const ticket = await signedTicket({ pinned, range, etag, cancellation })
+  if (!ticket) return
+  if (!await currentInputMatches({ access, pinned, etag, cancellation })) return
   res.set({ 'Cache-Control': 'private, no-store', 'X-9Drive-Input': 's3' }).json(ticket)
+}
+
+export async function serveInput({ req, res }: { req: Request; res: Response }, access: InputLease): Promise<void> {
+  const cancellation = requestCancellation(res)
+  try {
+    await serveCancellableInput({ req, res, access, cancellation })
+  } catch (error) {
+    if (!cancellation.isClosed()) throw error
+  } finally {
+    cancellation.dispose()
+  }
 }

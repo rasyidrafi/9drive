@@ -24,6 +24,31 @@ function s3File(overrides: Record<string, unknown> = {}) {
 }
 
 
+test('source inspection propagates cancellation to provider HEAD and rejects before late data', async () => {
+  const { inspectVersion } = await import('../src/modules/renditions/source.js')
+  const file = s3File({ checksum: 'ABC' })
+  const controller = new AbortController()
+  let providerSignal: AbortSignal | undefined
+  let resolveInspect: ((value: unknown) => void) | undefined
+  const store = {
+    inspect: (_file: unknown, target: { id: string; signal?: AbortSignal }) => {
+      providerSignal = target.signal
+      return new Promise((resolve) => { resolveInspect = resolve })
+    },
+  }
+  const pending = inspectVersion(file, {
+    total: file.sizeBytes, length: file.sizeBytes, signal: controller.signal, store: store as never,
+  })
+  while (providerSignal === undefined) await Promise.resolve()
+  const reason = new Error('inspection cancelled')
+  controller.abort(reason)
+  await assert.rejects(pending, error => error === reason)
+  assert.equal(providerSignal.aborted, true)
+  resolveInspect?.({ id: file.providerFileId, size: file.sizeBytes, mimeType: file.mimeType, checksum: 'abc', etag: 'etag' })
+  await Promise.resolve()
+  await Promise.resolve()
+})
+
 test('source inspection rejects changed metadata', async () => {
   const { inspectVersion } = await import('../src/modules/renditions/source.js')
   const file = s3File({ checksum: 'ABC' })

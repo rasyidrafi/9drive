@@ -1,7 +1,7 @@
 import { test, onTestFinished, spyOn } from 'bun:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { File } from '@prisma/client'
@@ -17,6 +17,9 @@ Object.assign(process.env, {
 const { prisma } = await import('../src/config/prisma.js')
 const { issuePreview } = await import('../src/modules/renditions/session.js')
 const { artifactDirectory, renditionVersion } = await import('../src/modules/renditions/queue.js')
+const { segmentWindow } = await import('../src/modules/renditions/playback-delivery.js')
+const { cleanupRenditions } = await import('../src/modules/renditions/cleanup.js')
+const { cachedPlayback, playbackFingerprint, storePlayback } = await import('../src/modules/renditions/playback-index-cache.js')
 const { validateVideoResult } = await import('../src/modules/renditions/remote-artifacts.js')
 const { segmentName } = await import('../src/modules/renditions/playback-index.js')
 const { fileRouter } = await import('../src/modules/files/file.routes.js')
@@ -128,4 +131,73 @@ test('only live private previews sign bounded windows and poster grants with zer
   revokeOnSign = true
   assert.equal((await fetch(preview + path + '1')).status, 404)
   assert.equal((await fetch(share + '/media.json')).status, 404)
+})
+
+test('window grants reuse the compact publication index and invalidate on change or cleanup', async () => {
+  const { file } = await fixture()
+  const replace = (obj: object, key: string, fn: Function) => {
+    const old = Reflect.get(obj, key)
+    Reflect.set(obj, key, fn)
+    onTestFinished(() => { Reflect.set(obj, key, old) })
+  }
+  replace(prisma.privateArtifact, 'findMany', async () => [])
+  const directory = artifactDirectory(file)
+  const manifestPath = join(directory, '.manifest.json')
+  const manifestText = await readFile(manifestPath, 'utf8')
+  const manifest = JSON.parse(manifestText) as { playback: { job: string } }
+  const revision = createHash('sha256').update(JSON.stringify([renditionVersion(file), manifest.playback.job])).digest('hex')
+  const parts = ['segments', revision, '720', '1']
+  const refresh = async () => file
+  const first = await segmentWindow(file, { parts, refresh })
+  assert.equal(first.revision, revision)
+  const fingerprint = await playbackFingerprint(directory)
+  assert.ok(fingerprint)
+  const compact = cachedPlayback(directory, fingerprint.key)
+  assert.ok(compact)
+  assert.equal(compact.job, manifest.playback.job)
+  assert.deepEqual(compact.tiers, [{ height: 720, segmentCount: variant.durations.length }])
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await writeFile(manifestPath, JSON.stringify({
+    ...manifest, playback: { ...manifest.playback, variants: [{ ...variant, durations: [] }] },
+  }))
+  await assert.rejects(segmentWindow(file, { parts, refresh }), (error: { status?: number }) => error.status === 404)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await writeFile(manifestPath, manifestText)
+  assert.equal((await segmentWindow(file, { parts, refresh })).revision, revision)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await rm(join(directory, 'master.m3u8'))
+  await assert.rejects(segmentWindow(file, { parts, refresh }), (error: { status?: number }) => error.status === 404)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await writeFile(join(directory, 'master.m3u8'), '{}')
+  assert.equal((await segmentWindow(file, { parts, refresh })).revision, revision)
+  await assert.rejects(segmentWindow({ ...file, deletedAt: new Date() }, { parts, refresh }),
+    (error: { status?: number }) => error.status === 404)
+  await assert.rejects(segmentWindow({ ...file, checksum: 'replacement' }, { parts, refresh }),
+    (error: { status?: number }) => error.status === 404)
+  const old = process.env.RENDITION_CACHE_MAX_BYTES
+  const oldGrace = process.env.RENDITION_EVICTION_GRACE_MS
+  process.env.RENDITION_CACHE_MAX_BYTES = '1'
+  process.env.RENDITION_EVICTION_GRACE_MS = '0'
+  onTestFinished(() => {
+    if (old === undefined) delete process.env.RENDITION_CACHE_MAX_BYTES
+    else process.env.RENDITION_CACHE_MAX_BYTES = old
+    if (oldGrace === undefined) delete process.env.RENDITION_EVICTION_GRACE_MS
+    else process.env.RENDITION_EVICTION_GRACE_MS = oldGrace
+  })
+  await cleanupRenditions(process.env.RENDITION_ROOT!, 'video')
+  await assert.rejects(segmentWindow(file, { parts, refresh }), (error: { status?: number }) => error.status === 404)
+})
+
+test('compact playback cache is bounded by entries and estimated bytes', () => {
+  const small = { job: 'job', tiers: [{ height: 720, segmentCount: 20 }] }
+  for (let index = 0; index < 80; index++) storePlayback({ directory: `/bounded/small/${index}`, fingerprint: `small-${index}`, value: small })
+  assert.equal(cachedPlayback('/bounded/small/0', 'small-0'), undefined)
+  assert.deepEqual(cachedPlayback('/bounded/small/79', 'small-79'), small)
+  const large = { job: 'job', tiers: [{ height: 360, segmentCount: 7300 }, { height: 720, segmentCount: 7300 }] }
+  for (let index = 0; index < 10; index++) storePlayback({ directory: `/bounded/large/${index}`, fingerprint: `large-${index}`, value: large })
+  assert.equal(cachedPlayback('/bounded/large/0', 'large-0'), undefined)
+  assert.deepEqual(cachedPlayback('/bounded/large/9', 'large-9'), large)
+  const oversized = { job: 'job', tiers: [{ height: 360, segmentCount: 40_000 }, { height: 720, segmentCount: 40_000 }] }
+  storePlayback({ directory: '/bounded/oversized', fingerprint: 'oversized', value: oversized })
+  assert.equal(cachedPlayback('/bounded/oversized', 'oversized'), undefined)
 })
