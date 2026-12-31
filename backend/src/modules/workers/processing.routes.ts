@@ -865,8 +865,13 @@ function leaseProof(req: Request): LeaseProof {
 }
 
 function isTransient(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2034' ||
-    (error.code === 'P2010' && ['1205', '1213'].includes(String(error.meta?.code))))
+  if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2034' ||
+    (error.code === 'P2010' && ['1205', '1213'].includes(String(error.meta?.code))))) return true
+  /* WHY: A panicked query engine surfaces as an unknown-request failure;
+   * retrying the transaction lets the client reconnect the engine instead
+   * of failing the claim outright. */
+  return error instanceof Prisma.PrismaClientUnknownRequestError &&
+    /query engine|not yet connected/i.test(error.message)
 }
 
 async function processingTransaction<T>(

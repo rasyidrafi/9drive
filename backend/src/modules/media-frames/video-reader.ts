@@ -42,7 +42,7 @@ function spawnVideo(source: VideoSource) {
   const args = [String(total), String(edge)]
   if (source.adaptiveFace) args.push('face-v2')
   return spawn('9drive-video', args, {
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
     env: {
       PATH: mediaConfig.executablePath ?? '/usr/local/bin:/usr/bin:/bin',
@@ -59,9 +59,19 @@ function destroyPipe(pipe: Readable | Writable) {
   }
 }
 
+const HELPER_STDERR_CAP = 8192
+const HELPER_ERROR_TAIL_LENGTH = 300
+
 function observeVideo(child: ReturnType<typeof spawnVideo>) {
   let closed = false
   let spawnFailed = false
+  let stderrTail = ''
+  /* WHY: Drain stderr into a bounded tail so helper diagnostics survive for
+   * error reporting instead of being discarded (and the pipe never fills). */
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString('utf8')).slice(-HELPER_STDERR_CAP)
+  })
+  child.stderr.on('error', () => undefined)
   const reaped = new Promise<void>((resolve) =>
     child.once('close', () => {
       closed = true
@@ -83,7 +93,7 @@ function observeVideo(child: ReturnType<typeof spawnVideo>) {
       // WHY: The close event still owns reaping if the child already exited.
     }
   }
-  return { child, hasExited, reaped, stop, spawnFailed: () => spawnFailed }
+  return { child, hasExited, reaped, stop, spawnFailed: () => spawnFailed, stderrTail: () => stderrTail }
 }
 
 function parseDimension(text: string, edge: VideoEdge) {
@@ -331,8 +341,15 @@ function validateSession(session: VideoSession, { process, protocolFailure }: {
   if (failure) throw failure.error
   signal.throwIfAborted()
   if (protocolFailure) throw protocolFailure
-  if (strictProtocol && !ranges.budgetExceeded() && !process.spawnFailed() && process.child.exitCode !== 0)
-    throw new Error('Video helper failed')
+  if (strictProtocol && !ranges.budgetExceeded() && !process.spawnFailed() && process.child.exitCode !== 0) {
+    /* WHY: Helpers often exit non-zero on a damaged trailing segment after
+     * producing usable samples. Partial frames degrade analysis less than
+     * failing the whole job (and its retries) outright. */
+    const frames = session.output.frames.length
+    const tail = process.stderrTail().replace(/\s+/g, ' ').trim().slice(-HELPER_ERROR_TAIL_LENGTH)
+    if (frames === 0) throw new Error(tail ? `Video helper failed: ${tail}` : 'Video helper failed')
+    console.warn(`[media-frames] video helper exited ${process.child.exitCode} with ${frames} frames; accepting partial samples${tail ? ` (${tail})` : ''}`)
+  }
 }
 
 async function runVideo(source: VideoSource, process: ReturnType<typeof observeVideo>) {

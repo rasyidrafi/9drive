@@ -9,7 +9,8 @@ test('processing input never falls back to an API byte stream', async () => {
     request: async () => { requests++; return new Response('media') },
     receive: async () => { received = true },
   })).rejects.toThrow('Direct input unavailable')
-  expect(requests).toBe(1)
+  // WHY: Transient ticket/provider failures retry with a fresh ticket (3 attempts) before failing.
+  expect(requests).toBe(3)
   expect(received).toBe(false)
 })
 

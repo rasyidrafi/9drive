@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { checkSourceDigest, matchesSource, sourceHeaders, verifiedSourceTicket } from './source-ticket.js'
 import { HTTP } from '../../utils/http-status.js'
 
@@ -46,14 +47,63 @@ function normalizeRange(response: Response, range: string | undefined) {
   return response
 }
 
-export async function fetchInput<T>(options: Options, { request, receive, rejectTicket }: Transfer<T>): Promise<T> {
+const MAX_INPUT_ATTEMPTS = 3
+const INPUT_RETRY_BASE_MS = 250
+
+async function attemptOnce<T>(options: Options, { request, receive, rejectTicket }: Transfer<T>): Promise<T> {
   const response = await request({ 'X-9Drive-Input': 's3' })
   if (response.status !== HTTP.OK || response.headers.get('X-9Drive-Input') !== 's3') {
     await response.body?.cancel().catch(() => undefined)
-    throw rejectTicket?.(response.status) ?? new Error('Direct input unavailable')
+    const thrown = rejectTicket?.(response.status) ?? new Error('Direct input unavailable')
+    ;(thrown as { status?: number }).status = response.status
+    throw thrown
   }
   const direct = await fromStorage(response, options).catch(() => null)
   options.signal.throwIfAborted()
   if (direct) return await receive(direct)
   throw new Error('Direct input unavailable')
+}
+
+const REQUEST_TIMEOUT_STATUS = 408
+const TOO_EARLY_STATUS = 425
+
+function ticketStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' ? status : undefined
+}
+
+/* WHY: Permanent ticket rejections (auth/lease/not-found) cannot heal by
+ * retrying; only transient statuses and provider fetch failures do. */
+function isPermanentTicketError(error: unknown): boolean {
+  const status = ticketStatus(error)
+  return status !== undefined && status >= HTTP.BAD_REQUEST && status < HTTP.INTERNAL_SERVER_ERROR &&
+    status !== REQUEST_TIMEOUT_STATUS && status !== TOO_EARLY_STATUS &&
+    status !== HTTP.CONFLICT && status !== HTTP.TOO_MANY_REQUESTS
+}
+
+async function backoffBeforeRetry(attempt: number, signal: AbortSignal): Promise<void> {
+  try {
+    await delay(INPUT_RETRY_BASE_MS * 2 ** (attempt - 1), undefined, { signal })
+  } catch {
+    signal.throwIfAborted()
+  }
+}
+
+/* WHY: Ticket issuance and the provider fetch fail transiently (gateway
+ * 502/503, slow decrypts, dropped range reads). A fresh ticket per attempt
+ * re-evaluates conditionals instead of burning the leased job on attempt 1. */
+export async function fetchInput<T>(options: Options, transfer: Transfer<T>): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 1; attempt <= MAX_INPUT_ATTEMPTS; attempt++) {
+    options.signal.throwIfAborted()
+    try {
+      return await attemptOnce(options, transfer)
+    } catch (error) {
+      if (options.signal.aborted || isPermanentTicketError(error)) throw error
+      lastError = error
+      if (attempt < MAX_INPUT_ATTEMPTS) await backoffBeforeRetry(attempt, options.signal)
+    }
+  }
+  throw lastError
 }

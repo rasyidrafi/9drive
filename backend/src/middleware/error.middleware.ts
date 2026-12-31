@@ -46,10 +46,11 @@ export const errorMiddleware: ErrorRequestHandler = errorCallback(([error, req, 
   const expected = expectedError(error)
   if (expected !== null) {
     const { status, ...body } = expected
+    if (status >= HTTP.INTERNAL_SERVER_ERROR) recordUnhandledError(req, { status, error })
     return res.status(status).json(body)
   }
 
   // WHY: Raw errors may contain signed URLs or provider data; log only the allowlisted incident.
-  recordUnhandledError(req, HTTP.INTERNAL_SERVER_ERROR)
+  recordUnhandledError(req, { status: HTTP.INTERNAL_SERVER_ERROR, error })
   return res.status(HTTP.INTERNAL_SERVER_ERROR).json({ code: 'INTERNAL_SERVER_ERROR', message: 'Internal server error.' })
 })

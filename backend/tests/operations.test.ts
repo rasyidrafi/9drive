@@ -379,7 +379,7 @@ test('recorded server errors appear in /system/health, newest first, capped and 
   assert.equal(body.recentErrors.length, 3)
   assert.deepEqual(body.recentErrors.map((e: any) => e.requestId), ['req-3', 'req-2', 'req-1'])
   for (const entry of body.recentErrors) {
-    assert.deepEqual(Object.keys(entry).sort(), ['at', 'method', 'requestId', 'route', 'status'])
+    assert.deepEqual(Object.keys(entry).sort(), ['at', 'error', 'method', 'requestId', 'route', 'status'])
     assert.equal(entry.route, '/files/:id')
     assert.equal(entry.status, 500)
   }

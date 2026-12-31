@@ -21,6 +21,9 @@ export type RecentError = {
   route: string
   status: number
   requestId: string
+  /* WHY: Allowlisted descriptor only (error name + stable code), never the
+   * raw message, which may embed signed URLs or provider data. */
+  error?: string
 }
 
 export type OperationsSnapshot = {
@@ -149,13 +152,24 @@ function readRoutePattern(req: Request): unknown {
   return route.path
 }
 
-export function recordUnhandledError(req: Request, status: number) {
+const MAX_ERROR_CODE_LENGTH = 32
+
+function describeError(error: unknown): string {
+  if (typeof error !== 'object' || error === null) return 'unknown'
+  const name = error instanceof Error && error.name ? error.name : 'Error'
+  const code = (error as { code?: unknown }).code
+  const label = typeof code === 'string' && code.length > 0 && code.length <= MAX_ERROR_CODE_LENGTH ? `${name}:${code}` : name
+  return truncate(label)
+}
+
+export function recordUnhandledError(req: Request, { status, error }: { status: number; error?: unknown }) {
   recordServerError(
     {
       at: new Date().toISOString(),
       method: sanitizeMethod(req.method),
       route: sanitizeRoutePattern(readRoutePattern(req)),
       status,
+      ...(error !== undefined ? { error: describeError(error) } : {}),
     },
     req,
   )

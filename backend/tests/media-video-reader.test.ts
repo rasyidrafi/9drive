@@ -139,12 +139,15 @@ test('adaptive face v2 rejects malformed or failed helper output', async () => {
     adaptiveFace: true,
   }), /Invalid video helper output/)
   await fixture(() => `${completeFrame}; process.exit(7)`)
-  await assert.rejects(videoFrames({
+  // WHY: A non-zero helper exit after complete frames keeps the partial
+  // samples instead of failing the whole job; only zero frames still throw.
+  const frames = await videoFrames({
     total: 1,
     read: async () => Buffer.alloc(1),
     signal: new AbortController().signal,
     adaptiveFace: true,
-  }), /Video helper failed/)
+  })
+  assert.deepEqual(frames.map(frame => frame.timestampMs), [1000])
 })
 
 test('adaptive face v2 preserves completed candidates at provider budget exhaustion', async () => {

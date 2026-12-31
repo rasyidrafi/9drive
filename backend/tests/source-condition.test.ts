@@ -55,5 +55,6 @@ test('a worker rejects changed time and same-size changes, including a range spa
   await assert.rejects(read('bytes=0-6'))
   await assert.rejects(read(undefined, { ...ticket, url: 'https://s3.test/input?X-Amz-Signature=fixture' }))
   await assert.rejects(read(undefined, { ...ticket, etag: '"conflicting"' }))
-  assert.equal(transport.mock.calls.length, 4)
+  // WHY: 1 success + 3 attempts each for the changed-time, changed-bytes, and range cases.
+  assert.equal(transport.mock.calls.length, 10)
 })
