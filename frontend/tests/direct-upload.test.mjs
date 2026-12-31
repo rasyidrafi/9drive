@@ -1,7 +1,7 @@
 import { ticketFor } from './upload-storage-fixture.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { afterEach, beforeEach, mock, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, jest, mock, onTestFinished, spyOn, test } from 'bun:test'
 import { createUploadActions, setAuthSession } from './upload-test-bundle.mjs'
 
 beforeEach(() => {
@@ -141,10 +141,53 @@ test('reconciles a lost acknowledgement and resumes at the server offset', async
   assert.deepEqual(uploaded, ['abcd', 'ef'])
 })
 
+for (const stalledPhase of ['part', 'put', 'ack']) {
+  test(`a stalled ${stalledPhase} is aborted and status is checked before any replay`, async () => {
+    jest.useFakeTimers()
+    onTestFinished(() => jest.useRealTimers())
+    const stalled = Promise.withResolvers()
+    const calls = []
+    spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+      const path = new URL(url, 'https://app.test').pathname.replace(/^\/api\//, '/')
+      const phase = path === '/object' ? 'put' : path.split('/')[3]
+      const attempted = calls.includes(phase)
+      calls.push(phase)
+      if (phase === stalledPhase && !attempted) {
+        stalled.resolve(options.signal)
+        return new Promise(() => {})
+      }
+      if (phase === 'init') return Response.json({ sessionId: 's', provider: 's3', partSize: 4 })
+      if (phase === 'part') return ticketFor(options)
+      if (phase === 'put') return new Response(null, { status: 200 })
+      if (phase === 'ack' || (phase === 'status' && stalledPhase === 'ack')) return Response.json({ status: 'completed' })
+      if (phase === 'status') return Response.json({ status: 'uploading', offset: 0 })
+      throw new Error(`unexpected path ${path}`)
+    })
+    let progress
+    const upload = createUploadActions(value => { progress = value }, () => {})
+    const work = upload.uploadFiles({
+      files: [new File(['x'], 'x')], identities: [{ sha256: createHash('sha256').update('x').digest('hex'), allowDuplicate: false }], folderId: null,
+    })
+    const signal = await stalled.promise
+    assert.equal(signal.aborted, false)
+    await jest.advanceTimersByTimeAsync(60_001)
+    assert.equal(signal.aborted, true)
+    const timeoutCalls = calls.slice()
+    assert.equal(timeoutCalls.at(-1), 'status')
+    await jest.advanceTimersByTimeAsync(100)
+    await work
+    assert.equal(progress.status, 'done')
+    assert.deepEqual(calls, stalledPhase === 'ack' ? ['init', 'part', 'put', 'ack', 'status'] : [
+      ...timeoutCalls, 'part', 'put', 'ack',
+    ])
+  })
+}
+
 for (const [code, expected, status] of [
   ['UPLOAD_PROVIDER_UNSUPPORTED', 'DIRECT_UPLOAD_UNSUPPORTED', 400],
   ['DIRECT_UPLOAD_UNSUPPORTED', 'DIRECT_UPLOAD_UNSUPPORTED', 502],
   ['UPLOAD_DIGEST_MISMATCH', 'UPLOAD_DIGEST_MISMATCH', 409],
+  ['UPLOAD_REQUEST_CONFLICT', 'UPLOAD_REQUEST_CONFLICT', 409],
   ['UPLOAD_PART_MISMATCH', 'DIRECT_UPLOAD_PROVIDER', 409],
   ['S3_MULTIPART_FAILED', 'DIRECT_UPLOAD_PROVIDER', 502],
 ]) {

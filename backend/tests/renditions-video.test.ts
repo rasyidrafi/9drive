@@ -154,6 +154,20 @@ test.skipIf(!available)('real fMP4 HLS ladder has aligned keyframes, audio, play
   })
 }, 120_000)
 
+test.skipIf(!available)('remote HLS rejects a plan that cannot fit its scratch slot before producing output', async () => {
+  await temporary(async dir => {
+    const input = join(dir, 'low-bitrate.mp4'), outputDir = join(dir, 'output')
+    await fixture(input, { width: 800, height: 1280, duration: 1 })
+    const scratchOutputBytes = 8_500_000n
+    assert.ok(BigInt((await stat(input)).size) * 3n < scratchOutputBytes)
+    const options = { task: 'video.rendition', input, outputDir, params: { compressed: true, tiers: '720,1080' }, signal: signal() }
+    await assert.rejects(execute({ ...options, scratchOutputBytes }), /Insufficient video scratch capacity/)
+    assert.deepEqual(await readdir(outputDir), [])
+    const result = await execute({ ...options, scratchOutputBytes: 16_000_000n })
+    assert.equal(result.hls, 'master.m3u8')
+  })
+}, 120_000)
+
 test.skipIf(!available)('lightweight small MP4 stays original but a high-bitrate small MP4 gets one capped preview', async () => {
   await temporary(async dir => {
     const low = join(dir, 'low.mp4'), high = join(dir, 'high.mp4')

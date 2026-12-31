@@ -18,7 +18,7 @@
   },
   "scripts": {
     "typecheck": "bun check --no-script -p tsconfig.json",
-    "test": "bun test ./tests/protocol.test.ts ./tests/native.test.ts ./tests/range-input.test.ts ./tests/direct-storage.test.ts"
+    "test": "bun test ./tests/protocol.test.ts ./tests/native.test.ts ./tests/range-input.test.ts ./tests/direct-storage.test.ts ./tests/scratch-admission.test.ts"
   },
   "devDependencies": {
     "@types/bun": "1.5.0"

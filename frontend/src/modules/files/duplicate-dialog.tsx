@@ -14,13 +14,14 @@ export type DuplicateDialogProps = {
 
 const matchLabels: Record<DuplicateRow['kind'], string> = {
   batch: 'Duplicate in this upload',
+  queued: 'Matches another upload in this tab',
   original: 'Matches an existing original',
   current: 'Matches an existing file',
   pending: 'Match still processing',
 }
 
 function isExactDuplicate(row: DuplicateRow) {
-  return row.kind === 'batch' || row.kind === 'original' || row.kind === 'current'
+  return row.kind !== 'pending'
 }
 
 function existingFileHref({ fileId, folderId }: DuplicateRow) {

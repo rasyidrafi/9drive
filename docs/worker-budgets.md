@@ -1,6 +1,10 @@
 # Local worker host budgets
 
-For standalone workers on one trusted worker host, use `workers/compose.example.yml` with `workers/compose.budget.yml`. Participating containers use UID 10001 and share a private named volume. A Python inference worker on that same host must mount the same volume under the same UID and use the same budget settings. Never use the volume to coordinate across hosts or mount it on the control host as media scratch.
+For standalone workers on one trusted worker host, use `workers/compose.example.yml` with `workers/compose.budget.yml`. The overlay expects Docker's systemd cgroup driver and an operator-provisioned `app-9driveworkers.slice` (or `WORKER_CGROUP_PARENT`) with aggregate CPU, memory, swap and task limits. For example, on a host with room for 6 worker CPUs and 10 GiB of worker RAM **in addition to** OS and other workloads, cap the slice at 600% CPU and 10 GiB RAM. Size both the slice and the job estimates for the actual host. Place any same-host workers outside Compose under the same envelope, or reserve their resources separately.
+
+Both transfer queues share their container's 2 CPU / 2 GiB hard limit inside the slice. Subtract this allowance from the slice before setting `WORKER_BUDGET_CPU` and `WORKER_BUDGET_RAM_MB` for media jobs. Upload verification and archives have independent admission so a backlog of media leases does not block them. A job estimate is admission guidance, not a hard reservation; the cgroup is the aggregate backstop.
+
+Media participants use UID 10001 and share a private named volume. A Python inference worker on that same host must mount the same volume under the same UID and use the same budget settings. Never use the volume to coordinate across hosts or mount it on the control host as media scratch.
 
 Workers on one host can coordinate CPU, RAM, GPU memory and heavy-job admission through this optional private directory. The budget stores coordination metadata only; it does not use the database, worker credentials or HTTP. It supplements rather than replaces container cgroups and process limits.
 
@@ -76,3 +80,5 @@ The shared directory contains only coordination files: reservation JSON files (t
 ## Compose volume guidance
 
 Use the checked-in overlays listed above. A new named volume inherits the image directory's UID/GID `10001:10001` and mode `0700`. For a pre-existing bind mount, provision the same owner and mode before startup. Keep `/tmp` separate. Only trusted processes may share the budget directory; never share token files, database volumes or provider credentials with external workers. Stop every participant before removing reservations or replacing a volume.
+
+The compression, processing and transfer scratch mounts are separate from the budget volume. Provision the `*_SCRATCH_MOUNT` bind sources with UID/GID `10001:10001` and mode `0700` on dedicated capacity-limited filesystems or use independent hard project quotas. Use at least 5 GiB of usable space for transfer to allow one maximum-size ZIP and filesystem headroom; the verifier streams input and does not create a second local copy. Keep `*_SCRATCH_BYTES` below the actual quota for media workers. An ordinary bind mount or Docker named volume on the root filesystem does not limit disk usage. Mount filesystems before starting Compose; `create_host_path: false` only prevents auto-creation of missing sources, it does not verify quotas or mounted devices. Do not reuse old unbounded scratch volumes for these mounts.

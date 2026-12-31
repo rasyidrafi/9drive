@@ -22,12 +22,14 @@ import {
   expiredError,
   hasFinalPart,
   hasUploadId,
+  initReceipt,
   type LockedSession,
   type Manifest,
   manifestOf,
   nextTimestamp,
   progress,
   release,
+  retireMultipartSession,
   scoped,
   snapshot,
   uploadIdOf,
@@ -47,6 +49,7 @@ async function publish(session: UploadSession, { config, key }: { config: Config
     // WHY: Atomically replace the hold with usage, taking locks in admission order.
     await recordUsage(tx, {
       accountId: config.connectedAccountId,
+      userId: session.userId,
       quota: config.quotaBytes,
       size: session.sizeBytes,
     })
@@ -59,7 +62,7 @@ async function publish(session: UploadSession, { config, key }: { config: Config
         completedAt: new Date(),
         s3UpdatedAt: nextTimestamp(session.s3UpdatedAt),
         s3UploadId: null,
-        s3Parts: Prisma.DbNull,
+        s3Parts: initReceipt(session) ?? Prisma.DbNull,
       },
     })
     if (!changed.count) throw busyError()
@@ -128,12 +131,16 @@ export async function finalize(
   }
 }
 
-async function abortOrPublish(locked: LockedSession, provider: { pending: boolean }) {
+async function abortOrPublish(locked: LockedSession, { provider, requestSignal }: {
+  provider: { pending: boolean }; requestSignal: AbortSignal | undefined
+}) {
   // WHY: Without credentials, keep recovery state rather than assuming cancellation won.
   requireAccountId(locked)
   const manifest = manifestOf(locked)
   return await withS3Upload(locked, {
+    requestSignal,
     work: async ({ config, client, abortSignal }) => {
+      abortSignal.throwIfAborted()
       const target = { bucket: config.bucket, key: manifest.key, abortSignal }
       provider.pending = true
       if (!hasUploadId(locked.s3UploadId)) {
@@ -155,24 +162,38 @@ async function abortOrPublish(locked: LockedSession, provider: { pending: boolea
   })
 }
 
-export async function abortS3Multipart(session: UploadSession): Promise<'completed' | 'canceled'> {
-  if (session.status === 'completed') return 'completed'
-  const locked = await claim(session, { allowCancelPending: true })
+export async function abortS3Multipart(session: UploadSession, requestSignal?: AbortSignal): Promise<'completed' | 'canceled'> {
+  requestSignal?.throwIfAborted()
+  const settled = cancelOutcome(session)
+  if (settled !== null) return settled
+  const locked = await claim(session, { cancel: true })
   if (!locked) {
     const latest = await prisma.uploadSession.findFirst({ where: scoped(session) })
-    if (!latest) return 'canceled'
-    if (latest.status === 'completed') return 'completed'
+    const outcome = cancelOutcome(latest)
+    if (outcome !== null) return outcome
     throw busyError()
   }
+  return await cancelLockedUpload(locked, { previous: session, requestSignal })
+}
+
+function cancelOutcome(session: UploadSession | null) {
+  if (!session || session.status === 'canceled') return 'canceled'
+  if (session.status === 'completed') return 'completed'
+  return null
+}
+
+async function cancelLockedUpload(locked: LockedSession, { previous, requestSignal }: {
+  previous: UploadSession; requestSignal: AbortSignal | undefined
+}) {
   let done = false
   const provider = { pending: false }
   try {
-    if (await abortOrPublish(locked, provider)) {
+    if (await abortOrPublish(locked, { provider, requestSignal })) {
       done = true
       return 'completed'
     }
-    const deleted = await prisma.uploadSession.deleteMany({ where: snapshot(locked) })
-    if (!deleted.count) throw busyError()
+    const retired = await retireMultipartSession(locked)
+    if (!retired.count) throw busyError()
     done = true
     return 'canceled'
   } finally {
@@ -181,7 +202,7 @@ export async function abortS3Multipart(session: UploadSession): Promise<'complet
       await prisma.uploadSession
         .updateMany({
           where: snapshot(locked),
-          data: { status: session.status, s3UpdatedAt: session.s3UpdatedAt },
+          data: { status: previous.status, s3UpdatedAt: previous.s3UpdatedAt },
         })
         .catch(() => undefined)
   }

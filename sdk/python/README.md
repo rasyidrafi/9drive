@@ -40,7 +40,7 @@ client.heartbeat(
 - `heartbeat(tasks, concurrency, resources=None, capabilities=None)` → `POST /heartbeat`
 - Heartbeats use the strict `{ "protocolVersion": 2, "capabilities": { ... } }` envelope.
 - `cancel(lease)` and `retry(lease)` surrender the current attempt with an empty JSON body; never reuse the lease afterward.
-- `claim()` → `Lease | None` from `POST /claim`
+- `claim(max_input_bytes=None)` → `Lease | None` from `POST /claim`; an optional decimal string narrows input size
 - `open_input(lease)` / `stream_input(lease)` / `download_input(lease, path)` → obtain a lease-scoped JSON ticket, then stream directly from HTTPS storage with `If-Match` and exact length checks
 - `upload_output(lease, name, source, content_length=None, content_type=...)` → SHA-256, sign, direct HTTPS storage PUT, and acknowledge; `source` may be bytes, a path, a binary file object, or a byte-chunk iterable (then `content_length` is required). Names must be a single flat filename matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,190}`.
 - `renew(lease, progress_percent=None, eta_seconds=None)` → `POST /jobs/:id/renew`; extends the local 120-second lease deadline.
@@ -65,11 +65,18 @@ worker = ProcessingWorker(
     Config.from_env(),
     {"image.rendition": handle_rendition},
     concurrency=1,
+    workspace_root="/path/to/private/scratch",
+    scratch_bytes=4 * 1024**3,
+    scratch_output_bytes=64 * 1024**2,
 )
 worker.run(install_signals=True)
 ```
 
-The example requires an application-provided `render_webp`; copying the source as an output is not a rendition. The runner advertises handlers with heartbeat, claims up to `concurrency` (1–8) jobs, streams each input into a private temporary workspace, renews each lease in the background, uploads handler outputs individually, and completes with the returned result object. Handler exceptions report `fail` with `{}` unless the lease was lost or shutdown cancelled the job. `context.renew(progress_percent=..., eta_seconds=...)` sends progress immediately; `context.set_progress(...)` stores values for the next periodic renewal. On SIGTERM/SIGINT the runner stops claiming and heartbeating, drains active jobs up to a bounded timeout, cancels remaining handlers, discards partial work and removes temporary files.
+The example requires an application-provided `render_webp`; copying the source as an output is not a rendition. The runner advertises handlers with heartbeat, claims up to `concurrency` (1–8) jobs, streams each input into a private temporary workspace, renews each lease in the background, uploads handler outputs individually, and completes with the returned result object. Handler exceptions report `fail` with `{}` unless the lease was lost or shutdown cancelled the job. `context.renew(progress_percent=..., eta_seconds=...)` sends progress immediately; `context.set_progress(...)` stores values for the next periodic renewal.
+
+Processing transfers have absolute time limits across ticket issuance, storage I/O and (for upload) acknowledgement/readback. The SDK shuts down active HTTP sockets on lease loss or forced worker shutdown, even while reading or sending. On SIGTERM/SIGINT the runner stops claiming and heartbeating, drains active jobs up to `shutdown_timeout`, then cancels the remaining jobs. Handlers and custom input iterators must still cooperate with cancellation; the SDK cannot interrupt arbitrary handler code, filesystem calls or the system DNS resolver. Use `context.raise_if_cancelled()` and propagate cancellation to child processes you create.
+
+`scratch_bytes` is an optional total byte budget for one runner, split across concurrent slots. Absent a configured budget the runner uses free space on `workspace_root` (the system temp directory by default). It checks free space before each claim, leaves a 256 MiB filesystem margin, and holds reservations for in-flight claims and jobs through workspace cleanup. It defers polling when no slot can fit an input. `scratch_output_bytes` reserves per-job space for handler outputs and intermediate files; it defaults to 1 GiB, or 32 GiB if advertising `video.rendition`. The runner separately reserves room for one upload spool in the same workspace, up to the smaller of this setting and the protocol file limit, and serializes uploads within one job. Handlers must stay within `context.scratch_output_bytes` while writing files. Separate processes do not share these reservations; use a dedicated filesystem or hard quota to enforce the budget.
 
 For `ai.preview` range jobs, explicitly advertise `capabilities={"tasks": [{"task": "ai.preview", "rangeInput": True}]}` only when the handler supports them. For these jobs `context.input_path` is `None`; use `context.range_input.size` and `context.range_input.read(start, end)` with inclusive byte offsets. The source size is numeric and at most 10 GiB. Each read is at most 1 MiB; the lease permits at most 12 reads and 8 MiB total. Reads are lease-bound and enforce exact partial responses. Source-backed jobs download to `input_path`. For `people.grouping`, `input_path` is `None`, `context.job.params["request"]` contains bounded metadata, and the handler returns its proposal directly without uploading files. Low-level clients may call `client.range_input(lease)` and `client.claim(max_input_bytes="123456")`; the optional claim limit is a non-negative decimal string. The server enforces the aggregate range budget even if multiple readers are created.
 

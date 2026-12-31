@@ -18,6 +18,11 @@ export async function requestQuotaRefresh(tx: Prisma.TransactionClient, accountI
   })
 }
 
+// WHY: Refresh clicks for the same snapshot must not invalidate an in-flight audit.
+export async function queueQuotaAudit(tx: Prisma.TransactionClient, accountId: string) {
+  await tx.compressionQuotaRefresh.createMany({ data: [{ accountId, revision: randomUUID() }], skipDuplicates: true })
+}
+
 // WHY: A complete object can be visible to LIST before publication releases its reservation.
 export async function reservedKeys(accountId: string, page: { Key?: string }[]) {
   const keys = page.flatMap(({ Key }) => Key === undefined ? [] : [Key])

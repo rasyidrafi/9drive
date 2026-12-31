@@ -43,7 +43,7 @@ function isStalePinWithDigest({ file, info }: { file: SourceFile; info: ObjectIn
   return pin === '' || pin === '""' || isStrongEtagValue(pin)
 }
 
-export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
+async function inspectProvider(file: SourceFile, { store, signal }: Pick<SourceRange, 'signal'> & { store: Provider }) {
   let info: Awaited<ReturnType<Provider['inspect']>>
   try {
     info = await abortable(signal, { work: () => store.inspect(file, file.providerFileId) })
@@ -53,6 +53,11 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
     throw unavailable()
   }
   if (!info) rejectSource('MISSING')
+  return info
+}
+
+export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
+  const info = await inspectProvider(file, { store, signal })
   if (!matchesIdentity(info, { file, total })) rejectSource('IDENTITY')
   const matches = await matchesPublishedOutput(file, info)
   if (!matches || !hasExpectedMimeType(info, file)) {

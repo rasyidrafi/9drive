@@ -15,8 +15,8 @@ async function storage(file: File) {
 
 async function pinSource({ client, bucket }: Storage, { file, signal, verifying }: { file: File; signal: AbortSignal; verifying?: boolean }) {
   const source = { Bucket: bucket, Key: file.providerFileId }
-  const inspect = () => client.send(new HeadObjectCommand(source), { abortSignal: signal })
-  const head = await inspect()
+  const inspect = (abortSignal: AbortSignal) => client.send(new HeadObjectCommand(source), { abortSignal })
+  const head = await inspect(signal)
   const etag = head.ETag === undefined || head.ETag === '' ? '""' : head.ETag
   const pin = sourcePin({ etag, modifiedMs: head.LastModified?.getTime() }, { digest: file.contentSha256, verifying })
   const condition = sourceCondition(pin)
@@ -26,8 +26,8 @@ async function pinSource({ client, bucket }: Storage, { file, signal, verifying 
   const url = signedStorageUrl(signed)
   if (url.searchParams.get('X-Amz-SignedHeaders')?.split(';').includes(condition.header) !== true) throw new DirectStorageUnsupported()
   const generation = { version: head.VersionId ?? null, etag, modifiedMs: head.LastModified?.getTime(), mime: head.ContentType }
-  return { input: { url: signed, ...condition.ticket }, generation, async recheck() {
-    const current = await inspect()
+  return { input: { url: signed, ...condition.ticket }, generation, async recheck(signal: AbortSignal) {
+    const current = await inspect(signal)
     if (current.ETag !== head.ETag || current.VersionId !== head.VersionId || current.ContentLength !== head.ContentLength ||
       current.ContentType !== head.ContentType || current.LastModified?.getTime() !== head.LastModified?.getTime()) throw new Error('Source changed')
   } }

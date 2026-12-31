@@ -1,15 +1,12 @@
 import { HTTP } from '../../utils/http-status.js'
 import type { CompressionJob, CompressionObject, Prisma } from '@prisma/client'
-import { compressionHolds } from '../s3/quota-holds.js'
+import { fitsManagedQuota, lockManagedQuota } from '../s3/managed-quota.js'
 import { prisma } from '../../config/prisma.js'
 import { decryptText, encryptText } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
-import { s3SpaceHolds } from '../uploads/s3-multipart.js'
 import { current, conflict, inspectOutput, type Session, type Job } from './provider.js'
 import { acceptsOutput, acceptsOutputSize } from './policy.js'
-
-const EMPTY_BYTES = 0n
 
 export function leaseWhere(job: CompressionJob) {
   if (!hasValue(job.workerId) || !hasValue(job.leaseHash)) conflict()
@@ -66,12 +63,8 @@ export async function openUpload(job: Job, declaration: OutputDeclaration) {
 }
 
 export async function reserveSpace(tx: Prisma.TransactionClient, { accountId, size }: { accountId: string; size: bigint }) {
-  await tx.$queryRaw`SELECT id FROM storage_accounts WHERE connected_account_id = ${accountId} FOR UPDATE`
-  const storage = await tx.storageAccount.findUnique({ where: { connectedAccountId: accountId } })
-  const held = await tx.compressionObject.aggregate({ where: { accountId, ...compressionHolds() }, _sum: { bytes: true } })
-  const uploads = await tx.uploadSession.aggregate({ where: { targetConnectedAccountId: accountId, ...s3SpaceHolds() }, _sum: { sizeBytes: true } })
-  if (!storage || (storage.totalBytes !== null && (storage.availableBytes === null ||
-    storage.availableBytes < size + (held._sum.bytes ?? EMPTY_BYTES) + (uploads._sum.sizeBytes ?? EMPTY_BYTES)))) {
+  const quota = await lockManagedQuota(tx, accountId)
+  if (!quota || !await fitsManagedQuota(tx, { accountId, size, ...quota })) {
     throw new HttpError(HTTP.CONFLICT, 'INSUFFICIENT_STORAGE', 'Not enough temporary storage.')
   }
 }

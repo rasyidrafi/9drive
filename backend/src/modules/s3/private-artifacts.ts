@@ -1,5 +1,5 @@
 import { DeleteObjectCommand, HeadObjectCommand, type HeadObjectCommandOutput } from '@aws-sdk/client-s3'
-import type { PrivateArtifact } from '@prisma/client'
+import type { Prisma, PrivateArtifact } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { HTTP } from '../../utils/http-status.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -9,6 +9,7 @@ import type { ArtifactSource } from './direct-artifact.js'
 import { sameReadGeneration } from './source-condition.js'
 import { requireStorageEtag, verifiedEtagSchema } from './direct-requirements.js'
 import { requestQuotaRefresh } from './quota-holds.js'
+import { fitsManagedQuota, lockManagedQuota } from './managed-quota.js'
 import { acquireS3Client, getS3ConfigForAccount } from './s3.service.js'
 
 const batchSize = 32
@@ -22,20 +23,37 @@ function stale(): never {
 export type ArtifactGeneration = { etag: string; version: string | null; modifiedAt?: Date | null }
 type RecordOptions = { key: string; bytes: number; digest: string }
 
+async function ensureArtifactReservation(tx: Prisma.TransactionClient, options: RecordOptions & {
+  accountId: string; userId: string; fileId: string; quotaBytes: bigint | null
+}) {
+  const { accountId, userId, fileId, key, bytes, digest, quotaBytes } = options
+  const size = BigInt(bytes)
+  const row = await tx.privateArtifact.findUnique({ where: { accountId_objectKey: { accountId, objectKey: key } } })
+  if (row) {
+    if (row.userId !== userId || row.fileId !== fileId || row.objectKey !== key ||
+        row.digest !== digest || row.bytes !== size || row.deleteAfter !== null) stale()
+    return
+  }
+  if (!await fitsManagedQuota(tx, { accountId, size, quotaBytes })) {
+    throw new HttpError(HTTP.CONFLICT, 'INSUFFICIENT_STORAGE', 'Not enough temporary storage.')
+  }
+  await tx.privateArtifact.create({ data: { userId, accountId, fileId, objectKey: key, bytes: size, digest } })
+}
+
 // WHY: Register while the source is still locked. A signed PUT can outlive both a lease and its job.
-export async function registerArtifact(file: ArtifactSource, { key, bytes, digest }: RecordOptions) {
+export async function registerArtifact(file: ArtifactSource, options: RecordOptions) {
+  const { key } = options
   const { userId, connectedAccountId: accountId, id: fileId, providerFileId } = file
   if (!key.startsWith('.9drive-private/') || key === providerFileId || file.provider !== 's3') stale()
   await workerTransaction(async tx => {
+    const quota = await lockManagedQuota(tx, accountId)
+    if (!quota) stale()
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${fileId} AND user_id = ${userId} FOR UPDATE`
     const source = await tx.file.findFirst({ where: { id: fileId, userId, connectedAccountId: accountId,
       provider: 's3', providerFileId, status: 'active', deletedAt: null, pendingSha256: null, user: { status: 'active' },
       connectedAccount: { userId, provider: 's3', status: 'connected' } }, select: { id: true } })
     if (!source) stale()
-    const row = await tx.privateArtifact.upsert({ where: { accountId_objectKey: { accountId, objectKey: key } },
-      create: { userId, accountId, fileId, objectKey: key, bytes: BigInt(bytes), digest }, update: {} })
-    if (row.userId !== userId || row.fileId !== fileId || row.objectKey !== key ||
-      row.digest !== digest || row.bytes !== BigInt(bytes) || row.deleteAfter !== null) stale()
+    await ensureArtifactReservation(tx, { ...options, accountId, userId, fileId, ...quota })
   })
 }
 

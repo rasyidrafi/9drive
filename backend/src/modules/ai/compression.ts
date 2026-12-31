@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client'
 import type { CompressionAiFileOptions } from '../compression/dependencies.js'
 import { type MediaSource, mediaSourceSelect, sourceVersion } from '../media/version.js'
 import { grantApplies, taskSettingsSchema } from './automation-policy.js'
+import { databaseTime, plusMs } from './job-transaction.js'
 import { getProfile, historicalProfile } from './profiles.js'
 import { isModelAgnostic } from './tasks.js'
 import { loadCurrentTaxonomy } from './taxonomy-repository.js'
@@ -21,16 +22,17 @@ type WaitingJob = { createdAt: Date; compressionDeadline: Date | null }
 export type CompressionDelay = { reason: 'compression' | 'review'; deadline: Date }
 
 const MINUTE_MS = 60_000
-const VIDEO_WAIT_MINUTES = 30
-const POSSIBLY_ANIMATED_WAIT_MINUTES = 10
-const STILL_IMAGE_WAIT_MINUTES = 5
+export const VIDEO_WAIT_MINUTES = 30
+export const POSSIBLY_ANIMATED_WAIT_MINUTES = 10
+export const STILL_IMAGE_WAIT_MINUTES = 5
+export const POSSIBLY_ANIMATED_MIME_TYPES = ['image/gif', 'image/apng', 'image/webp', 'image/avif']
 
 export function delayMilliseconds(mimeType: string): number {
   const mime = mimeType.toLowerCase().split(';', 1)[0].trim()
   if (mime.startsWith('video/')) return VIDEO_WAIT_MINUTES * MINUTE_MS
   /* WHY: Animation cannot be inferred from a WebP/AVIF MIME alone. Use the longer
    * bound for formats that may be animated, without reading provider bytes. */
-  if (['image/gif', 'image/apng', 'image/webp', 'image/avif'].includes(mime))
+  if (POSSIBLY_ANIMATED_MIME_TYPES.includes(mime))
     return POSSIBLY_ANIMATED_WAIT_MINUTES * MINUTE_MS
   return STILL_IMAGE_WAIT_MINUTES * MINUTE_MS
 }
@@ -63,31 +65,63 @@ export function compressionDelay({ file, compressions, job, now }: {
 export async function delayAi(
   { tx, userId, fileId }: CompressionAiFileOptions,
 ): Promise<void> {
+  await delayAiForFiles({ tx, userId, fileIds: [fileId] })
+}
+
+export async function delayAiForFiles({ tx, userId, fileIds }: {
+  tx: Prisma.TransactionClient
+  userId: string
+  fileIds: readonly string[]
+}): Promise<void> {
+  if (!fileIds.length) return
   const active = await tx.compressionJob.findMany({
     where: {
-      fileId,
+      fileId: { in: [...fileIds] },
       userId,
       status: { in: [...activeCompressionStatuses] },
     },
-    select: { sourceVersion: true },
+    select: { fileId: true, sourceVersion: true },
   })
   if (!active.length) return
-  const file = await tx.file.findFirst({
-    where: { id: fileId, userId, status: 'active' },
+  const matched = await filesWithActiveCompression(tx, { userId, active })
+  if (!matched.length) return
+  const deadlines = new Map<number, string[]>()
+  for (const file of matched) {
+    const waitMs = delayMilliseconds(file.mimeType)
+    const group = deadlines.get(waitMs) ?? []
+    group.push(file.id)
+    deadlines.set(waitMs, group)
+  }
+  const ts = await databaseTime(tx)
+  for (const [waitMs, group] of deadlines)
+    await tx.aiJob.updateMany({
+      where: { fileId: { in: group }, userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
+      data: { compressionDeadline: plusMs(ts, waitMs) },
+    })
+  const interruptible = matched.filter(file => !file.mimeType.startsWith('video/')).map(file => file.id)
+  if (interruptible.length) await fenceDelayedLeases(tx, { fileIds: interruptible, userId, ts })
+}
+
+async function filesWithActiveCompression(tx: Prisma.TransactionClient, { userId, active }: {
+  userId: string
+  active: readonly Pick<Compression, 'fileId' | 'sourceVersion'>[]
+}) {
+  const versions = new Map<string, Set<string>>()
+  for (const row of active) {
+    const current = versions.get(row.fileId) ?? new Set<string>()
+    current.add(row.sourceVersion)
+    versions.set(row.fileId, current)
+  }
+  const files = await tx.file.findMany({
+    where: { id: { in: [...versions.keys()] }, userId, status: 'active' },
     select: mediaSourceSelect,
   })
-  if (!file || !active.some((row) => row.sourceVersion === sourceVersion(file))) return
-  const [{ ts }] = await tx.$queryRaw<{ ts: Date }[]>`SELECT UTC_TIMESTAMP(3) AS ts`
-  await tx.aiJob.updateMany({
-    where: { fileId, userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
-    data: { compressionDeadline: new Date(ts.getTime() + delayMilliseconds(file.mimeType)) },
-  })
-  if (!file.mimeType.startsWith('video/')) await fenceDelayedLeases(tx, { fileId, userId, ts })
+  return files.filter(file => versions.get(file.id)?.has(sourceVersion(file)))
 }
 
 async function fenceDelayedLeases(
   tx: Prisma.TransactionClient,
-  { fileId, userId, ts }: { fileId: string; userId: string; ts: Date },
+  { fileIds, userId, ts }: { fileIds: string[]; userId: string; ts: Date },
 ): Promise<void> {
   /* WHY: A manual compression request can arrive after an AI lease was issued.
    * Fence that lease under the same file lock, return its slot, and do not
@@ -95,7 +129,7 @@ async function fenceDelayedLeases(
    * reached is final: retries cannot start a new waiting period. */
   await tx.aiJob.updateMany({
     where: {
-      fileId,
+      fileId: { in: fileIds },
       userId,
       status: 'leased',
       automaticRevoked: false,
@@ -116,7 +150,7 @@ async function fenceDelayedLeases(
   })
   await tx.aiJob.updateMany({
     where: {
-      fileId,
+      fileId: { in: fileIds },
       userId,
       status: 'leased',
       automaticRevoked: true,
@@ -130,20 +164,6 @@ async function fenceDelayedLeases(
       errorCode: 'AUTOMATION_DISABLED',
     },
   })
-}
-
-/* WHY: Avoid a query per file on normal upload/backfill batches without compression. */
-export async function delayAiForFiles({ tx, userId, fileIds }: {
-  tx: Prisma.TransactionClient
-  userId: string
-  fileIds: readonly string[]
-}): Promise<void> {
-  if (!fileIds.length) return
-  const active = await tx.compressionJob.findMany({
-    where: { userId, fileId: { in: [...fileIds] }, status: { in: [...activeCompressionStatuses] } },
-    select: { fileId: true },
-  })
-  for (const fileId of new Set(active.map((row) => row.fileId))) await delayAi({ tx, userId, fileId })
 }
 
 /* DESIGN: Called inside the replacement transaction after locking the file. Without a verified replacement delete

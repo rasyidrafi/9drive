@@ -55,23 +55,30 @@ async function quarantine(tx: Prisma.TransactionClient, { where, file, digest }:
   return true
 }
 
+async function confirmDigest(tx: Prisma.TransactionClient, { where, file, digest, detectedType }: {
+  where: Prisma.FileWhereInput; file: File; digest: string; detectedType?: VerifiedType
+}) {
+  const mimeType = correctedType(file, detectedType)
+  const updated = await tx.file.updateMany({ where, data: {
+    contentSha256: digest, pendingSha256: null, verifyAfter: null,
+    ...(mimeType && { mimeType, storageMimeType: file.storageMimeType ?? file.mimeType }),
+    ...(file.compressedVersion === null ? { originalSha256: digest, originalSizeBytes: file.sizeBytes } : {}),
+  } })
+  if (updated.count !== 1) return false
+  await tx.connectedAccount.updateMany({ where: { id: file.connectedAccountId, userId: file.userId,
+    lastError: new DirectStorageUnsupported().message }, data: { lastError: null } })
+  const verified = await tx.file.findUniqueOrThrow({ where: { id: file.id } })
+  if (mimeType) await updateQueues(tx, { previous: file, file: verified })
+  return true
+}
+
 export async function acceptVerifiedDigest(file: File, { digest, pinned, detectedType }: Proof) {
   if (file.provider !== 's3' || !/^[a-f0-9]{64}$/.test(digest)) return false
   return await prisma.$transaction(async tx => {
     if (!await authorizeVerification(tx, { pinned, ownerId: file.userId })) return false
+    if (file.verifyAfter === null || file.verifyAfter.getTime() <= Date.now()) return false
     const where = { ...currentVersion(file), verifyAfter: file.verifyAfter }
     if (file.pendingSha256 !== null && file.pendingSha256 !== digest) return await quarantine(tx, { where, file, digest })
-    const mimeType = correctedType(file, detectedType)
-    const updated = await tx.file.updateMany({ where, data: {
-      contentSha256: digest, pendingSha256: null, verifyAfter: null,
-      ...(mimeType && { mimeType, storageMimeType: file.storageMimeType ?? file.mimeType }),
-      ...(file.compressedVersion === null ? { originalSha256: digest, originalSizeBytes: file.sizeBytes } : {}),
-    } })
-    if (updated.count !== 1) return false
-    await tx.connectedAccount.updateMany({ where: { id: file.connectedAccountId, userId: file.userId,
-      lastError: new DirectStorageUnsupported().message }, data: { lastError: null } })
-    const verified = await tx.file.findUniqueOrThrow({ where: { id: file.id } })
-    if (mimeType) await updateQueues(tx, { previous: file, file: verified })
-    return true
+    return await confirmDigest(tx, { where, file, digest, detectedType })
   })
 }

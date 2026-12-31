@@ -30,7 +30,7 @@ export function videoOutputLimits(): VideoOutputLimits {
 
 export function preflightVideoOutput(options: {
   duration: number; tiers: number[]; remuxBytes: number; storyboard: boolean; limits: VideoOutputLimits
-}): void {
+}): number {
   const { duration, tiers, remuxBytes, storyboard, limits } = options
   if (!Number.isFinite(duration) || duration <= 0 || (tiers.length && duration > MAX_HLS_DURATION_SECONDS)) throw new Error('video output budget exceeded')
   const files = tiers.length * (Math.ceil(duration / HLS_SEGMENT_SECONDS) + PER_TIER_EXTRA_FILES) + BASE_OUTPUT_FILES + (storyboard ? STORYBOARD_FILES : 0)
@@ -39,4 +39,5 @@ export function preflightVideoOutput(options: {
   if (files > limits.files || remuxBytes > limits.fileBytes || estimatedBytes > limits.totalBytes) {
     throw new Error('video output budget exceeded')
   }
+  return estimatedBytes
 }

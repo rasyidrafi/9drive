@@ -7,13 +7,42 @@ import type { Invite } from '@/modules/sharing/shared-sections'
 
 type Revocation = { type: 'link'; share: Share } | { type: 'invite'; invite: Invite }
 type HiddenRows<T> = { from: T; ids: Set<string> }
+type InviteDirection = 'sent' | 'received'
+type InvitePages = { sent: Invite[]; received: Invite[]; nextSentCursor: string | null; nextReceivedCursor: string | null }
 
 function loadInvites(path: string, signal: AbortSignal) {
-  return apiFetch<{ sent: Invite[]; received: Invite[] }>(path, { signal, cache: 'no-store' })
+  return apiFetch<InvitePages>(path, { signal, cache: 'no-store' })
+}
+
+async function loadSentInvites(path: string, signal: AbortSignal) {
+  const { sent: rows, nextSentCursor: nextCursor } = await loadInvites(path, signal)
+  return { rows, nextCursor }
+}
+
+async function loadReceivedInvites(path: string, signal: AbortSignal) {
+  const { received: rows, nextReceivedCursor: nextCursor } = await loadInvites(path, signal)
+  return { rows, nextCursor }
 }
 
 function loadLinks(path: string, signal: AbortSignal) {
   return apiFetch<{ shares: Share[] }>(path, { signal, cache: 'no-store' })
+}
+
+function useInviteListing(direction: InviteDirection) {
+  const [cursors, setCursors] = useState<string[]>([])
+  const currentCursor = cursors.at(-1)
+  const params = new URLSearchParams({ direction })
+  if (currentCursor !== undefined) params.set(`${direction}Cursor`, currentCursor)
+  const listing = useDriveListing({
+    path: `/invites?${params}`,
+    load: direction === 'sent' ? loadSentInvites : loadReceivedInvites,
+    fallbackError: 'Could not load invitations.',
+  })
+  const nextCursor = listing.data?.nextCursor
+  const goNext = typeof nextCursor === 'string' && nextCursor !== '' && nextCursor !== currentCursor
+    ? () => setCursors([...cursors, nextCursor]) : undefined
+  const goPrevious = cursors.length > 0 ? () => setCursors(cursors.slice(0, -1)) : undefined
+  return { ...listing, rows: listing.data?.rows, page: cursors.length + 1, goNext, goPrevious }
 }
 
 function useHiddenRows<T extends { id: string }, D>(data: D, rows: T[] | undefined) {
@@ -87,23 +116,22 @@ export function useSharing() {
     load: loadLinks,
     fallbackError: 'Could not load public links.',
   })
-  const invites = useDriveListing({
-    path: '/invites',
-    load: loadInvites,
-    fallbackError: 'Could not load invitations.',
-  })
-  const { reload: reloadInvites } = invites
+  const sentListing = useInviteListing('sent')
+  const receivedListing = useInviteListing('received')
+  const { reload: reloadSent } = sentListing
+  const { reload: reloadReceived } = receivedListing
   const { visible: shares, hide: hideLinks } = useHiddenRows(links.data, links.data?.shares)
-  const { visible: sent, hide: hideInvites } = useHiddenRows(invites.data, invites.data?.sent)
+  const { visible: sent, hide: hideInvites } = useHiddenRows(sentListing.data, sentListing.rows)
   const { toast, notify } = useToast()
 
   useEffect(() => {
     function onInvitesChanged() {
-      void reloadInvites()
+      void reloadSent()
+      void reloadReceived()
     }
     window.addEventListener('9drive:invites-changed', onInvitesChanged)
     return () => window.removeEventListener('9drive:invites-changed', onInvitesChanged)
-  }, [reloadInvites])
+  }, [reloadSent, reloadReceived])
 
   const { confirmation, confirmRevocation } = useRevocation(async (action) => {
     if (action.type === 'link') {
@@ -122,10 +150,11 @@ export function useSharing() {
 
   return {
     links,
-    invites,
+    sentListing,
+    receivedListing,
     shares,
     sent,
-    received: invites.data?.received ?? [],
+    received: receivedListing.rows ?? [],
     toast,
     notify,
     confirmation,

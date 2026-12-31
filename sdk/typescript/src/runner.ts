@@ -8,6 +8,7 @@ import {
   PROCESSING_RENEW_MS,
   ProcessingWorkerError,
   assertResultRecord,
+  expectedInputBytes,
   isOutputName,
   isRecord,
   normalizeConcurrency,
@@ -24,6 +25,7 @@ import { createHostResourceReporter } from './resources.ts'
 import type { ProcessingResourceReporter } from './resources.ts'
 import { validateRange } from './range-input.ts'
 import type { RangeReadOptions } from './range-input.ts'
+import { createScratchAdmission } from './scratch.ts'
 
 const DEFAULT_CONCURRENCY = MIN_PROCESSING_CONCURRENCY
 const DEFAULT_IDLE_POLL_MS = 2_000
@@ -46,6 +48,7 @@ export type ProcessingEngineOptions = {
   outputDir: string
   params: Record<string, unknown>
   signal: AbortSignal
+  scratchOutputBytes?: bigint
   rangeInput?: { size: number; read: (options: RangeReadOptions) => Promise<Buffer> }
 }
 
@@ -112,6 +115,8 @@ export type ProcessingRunnerOptions = ProcessingWorkerTiming & {
   tasks?: readonly ProcessingTask[]
   engines?: ProcessingEngineOverrides
   workRoot?: string
+  scratchBytes?: bigint
+  scratchOutputBytes?: bigint
   concurrency?: number
   resources?: ProcessingResourceSource
   capabilities?: ProcessingCapabilities
@@ -297,11 +302,12 @@ async function removeWorkDirectory(directory: string): Promise<void> {
   }).catch(() => undefined)
 }
 
-async function listOutputFiles(outputDir: string): Promise<string[]> {
+async function listOutputFiles(outputDir: string, budget?: bigint): Promise<string[]> {
   const entries = await readdir(outputDir, { withFileTypes: true })
   const names: string[] = []
+  let bytes = 0n
   for (const entry of entries) {
-    const info = await lstat(join(outputDir, entry.name))
+    const info = await lstat(join(outputDir, entry.name), { bigint: true })
     if (
       !entry.isFile() ||
       entry.isSymbolicLink() ||
@@ -310,6 +316,8 @@ async function listOutputFiles(outputDir: string): Promise<string[]> {
     ) {
       throw new ProcessingWorkerError('INVALID_OUTPUT')
     }
+    bytes += info.size
+    if (budget !== undefined && bytes > budget) throw new ProcessingWorkerError('INVALID_OUTPUT')
     names.push(entry.name)
   }
   names.sort((left, right) => left.localeCompare(right))
@@ -352,12 +360,13 @@ async function acquireJobSlot(
 }
 
 async function executeEngine(
-  { job, engine, paths, signal, rangeInput }: {
+  { job, engine, paths, signal, rangeInput, scratchOutputBytes }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
     rangeInput?: ProcessingEngineOptions['rangeInput']
+    scratchOutputBytes?: bigint
   },
 ): Promise<Record<string, unknown>> {
   const result = await engine.execute({
@@ -366,6 +375,7 @@ async function executeEngine(
     outputDir: paths.output,
     params: job.params,
     signal,
+    ...(scratchOutputBytes === undefined ? {} : { scratchOutputBytes }),
     ...(rangeInput === undefined ? {} : { rangeInput }),
   })
   return assertResultRecord(result)
@@ -379,12 +389,14 @@ async function runJobPhases(
     paths,
     signal,
     capabilities,
+    scratchOutputBytes,
   }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
     capabilities?: ProcessingCapabilities
+    scratchOutputBytes?: bigint
   },
 ): Promise<void> {
   let rangeInput: ProcessingEngineOptions['rangeInput']
@@ -410,9 +422,9 @@ async function runJobPhases(
     await client.downloadInput({ job, destination: paths.input, signal })
   }
   assertLease(signal)
-  const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
+  const result = await executeEngine({ job, engine, paths, signal, scratchOutputBytes, ...(rangeInput === undefined ? {} : { rangeInput }) })
   assertLease(signal)
-  const names = await listOutputFiles(paths.output)
+  const names = await listOutputFiles(paths.output, scratchOutputBytes)
   if (job.task === 'people.grouping' && names.length) throw new ProcessingWorkerError('INVALID_OUTPUT')
   await uploadOutputs(client, { job, outputDir: paths.output, names, signal })
   assertLease(signal)
@@ -470,7 +482,8 @@ async function executeJob(
     assertLease(workSignal)
     directory = await createWorkDirectory(options.workRoot)
     const paths = await prepareJobPaths(directory)
-    await runJobPhases(client, { job, engine, paths, signal: workSignal, capabilities: options.capabilities })
+    await runJobPhases(client, { job, engine, paths, signal: workSignal,
+      capabilities: options.capabilities, scratchOutputBytes: options.scratchOutputBytes })
   } catch (error) {
     if (error instanceof ProcessingWorkerError && error.code === 'LEASE_LOST') {
       leaseLost.abort()
@@ -523,6 +536,7 @@ export async function runProcessingWorker(
 ): Promise<void> {
   const { tasks, concurrency } = validateRunnerOptions(options)
   const { signal } = options
+  const admission = createScratchAdmission({ ...options, tasks, concurrency })
   const capabilities = options.capabilities ?? capabilityReport({ tasks, concurrency })
   const activeCount: ActiveCounter = { value: 0 }
   const heartbeat = heartbeatLoop(client, {
@@ -543,24 +557,43 @@ export async function runProcessingWorker(
           continue
         }
         signal.throwIfAborted()
-        const job = await client.claim(signal)
-        signal.throwIfAborted()
-        if (job === null) {
+        const reservation = await admission.reserve()
+        if (reservation === undefined) {
           await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
           continue
         }
-        activeCount.value += 1
-        const work = processProcessingJob(client, {
-          job,
-          signal,
-          options,
-        })
-          .finally(() => {
-            activeCount.value -= 1
-            active.delete(work)
+        let started = false
+        try {
+          signal.throwIfAborted()
+          const job = await client.claim(signal, reservation.inputLimit.toString())
+          signal.throwIfAborted()
+          if (job === null) {
+            await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+            continue
+          }
+          if (!reservation.useInput(expectedInputBytes(job))) {
+            await reportFailure(client, { job, signal, error: new ProcessingWorkerError('INVALID_JOB'),
+              timeoutMs: options.failTimeoutMs ?? DEFAULT_FAIL_TIMEOUT_MS })
+            await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+            continue
+          }
+          activeCount.value += 1
+          const work = processProcessingJob(client, {
+            job,
+            signal,
+            options: { ...options, scratchOutputBytes: admission.outputBytes },
           })
-          .catch(() => undefined)
-        active.add(work)
+            .finally(() => {
+              reservation.release()
+              activeCount.value -= 1
+              active.delete(work)
+            })
+            .catch(() => undefined)
+          active.add(work)
+          started = true
+        } finally {
+          if (!started) reservation.release()
+        }
       } catch {
         await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
       }

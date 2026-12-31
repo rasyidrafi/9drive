@@ -38,6 +38,7 @@ const galleryQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
   cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
   page: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+  before: z.literal('1').optional(),
   kind: z.enum(['all', 'photo', 'video']).default('all'),
   order: z.enum(['asc', 'desc', 'name', 'name-desc', 'largest', 'smallest']).default('desc'),
   'q': z.string().trim().max(MAX_SEARCH_LENGTH).optional(),
@@ -201,7 +202,7 @@ function combineConditions(conditions: Prisma.Sql[]): Prisma.Sql {
 /* WHY: Fetch one extra row instead of counting the whole library. Keep owner and active status
    first in the existing (user_id, status, gallery_at, id) index. */
 export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.Sql {
-  const descending = ['desc', 'name-desc', 'largest'].includes(query.order)
+  const descending = ['desc', 'name-desc', 'largest'].includes(query.order) !== (query.before === '1')
   /* WHY: The only interpolated identifiers are these fixed literals, chosen from the validated
      enum -- never from user input. */
   const orderDir = Prisma.raw(descending ? 'DESC' : 'ASC')
@@ -232,7 +233,7 @@ export function buildGalleryQuery(userId: string, query: GalleryQuery): Prisma.S
 }
 
 export function buildGalleryCountQuery(userId: string, query: GalleryQuery): Prisma.Sql {
-  return Prisma.sql`SELECT COUNT(*) AS total FROM files ${indexHint(query)} ${combineConditions(collectConditions({ userId, query }))}`
+  return Prisma.sql`SELECT COUNT(*) AS total FROM files ${combineConditions(collectConditions({ userId, query }))}`
 }
 
 function toGalleryFile(file: GalleryRow) {
@@ -252,29 +253,60 @@ function toGalleryFile(file: GalleryRow) {
   }
 }
 
-galleryRouter.get('/', async (req: AuthRequest, res) => {
-  const query = galleryQuerySchema.parse(req.query)
-  const userId = authenticatedUser(req).id
+type GalleryListing = { userId: string; sessionId: string; query: GalleryQuery }
 
-  res.set('Cache-Control', 'private, no-store')
-  if (query.page !== undefined) {
-    if (query.cursor !== undefined) return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_PAGINATION', message: 'Choose a page or a cursor, not both.' })
-    const [count] = await prisma.$queryRaw<{ total: bigint }[]>(buildGalleryCountQuery(userId, query))
-    const total = Number(count.total)
-    const pageNumber = Math.min(query.page, Math.max(1, Math.ceil(total / query.limit)))
-    const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page: pageNumber }))
-    const files = rows.map(toGalleryFile)
-    const thumbnailGrants = await galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, rows.map(row => row.id))
-    return res.json({ files, total, page: pageNumber, nextCursor: null, thumbnailGrants })
+async function galleryPageFiles(scope: Omit<GalleryListing, 'query'>, rows: GalleryRow[]) {
+  const thumbnailGrants = await galleryResidentGrants(scope, rows.map(row => row.id))
+  return { files: rows.map(toGalleryFile), thumbnailGrants }
+}
+
+function pageBoundaries({ rows, order, hasPrevious, hasNext }: {
+  rows: GalleryRow[]; order: GalleryQuery['order']; hasPrevious: boolean; hasNext: boolean
+}) {
+  return {
+    previousCursor: hasPrevious && rows.length > 0 ? nextCursor(rows[0], order) : null,
+    forwardCursor: hasNext && rows.length > 0 ? nextCursor(rows[rows.length - 1], order) : null,
   }
-  const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
+}
 
+async function numberedGallery({ userId, sessionId, query }: GalleryListing, requestedPage: number) {
+  const [count] = await prisma.$queryRaw<{ total: bigint }[]>(buildGalleryCountQuery(userId, query))
+  const total = Number(count.total)
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / query.limit)))
+  const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, { ...query, page }))
+  return {
+    ...await galleryPageFiles({ userId, sessionId }, rows), total, page, nextCursor: null,
+    ...pageBoundaries({ rows, order: query.order, hasPrevious: page > 1, hasNext: page * query.limit < total }),
+  }
+}
+
+async function seekGallery({ userId, sessionId, query }: GalleryListing) {
+  const rows = await prisma.$queryRaw<GalleryRow[]>(buildGalleryQuery(userId, query))
   const hasMore = rows.length > query.limit
   const page = hasMore ? rows.slice(0, query.limit) : rows
-  const files = page.map(toGalleryFile)
-  const thumbnailGrants = await galleryResidentGrants({ userId, sessionId: authenticatedUser(req).sessionId }, page.map(row => row.id))
-  return res.json({
-    files, thumbnailGrants,
-    nextCursor: hasMore ? nextCursor(page[page.length - 1], query.order) : null,
+  const before = query.before === '1'
+  if (before) page.reverse()
+  const hasCursor = query.cursor !== undefined
+  const { previousCursor, forwardCursor } = pageBoundaries({
+    rows: page, order: query.order, hasPrevious: before ? hasMore : hasCursor, hasNext: before || hasMore,
   })
+  return {
+    ...await galleryPageFiles({ userId, sessionId }, page), nextCursor: forwardCursor,
+    ...(hasCursor ? { previousCursor } : {}),
+  }
+}
+
+galleryRouter.get('/', async (req: AuthRequest, res) => {
+  const query = galleryQuerySchema.parse(req.query)
+  const { id: userId, sessionId } = authenticatedUser(req)
+
+  res.set('Cache-Control', 'private, no-store')
+  if (query.before === '1' && query.cursor === undefined) {
+    return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_PAGINATION', message: 'A cursor is required to seek backwards.' })
+  }
+  if (query.page !== undefined && query.cursor !== undefined) {
+    return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_PAGINATION', message: 'Choose a page or a cursor, not both.' })
+  }
+  const listing = { userId, sessionId, query }
+  return res.json(query.page === undefined ? await seekGallery(listing) : await numberedGallery(listing, query.page))
 })

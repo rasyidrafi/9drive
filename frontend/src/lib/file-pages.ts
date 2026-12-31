@@ -15,7 +15,7 @@ export function fileOrderForSort(sort: string | null) {
 
 type Resource = { name: string; sizeBytes?: string }
 
-// WHY: Shared and Trash return complete collections in descending event-date order.
+// WHY: Shared returns a complete collection in descending event-date order.
 export function orderResources<T>(rows: T[], { order, resource }: { order: string; resource: (row: T) => Resource | null }) {
   const sort = orders.get(order)
   if (!sort || sort === 'newest') return rows

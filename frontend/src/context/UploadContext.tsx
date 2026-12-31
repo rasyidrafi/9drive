@@ -6,7 +6,7 @@ import { createUploadPreflight, type UploadPreflightReview } from '@/modules/fil
 
 export type { UploadProgressStatus, UploadProgressFile, UploadProgressState } from '@/lib/resumable-upload'
 
-type UploadActions = Omit<ReturnType<typeof createUploadActions>, 'uploadFiles'> &
+type UploadActions = Omit<ReturnType<typeof createUploadActions>, 'uploadFiles' | 'findPendingMatch'> &
   Pick<ReturnType<typeof createUploadPreflight>, 'uploadFiles'>
 type UploadContextType = { uploadProgress: UploadProgressState } & UploadActions
 type OwnedUploadContext = UploadContextType & { owner: string | null }
@@ -39,11 +39,12 @@ export function UploadProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new Event('9drive:upload-completed'))
       }, UPLOAD_REFRESH_DELAY_MS)
     })
-    const preflight = createUploadPreflight({ queue: queue.uploadFiles, publish: setReview })
+    const { findPendingMatch, ...queueActions } = queue
+    const preflight = createUploadPreflight({ queue: queue.uploadFiles, publish: setReview, findPendingMatch })
     return {
       preflight,
       actions: {
-        ...queue,
+        ...queueActions,
         uploadFiles: preflight.uploadFiles,
         hasPendingUploads: () => preflight.hasPending() || queue.hasPendingUploads(),
         cancelAllUploads: () => {

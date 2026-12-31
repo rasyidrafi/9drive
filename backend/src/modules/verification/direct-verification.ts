@@ -1,12 +1,14 @@
 import { matchesSource, sourceHeaders, sourceTicket } from '../workers/source-ticket.js'
 import { verificationFormat } from './verification-format.js'
 import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import { transferUrl } from './direct-url.js'
+import { verificationDeadlineMs, verificationHeartbeatHeader, verificationHeartbeatMs } from './lease-policy.js'
 
 const maxClaimBytes = 32_768
 const releaseTimeoutMs = 5_000
-const verificationDeadlineMs = 3_600_000
+const renewTimeoutMs = 10_000
 const statusOk = 200
 const statusNoContent = 204
 
@@ -87,36 +89,80 @@ async function digestInput(job: Claim, signal: AbortSignal) {
   return { digest: hash.digest('hex'), detectedType: format.result() }
 }
 
+async function maintainLease({ url, token, lease, signal, stop }: {
+  url: URL; token: string; lease: string; signal: AbortSignal; stop: AbortSignal
+}) {
+  const waiting = AbortSignal.any([signal, stop])
+  for (;;) {
+    await delay(verificationHeartbeatMs, undefined, { signal: waiting }).catch(() => undefined)
+    if (waiting.aborted) return
+    const response = await fetch(url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(renewTimeoutMs)]),
+      headers: { authorization: `Bearer ${token}`, 'X-Transfer-Lease': lease },
+    })
+    await response.body?.cancel().catch(() => undefined)
+    if (response.status !== statusNoContent) throw new Error('Verification renewal failed')
+  }
+}
+
+type LeaseAttempt = { endpoint: ReturnType<typeof coordinatorUrl>; token: string; job: Claim; signal: AbortSignal }
+
+async function completeLease({ endpoint, token, job, signal }: LeaseAttempt, result: Awaited<ReturnType<typeof digestInput>>) {
+  signal.throwIfAborted()
+  const response = await fetch(endpoint('complete'), {
+    method: 'POST', redirect: 'error', signal,
+    headers: { authorization: `Bearer ${token}`, 'X-Transfer-Lease': job.lease, 'content-type': 'application/json' },
+    body: JSON.stringify(result),
+  })
+  await response.body?.cancel().catch(() => undefined)
+  signal.throwIfAborted()
+  if (response.status !== statusNoContent) throw new Error('Verification completion failed')
+}
+
+async function releaseLease({ endpoint, token, job }: LeaseAttempt) {
+  await fetch(endpoint('release'), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(releaseTimeoutMs),
+    headers: { authorization: `Bearer ${token}`, 'X-Transfer-Lease': job.lease },
+  }).then(async release => await release.body?.cancel()).catch(() => undefined)
+}
+
+async function verifyClaim(attempt: LeaseAttempt, { heartbeat, lost }: { heartbeat: boolean; lost: AbortController }) {
+  const { endpoint, token, job, signal } = attempt
+  const stop = new AbortController()
+  const renewals = heartbeat
+    ? maintainLease({ url: endpoint('renew'), token, lease: job.lease, signal, stop: stop.signal }).catch(() => lost.abort())
+    : undefined
+  try {
+    const result = await digestInput(job, signal)
+    // WHY: Let an in-flight renewal finish before sending completion for the same claim.
+    stop.abort()
+    await renewals
+    await completeLease(attempt, result)
+  } catch (error) {
+    stop.abort()
+    await renewals
+    await releaseLease(attempt)
+    throw error
+  }
+}
+
 async function verify(options: VerificationOptions): Promise<boolean> {
+  const { token } = options
   const endpoint = coordinatorUrl(options)
-  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(verificationDeadlineMs)])
+  const lost = new AbortController()
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(verificationDeadlineMs), lost.signal])
   signal.throwIfAborted()
   const response = await fetch(endpoint('claim'), {
-    method: 'POST', redirect: 'error', signal, headers: { authorization: `Bearer ${options.token}` },
+    method: 'POST', redirect: 'error', signal,
+    headers: { authorization: `Bearer ${token}`, [verificationHeartbeatHeader]: '1' },
   })
   if (response.status === statusNoContent) {
     signal.throwIfAborted()
     return false
   }
   const job = await readClaim(response, signal)
-  try {
-    const result = await digestInput(job, signal)
-    const complete = await fetch(endpoint('complete'), {
-      method: 'POST', redirect: 'error', signal,
-      headers: { authorization: `Bearer ${options.token}`, 'X-Transfer-Lease': job.lease, 'content-type': 'application/json' },
-      body: JSON.stringify(result),
-    })
-    await complete.body?.cancel().catch(() => undefined)
-    signal.throwIfAborted()
-    if (complete.status !== statusNoContent) throw new Error('Verification completion failed')
-    return true
-  } catch (error) {
-    await fetch(endpoint('release'), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(releaseTimeoutMs),
-      headers: { authorization: `Bearer ${options.token}`, 'X-Transfer-Lease': job.lease },
-    }).then(async release => await release.body?.cancel()).catch(() => undefined)
-    throw error
-  }
+  await verifyClaim({ endpoint, token, job, signal }, { heartbeat: response.headers.get(verificationHeartbeatHeader) === '1', lost })
+  return true
 }
 
 export async function runVerification(options: VerificationOptions): Promise<boolean> {

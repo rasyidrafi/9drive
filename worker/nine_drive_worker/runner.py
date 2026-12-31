@@ -1,5 +1,6 @@
 """Single-slot image worker loop with background lease renewal."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 import importlib
 import math
@@ -15,11 +16,14 @@ from .aggregation import aggregate
 from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, TransportError, WorkerError,
                      completion_envelope, encode_json)
 from .faces import MAX_FRAME_CANDIDATES, QUALITY_FIELDS
+from .host_budget import LeaseLost, host_slot
+from .inference_process import ADMISSION_SECONDS, InferenceProcess, WorkTimeout
 from .input_policy import empty_result, should_skip_frame
 from .profiles import frame_limit, job_profile, is_adaptive_face
 
 HEARTBEAT_INTERVAL = 60
 RENEW_INTERVAL = 30
+MAX_LOCAL_LEASE_SECONDS = 25 * 60
 UNIT_NORM_TOLERANCE = 0.001
 
 
@@ -313,6 +317,7 @@ class LeaseKeeper:
         self.client = client
         self.lease = lease
         self.expires = lease.expires
+        self._renew_until = time.monotonic() + MAX_LOCAL_LEASE_SECONDS
         self._end = Event()
         self._lost = Event()
         self._thread = Thread(target=self._maintain, name="lease-keeper", daemon=True)
@@ -326,13 +331,15 @@ class LeaseKeeper:
 
     @property
     def lost(self):
-        return self._lost.is_set() or self.expires <= time.monotonic()
+        return self._lost.is_set() or min(self.expires, self._renew_until) <= time.monotonic()
 
     def _maintain(self):
         heartbeat_due = time.monotonic() + HEARTBEAT_INTERVAL
         delay = RENEW_INTERVAL
         while not self.lost:
-            if self._end.wait(min(delay, max(1, self.expires - time.monotonic() - 40))) or self.lost:
+            now = time.monotonic()
+            if (self._end.wait(min(delay, max(1, self.expires - now - 40), max(0, self._renew_until - now)))
+                    or self.lost):
                 return
             try:
                 self.expires = self.client.renew(self.lease)
@@ -554,8 +561,6 @@ def _check_completion_size(result, job=None, frame_count=None):
 
 
 def process_job(client, lease, plugin):
-    from .host_budget import LeaseLost, host_slot
-
     keeper = LeaseKeeper(client, lease)
     keeper.start()
     try:
@@ -575,11 +580,11 @@ def process_job(client, lease, plugin):
             return "lease lost"
         try:
             job = _with_taxonomy(client, lease.job)
-            with host_slot(job.task, lost=lambda: keeper.lost):
-                result = _infer_frames(frames, job, plugin)
-                result, _ = _budget_completion_size(result, job, len(frames))
+            result = _run_inference(frames, job, plugin, lost=lambda: keeper.lost)
         except LeaseLost:
             return "lease lost"
+        except WorkTimeout:
+            return _report_failure(client, lease, keeper, "TEMPORARY")
         except PluginError as error:
             code = getattr(error, "code", None)
             if type(code) is not str or code not in (
@@ -613,6 +618,25 @@ def process_job(client, lease, plugin):
         raise
     finally:
         keeper.stop()
+
+
+def _run_inference(frames, job, plugin, lost):
+    deadline = time.monotonic() + ADMISSION_SECONDS
+
+    def check_inline_admission():
+        if lost():
+            raise LeaseLost()
+        if time.monotonic() >= deadline:
+            raise WorkTimeout()
+
+    managed = isinstance(plugin, InferenceProcess)
+    lane = plugin.admit(lost) if managed else nullcontext(check_inline_admission)
+    with lane as check_admission:
+        with host_slot(job.task, lost=check_admission):
+            check_admission()
+            if managed:
+                return plugin.infer(frames, job, lost)
+            return _check_completion_size(_infer_frames(frames, job, plugin), job, len(frames))
 
 
 def run(client, plugin, once):

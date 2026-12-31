@@ -19,25 +19,23 @@ export function authenticatedUser(req: AuthRequest) {
 type AuthArgs = [AuthRequest, Response, NextFunction]
 
 export const requireAuth = requestCallback(async ([req, res, next]: AuthArgs) => {
+  const header = req.header('Authorization')
+  if (!header?.startsWith(BEARER_PREFIX))
+    return res.status(HTTP.UNAUTHORIZED).json({ code: 'AUTH_REQUIRED', message: 'Bearer token required.' })
+  let payload: ReturnType<typeof verifyAccessToken>
   try {
-    const header = req.header('Authorization')
-    if (!header?.startsWith(BEARER_PREFIX))
-      return res
-        .status(HTTP.UNAUTHORIZED)
-        .json({ code: 'AUTH_REQUIRED', message: 'Bearer token required.' })
-    const payload = verifyAccessToken(header.slice(BEARER_PREFIX.length))
-    const session = await prisma.userSession.findUnique({ where: { id: payload.sid } })
-    if (!session || session.revokedAt || session.expiresAt < new Date())
-      return res
-        .status(HTTP.UNAUTHORIZED)
-        .json({ code: 'AUTH_SESSION_EXPIRED', message: 'Session expired.' })
-    req.user = { id: payload.sub, sessionId: payload.sid }
-    return next()
+    payload = verifyAccessToken(header.slice(BEARER_PREFIX.length))
   } catch {
     return res
       .status(HTTP.UNAUTHORIZED)
       .json({ code: 'AUTH_INVALID_TOKEN', message: 'Invalid token.' })
   }
+  const session = await prisma.userSession.findUnique({ where: { id: payload.sid, userId: payload.sub },
+    select: { expiresAt: true, revokedAt: true } })
+  if (!session || session.revokedAt || session.expiresAt <= new Date())
+    return res.status(HTTP.UNAUTHORIZED).json({ code: 'AUTH_SESSION_EXPIRED', message: 'Session expired.' })
+  req.user = { id: payload.sub, sessionId: payload.sid }
+  return next()
 })
 
 // WHY: Use after requireAuth. Instance-wide settings and maintenance actions are admin-only.

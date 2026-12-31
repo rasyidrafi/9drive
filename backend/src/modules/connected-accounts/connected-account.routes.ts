@@ -10,7 +10,8 @@ import { HttpError } from '../../utils/http-error.js'
 import { googleCallbackQuerySchema, googleScopes, handleGoogleCallback, OAUTH_STATE_TTL_MS } from '../google/oauth-callback.js'
 import { createOAuthClient, syncGoogleQuota } from '../google/google.service.js'
 import { getGlobalGoogleConfig } from '../google/google-config.js'
-import { measureS3Quota, probeS3Etag, syncS3Quota, testS3Connection } from '../s3/s3.service.js'
+import { queueQuotaAudit, requestQuotaRefresh } from '../s3/quota-holds.js'
+import { probeS3Etag, testS3Connection } from '../s3/s3.service.js'
 
 export const connectedAccountRouter = Router()
 
@@ -51,11 +52,6 @@ function serializeAccount({ storageAccount, ...account }: Prisma.ConnectedAccoun
   return { ...account, storageAccount: storageAccount ? serializeQuota(storageAccount) : null }
 }
 
-async function syncQuotaForAccount(account: { id: string; provider: string }) {
-  if (account.provider === 's3') return await syncS3Quota(account.id)
-  return await syncGoogleQuota(account.id)
-}
-
 function findConnectedAccounts(userId: string) {
   return prisma.connectedAccount.findMany({ where: { userId, status: 'connected' }, select: publicAccountSelect, orderBy: { createdAt: 'desc' } })
 }
@@ -63,8 +59,8 @@ function findConnectedAccounts(userId: string) {
 connectedAccountRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
   const userId = authenticatedUser(req).id
   const accounts = await findConnectedAccounts(userId)
-  const missingQuota = accounts.filter((account) => !(account.storageAccount?.lastSyncedAt instanceof Date))
-  for (const account of missingQuota) await syncQuotaForAccount(account).catch(() => undefined)
+  const missingQuota = accounts.filter((account) => account.provider !== 's3' && !(account.storageAccount?.lastSyncedAt instanceof Date))
+  for (const account of missingQuota) await syncGoogleQuota(account.id).catch(() => undefined)
   const syncedAccounts = missingQuota.length > 0 ? await findConnectedAccounts(userId) : accounts
   res.json({ accounts: syncedAccounts.map(serializeAccount) })
 })
@@ -98,21 +94,19 @@ function buildS3Connect(body: z.infer<typeof s3ConnectSchema>) {
   return { config, providerAccountId }
 }
 
-// WHY: Both probes must succeed before replacing an existing account's credentials, so a failed check never overwrites working credentials with unusable ones.
-// WHY: The ETag probe writes one tiny object; its failure (for example read-only credentials) leaves the mode at auto instead of blocking the connect.
+// WHY: Check credentials before replacing them; a failed ETag probe leaves the mode at auto.
 async function probeS3(config: ReturnType<typeof buildS3Connect>['config']) {
   try {
     await testS3Connection(config)
-    const quota = await measureS3Quota(config)
     const probed = await probeS3Etag(config).catch(() => null)
-    return { quota, probedMode: probed?.etagMode ?? null, probedAt: probed?.etagProbeAt ?? null }
+    return { probedMode: probed?.etagMode ?? null, probedAt: probed?.etagProbeAt ?? null }
   } catch {
     throw badRequest('S3_CONNECTION_FAILED', 'Could not connect to the S3 bucket. Check the endpoint, bucket, region and credentials.')
   }
 }
 
-async function persistS3Account(input: { body: z.infer<typeof s3ConnectSchema>; config: ReturnType<typeof buildS3Connect>['config']; providerAccountId: string; quota: Awaited<ReturnType<typeof measureS3Quota>>; userId: string }) {
-  const { body, config, providerAccountId, quota, userId } = input
+async function persistS3Account(input: { body: z.infer<typeof s3ConnectSchema>; config: ReturnType<typeof buildS3Connect>['config']; providerAccountId: string; userId: string }) {
+  const { body, config, providerAccountId, userId } = input
   // WHY: S3 uses its own storage config, not an OAuth provider config.
   const accountData = {
     providerConfigId: null, email: `${body.bucket} (S3)`, displayName: body.name,
@@ -120,12 +114,21 @@ async function persistS3Account(input: { body: z.infer<typeof s3ConnectSchema>; 
     scopes: [], status: 'connected', lastError: null,
   }
   const configCreate = { userId, ...config }
-  // WHY: A nested write commits the account, its replacement credentials, and quota together.
-  return await prisma.connectedAccount.upsert({
-    where: { userId_provider_providerAccountId: { userId, provider: 's3', providerAccountId } },
-    create: { ...accountData, userId, provider: 's3', providerAccountId, s3StorageConfig: { create: configCreate }, storageAccount: { create: quota } },
-    update: { ...accountData, s3StorageConfig: { upsert: { create: configCreate, update: config } }, storageAccount: { upsert: { create: quota, update: quota } } },
-    select: publicAccountSelect,
+  const audit = { totalBytes: config.quotaBytes, availableBytes: null, lastSyncedAt: null }
+  return await prisma.$transaction(async tx => {
+    // WHY: Existing accounts use the same first lock for reconnect and admission.
+    await tx.$queryRaw`SELECT s.id FROM storage_accounts s
+      JOIN connected_accounts a ON a.id = s.connected_account_id
+      WHERE a.user_id = ${userId} AND a.provider = 's3' AND a.provider_account_id = ${providerAccountId}
+      FOR UPDATE OF s`
+    const account = await tx.connectedAccount.upsert({
+      where: { userId_provider_providerAccountId: { userId, provider: 's3', providerAccountId } },
+      create: { ...accountData, userId, provider: 's3', providerAccountId, s3StorageConfig: { create: configCreate }, storageAccount: { create: audit } },
+      update: { ...accountData, s3StorageConfig: { upsert: { create: configCreate, update: config } }, storageAccount: { upsert: { create: audit, update: audit } } },
+      select: publicAccountSelect,
+    })
+    await requestQuotaRefresh(tx, account.id)
+    return account
   })
 }
 
@@ -133,10 +136,10 @@ connectedAccountRouter.post('/s3', requireAuth, async (req: AuthRequest, res) =>
   const body = s3ConnectSchema.parse(req.body)
   const userId = authenticatedUser(req).id
   const connect = buildS3Connect(body)
-  const { quota, probedMode, probedAt } = await probeS3(connect.config)
+  const { probedMode, probedAt } = await probeS3(connect.config)
   const override = body.etagMode !== undefined && body.etagMode !== 'auto' ? body.etagMode : undefined
   const config = { ...connect.config, etagMode: override ?? probedMode ?? 'auto', etagProbeAt: probedAt }
-  const account = await persistS3Account({ body, config, providerAccountId: connect.providerAccountId, quota, userId })
+  const account = await persistS3Account({ body, config, providerAccountId: connect.providerAccountId, userId })
   res.status(HTTP.CREATED).json({ account: serializeAccount(account) })
 })
 
@@ -163,8 +166,16 @@ connectedAccountRouter.get('/google/callback', async (req: AuthRequest, res) => 
 
 connectedAccountRouter.post('/:id/sync-quota', requireAuth, async (req: AuthRequest, res) => {
   const accountId = String(req.params.id)
-  const account = await prisma.connectedAccount.findFirstOrThrow({ where: { id: accountId, userId: authenticatedUser(req).id } })
-  const quota = await syncQuotaForAccount(account)
+  const account = await prisma.connectedAccount.findFirstOrThrow({
+    where: { id: accountId, userId: authenticatedUser(req).id, status: 'connected' },
+    select: { provider: true, storageAccount: true },
+  })
+  if (account.provider === 's3') {
+    await queueQuotaAudit(prisma, accountId)
+    res.status(HTTP.ACCEPTED).json({ quota: account.storageAccount ? serializeQuota(account.storageAccount) : null, auditQueued: true })
+    return
+  }
+  const quota = await syncGoogleQuota(accountId)
   res.json({ quota: serializeQuota(quota) })
 })
 

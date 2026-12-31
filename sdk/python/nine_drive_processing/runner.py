@@ -28,6 +28,7 @@ from .client import (
     _is_int,
     range_source_size,
 )
+from .scratch import ScratchAdmission
 
 HEARTBEAT_SECONDS = 15
 RENEW_SECONDS = 40
@@ -202,7 +203,9 @@ class JobContext:
         self.input_path = None if range_input is not None or lease.job.task == "people.grouping" else directory / "input"
         self.input_bytes = lease.job.input_bytes
         self.range_input = range_input
+        self.scratch_output_bytes = lease._spool_limit
         self._uploaded: list[str] = []
+        self._upload_lock = threading.Lock()
 
     @property
     def uploaded_outputs(self) -> tuple[str, ...]:
@@ -252,31 +255,21 @@ class JobContext:
         content_type: str = "application/octet-stream",
         timeout: float | None = None,
     ) -> None:
-        self.raise_if_cancelled()
-        try:
-            if timeout is None:
+        # Admission reserves space for one spool per job.
+        with self._upload_lock:
+            self.raise_if_cancelled()
+            try:
                 self._client.upload_output(
-                    self._lease,
-                    name,
-                    source,
-                    content_length=content_length,
-                    content_type=content_type,
+                    self._lease, name, source,
+                    content_length=content_length, content_type=content_type,
+                    **({} if timeout is None else {"timeout": timeout}),
                 )
-            else:
-                self._client.upload_output(
-                    self._lease,
-                    name,
-                    source,
-                    content_length=content_length,
-                    content_type=content_type,
-                    timeout=timeout,
-                )
-        except WorkerError as error:
-            if _is_lease_lost(error):
-                self._keeper.mark_lost()
-                raise JobCancelled() from None
-            raise
-        self._uploaded.append(name)
+            except WorkerError as error:
+                if _is_lease_lost(error):
+                    self._keeper.mark_lost()
+                    raise JobCancelled() from None
+                raise
+            self._uploaded.append(name)
 
 
 def _report_failure(
@@ -292,6 +285,8 @@ def _report_failure(
     try:
         client.fail(lease)
     except WorkerError as error:
+        if cancel_event.is_set():
+            return "cancelled"
         if _is_lease_lost(error):
             keeper.mark_lost()
             return "lease lost"
@@ -316,6 +311,8 @@ def _complete_result(
             client.complete(lease, result)
             return "job completed"
         except WorkerError as error:
+            if cancel_event.is_set():
+                return "cancelled"
             if _is_lease_lost(error):
                 keeper.mark_lost()
                 return "lease lost"
@@ -334,6 +331,7 @@ def process_job(
     cancel_event: threading.Event | None = None,
     keeper: LeaseKeeper | None = None,
     workspace_root: str | None = None,
+    scratch_output_bytes: int | None = None,
     chunk_size: int = CHUNK_SIZE,
     allow_range_input: bool = False,
 ) -> str:
@@ -341,6 +339,8 @@ def process_job(
     cancel = cancel_event if cancel_event is not None else threading.Event()
     lease_keeper = keeper if keeper is not None else LeaseKeeper(client, lease)
     directory: Path | None = None
+    finished = threading.Event()
+    lease._run_cancelled = lambda: cancel.is_set() or finished.is_set()
     lease_keeper.start()
     try:
         if cancel.is_set():
@@ -349,6 +349,8 @@ def process_job(
             return "lease lost"
         try:
             directory = Path(tempfile.mkdtemp(prefix="9drive-processing-", dir=workspace_root))
+            lease._workspace = directory
+            lease._spool_limit = scratch_output_bytes
         except OSError:
             return _report_failure(client, lease, lease_keeper, cancel)
         range_input = None
@@ -362,7 +364,7 @@ def process_job(
         except WorkerError as error:
             if _is_lease_lost(error):
                 lease_keeper.mark_lost()
-                return "lease lost"
+                return "cancelled" if cancel.is_set() else "lease lost"
             if cancel.is_set():
                 return "cancelled"
             return _report_failure(client, lease, lease_keeper, cancel)
@@ -391,9 +393,14 @@ def process_job(
             return "lease lost"
         return _complete_result(client, lease, lease_keeper, cancel, result)
     finally:
+        # Wake any outstanding lease I/O before removing files and releasing capacity.
+        finished.set()
         lease_keeper.stop()
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
+        lease._run_cancelled = None
+        lease._workspace = None
+        lease._spool_limit = None
 
 
 class ProcessingWorker:
@@ -409,6 +416,8 @@ class ProcessingWorker:
         resources: object = None,
         capabilities: object = None,
         workspace_root: str | os.PathLike[str] | None = None,
+        scratch_bytes: int | None = None,
+        scratch_output_bytes: int | None = None,
         poll_interval: float | None = None,
         shutdown_timeout: float | None = None,
         heartbeat_interval: float | None = None,
@@ -449,6 +458,7 @@ class ProcessingWorker:
         if "capabilities" in self.heartbeat_body:
             self._heartbeat_extras["capabilities"] = self.heartbeat_body["capabilities"]
         self.workspace_root = None if workspace_root is None else os.fspath(workspace_root)
+        self._scratch = ScratchAdmission(self.workspace_root, self.concurrency, self.tasks, scratch_bytes, scratch_output_bytes)
         self.poll_interval = (
             POLL_SECONDS if poll_interval is None else _validate_interval(poll_interval, "poll_interval")
         )
@@ -467,7 +477,7 @@ class ProcessingWorker:
             if renew_interval is None
             else _validate_interval(renew_interval, "renew_interval")
         )
-        self._active: dict[str, tuple[threading.Event, LeaseKeeper]] = {}
+        self._active: dict[int, tuple[threading.Event, LeaseKeeper]] = {}
         self._active_lock = threading.Lock()
         self._fatal: WorkerError | None = None
 
@@ -493,7 +503,7 @@ class ProcessingWorker:
             except WorkerError:
                 delay = min(ERROR_BACKOFF_SECONDS, self.heartbeat_interval)
 
-    def _run_job(self, lease: Lease) -> str:
+    def _run_job(self, lease: Lease, stop_event: threading.Event | None = None) -> str:
         handler = self.handlers.get(lease.job.task)
         if handler is None:
             try:
@@ -504,7 +514,9 @@ class ProcessingWorker:
         cancel_event = threading.Event()
         keeper = LeaseKeeper(self.client, lease, interval=self.renew_interval)
         with self._active_lock:
-            self._active[lease.job.id] = (cancel_event, keeper)
+            if stop_event is not None and stop_event.is_set():
+                return "cancelled"
+            self._active[id(keeper)] = (cancel_event, keeper)
         try:
             return process_job(
                 self.client,
@@ -513,17 +525,35 @@ class ProcessingWorker:
                 cancel_event=cancel_event,
                 keeper=keeper,
                 workspace_root=self.workspace_root,
+                scratch_output_bytes=self._scratch.output_budget,
                 allow_range_input=self.allow_range_input,
             )
         finally:
             with self._active_lock:
-                self._active.pop(lease.job.id, None)
+                self._active.pop(id(keeper), None)
+
+    def _claim_and_run(self, stop_event: threading.Event | None = None) -> str | None:
+        reservation = self._scratch.reserve()
+        if reservation is None:
+            return None
+        try:
+            if stop_event is not None and stop_event.is_set():
+                return None
+            lease = self.client.claim(max_input_bytes=str(reservation.input_limit))
+            if lease is None or (stop_event is not None and stop_event.is_set()):
+                return None
+            if not reservation.use_input(lease.job.input_bytes):
+                self.client.fail(lease)
+                return "job failed"
+            return self._run_job(lease, stop_event)
+        finally:
+            reservation.release()
 
     def _slot_loop(self, stop_event: threading.Event) -> None:
         backoff = 1.0
         while not stop_event.is_set():
             try:
-                lease = self.client.claim()
+                outcome = self._claim_and_run(stop_event)
             except WorkerError as error:
                 if isinstance(error, ApiError) and error.status in (401, 403):
                     self._fatal = error
@@ -537,22 +567,15 @@ class ProcessingWorker:
                     return
                 backoff = min(MAX_BACKOFF_SECONDS, backoff * 2)
                 continue
-            if stop_event.is_set():
-                return
-            if lease is None:
-                backoff = 1.0
+            backoff = 1.0
+            if outcome is None:
                 if stop_event.wait(self.poll_interval):
                     return
-                continue
-            backoff = 1.0
-            self._run_job(lease)
 
     def run_once(self) -> int:
         self._send_heartbeat()
-        lease = self.client.claim()
-        if lease is None:
-            return 0
-        return 0 if self._run_job(lease) == "job completed" else 1
+        outcome = self._claim_and_run()
+        return 0 if outcome is None or outcome == "job completed" else 1
 
     def run(
         self,
@@ -611,9 +634,9 @@ class ProcessingWorker:
                 for cancel_event, keeper in active:
                     cancel_event.set()
                     keeper.mark_lost()
-                    keeper.stop()
+                cancelled_deadline = time.monotonic() + 1.0
                 for thread in slots:
-                    thread.join(timeout=1.0)
+                    thread.join(timeout=max(0.0, cancelled_deadline - time.monotonic()))
             if heartbeat_thread is not None:
                 heartbeat_thread.join(timeout=1.0)
             for sig, handler in old_handlers.items():

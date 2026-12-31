@@ -4,7 +4,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { UPLOAD_LEASE_MS } from './upload-state.js'
 
-export type Manifest = { key: string; etags: string[]; checksums: string[]; unreported?: true }
+export type Manifest = { key: string; etags: string[]; checksums: string[]; unreported?: true; requestFingerprint?: string }
 export type S3Progress = { status: 'uploading' | 'completed'; offset: string; partSize?: number }
 export type LockedSession = UploadSession & { s3UpdatedAt: Date }
 
@@ -72,6 +72,13 @@ export function progress(session: UploadSession): S3Progress {
     : { status: 'uploading', offset: String(session.s3Offset), partSize: partSizeOf(session) }
 }
 
+export function initReceipt({ s3Parts }: Pick<UploadSession, 's3Parts'>) {
+  if (s3Parts === null || typeof s3Parts !== 'object' || Array.isArray(s3Parts)) return undefined
+  return typeof s3Parts.requestFingerprint === 'string'
+    ? { requestFingerprint: s3Parts.requestFingerprint }
+    : undefined
+}
+
 export function manifestOf(session: UploadSession): Manifest {
   const manifest = session.s3Parts
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest))
@@ -85,7 +92,7 @@ export function manifestOf(session: UploadSession): Manifest {
     !validChecksums(checksums, etags.length)
   )
     throw expiredError()
-  return { key, etags, checksums, ...(manifest.unreported === true && { unreported: true }) }
+  return { key, etags, checksums, ...initReceipt(session), ...(manifest.unreported === true && { unreported: true }) }
 }
 
 function validChecksums(value: unknown, count: number): value is string[] {
@@ -96,15 +103,41 @@ export function hasFinalPart(session: UploadSession, manifest: Manifest) {
   return BigInt(manifest.etags.length) * BigInt(partSizeOf(session)) >= session.sizeBytes
 }
 
-export async function claim(session: UploadSession, { allowCancelPending = false } = {}) {
-  if (isFreshBusy(session) || !['s3_multipart', 's3_busy'].includes(session.status)) return null
-  if (!allowCancelPending && session.cancelRequestedAt) return null
+export function isActiveMultipart(session: UploadSession) {
+  return session.status === 's3_multipart' || session.status === 's3_busy'
+}
+
+function canClaim(session: UploadSession, cancel: boolean) {
+  return isActiveMultipart(session) && !isFreshBusy(session) &&
+    (cancel || (session.cancelRequestedAt === null && hasUploadId(session.s3UploadId)))
+}
+
+export async function claim(session: UploadSession, { cancel = false } = {}) {
+  if (!canClaim(session, cancel)) return null
   const token = nextTimestamp(session.s3UpdatedAt)
+  // WHY: On a crash or ambiguous abort, the cancellation worker must retry after the lease, not after full expiry.
+  const cancelRequestedAt = cancel ? (session.cancelRequestedAt ?? token) : null
   const { count } = await prisma.uploadSession.updateMany({
     where: { ...snapshot(session), cancelRequestedAt: session.cancelRequestedAt ?? null },
-    data: { status: 's3_busy', s3UpdatedAt: token },
+    data: { status: 's3_busy', s3UpdatedAt: token, cancelRequestedAt },
   })
-  return count ? { ...session, status: 's3_busy', s3UpdatedAt: token } : null
+  return count ? { ...session, status: 's3_busy', s3UpdatedAt: token, cancelRequestedAt } : null
+}
+
+export async function retireMultipartSession(session: UploadSession, { retainRequest = true } = {}) {
+  const where = { ...snapshot(session), cancelRequestedAt: session.cancelRequestedAt }
+  const receipt = retainRequest ? initReceipt(session) : undefined
+  if (!receipt) return await prisma.uploadSession.deleteMany({ where })
+  return await prisma.uploadSession.updateMany({
+    where,
+    data: {
+      status: 'canceled',
+      cancelRequestedAt: null,
+      s3UpdatedAt: nextTimestamp(session.s3UpdatedAt),
+      s3UploadId: null,
+      s3Parts: receipt,
+    },
+  })
 }
 
 export async function release(

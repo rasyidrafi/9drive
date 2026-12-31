@@ -75,7 +75,9 @@ test('refresh retries the same acknowledgement without resending the part to sto
   mockDirectFetch((url, options) => {
     const path = pathOf(url)
     if (path.endsWith('/init')) {
-      assert.deepEqual(JSON.parse(options.body), {
+      const { requestId, ...body } = JSON.parse(options.body)
+      assert.match(requestId, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/)
+      assert.deepEqual(body, {
         fileName: file.name, mimeType: 'image/avif', sizeBytes: String(file.size), folderId: 'folder', targetAccountId: 'storage',
         ...fileIdentities.get(file),
       })
@@ -312,6 +314,39 @@ test('uploads append with stable indexes, bounded concurrency, queued cancel and
   assert.equal(upload.progress.status, 'partial')
 })
 
+test('rapid byte samples coalesce without mutating published file or batch snapshots', async () => {
+  jest.useFakeTimers()
+  onTestFinished(() => jest.useRealTimers())
+  const upload = setup()
+  const thirdPart = deferred()
+  const release = deferred()
+  mockDirectFetch((url, options) => {
+    if (pathOf(url).endsWith('/init')) return init('coalesced', 's3', 2)
+    const { offset } = JSON.parse(options.body)
+    return offset < 4 ? uploading(offset + 2) : complete()
+  }, async (_options, { offset }) => {
+    if (offset === 4) {
+      thirdPart.resolve()
+      await release.promise
+    }
+    return new Response(null, { status: 200 })
+  })
+  const work = upload.uploadFiles(uploadOptions([testFile(['abcdef'], 'x')]))
+  await thirdPart.promise
+  const previous = upload.progress
+  const publications = upload.snapshots.length
+  assert.equal(previous.percent, 0)
+  await jest.advanceTimersByTimeAsync(125)
+  assert.equal(upload.snapshots.length, publications + 1)
+  assert.equal(upload.progress.percent, 67)
+  assert.equal(upload.progress.files[0].percent, 67)
+  assert.equal(previous.percent, 0)
+  assert.equal(previous.files[0].percent, 0)
+  release.resolve()
+  await work
+  assert.equal(upload.progress.percent, 100)
+})
+
 test('cancel during init drains its response and deletes the newly created session', async () => {
   const upload = setup()
   const gate = deferred()
@@ -334,7 +369,7 @@ test('cancel during init drains its response and deletes the newly created sessi
 test('cancel interrupts transient backoff without starting another init', async () => {
   const upload = setup()
   let inits = 0
-  mockDirectFetch(() => { inits++; return rejected(503) })
+  mockDirectFetch(() => { inits++; return rejected(429) })
   const work = upload.uploadFiles(uploadOptions([testFile(['x'], 'x')]))
   await until(() => upload.progress.files[0].status === 'retrying')
   await upload.cancelUpload(0)
@@ -353,6 +388,60 @@ test('transient retries are bounded and never run earlier than a long Retry-Afte
   await upload.uploadFiles(uploadOptions([testFile(['x'], 'x')]))
   assert.equal(inits, 1)
   assert.equal(upload.progress.status, 'error')
+})
+
+test('automatic and manual retries reuse the init key, and keyed replays reconcile even a final offset', async () => {
+  const upload = setup()
+  const inits = []
+  const calls = []
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    calls.push(path)
+    if (path.endsWith('/init')) {
+      inits.push(JSON.parse(options.body))
+      if (inits.length === 1) return Response.json({ code: 'UPLOAD_SESSION_BUSY' }, { status: 409 })
+      if (inits.length === 2) return Response.json({}, { status: 503, headers: { 'Retry-After': '60' } })
+      return Response.json({ sessionId: 'replayed', provider: 's3', partSize: 4, offset: 6 })
+    }
+    assert.equal(path, '/uploads/resumable/status/replayed')
+    return complete()
+  }, () => assert.fail('A completed replay must not send a PUT'))
+  await upload.uploadFiles(uploadOptions([testFile(['abcdef'], 'x')]))
+  assert.equal(upload.progress.status, 'error')
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.status, 'done')
+  assert.deepEqual(inits, [inits[0], inits[0], inits[0]])
+  assert.deepEqual(calls, [...Array(3).fill('/uploads/resumable/init'), '/uploads/resumable/status/replayed'])
+})
+
+test('canceling an uncertain init uses keyed cleanup and cannot treat a missing request as canceled', async () => {
+  jest.useFakeTimers()
+  onTestFinished(() => jest.useRealTimers())
+  const upload = setup()
+  let key, initSignal
+  let deletes = 0
+  mockDirectFetch((url, options) => {
+    const path = pathOf(url)
+    if (path.endsWith('/init')) {
+      key = JSON.parse(options.body).requestId
+      initSignal = options.signal
+      return new Promise(() => {})
+    }
+    assert.equal(path, `/uploads/resumable/request/${key}`)
+    assert.equal(options.method, 'DELETE')
+    return ++deletes === 1 ? Response.json({ code: 'UPLOAD_REQUEST_NOT_FOUND' }, { status: 404 }) : canceled()
+  })
+  const work = upload.uploadFiles(uploadOptions([testFile(['x'], 'x')]))
+  await upload.cancelUpload(0)
+  assert.equal(initSignal.aborted, false) // Init drains before keyed cleanup.
+  assert.equal(deletes, 0)
+  await jest.advanceTimersByTimeAsync(60_000)
+  await work
+  assert.equal(initSignal.aborted, true)
+  assert.equal(upload.progress.files[0].status, 'cancel_failed')
+  await upload.retryFailedUpload(0)
+  assert.equal(upload.progress.files[0].status, 'canceled')
+  assert.equal(deletes, 2)
 })
 
 test('active cancellation aborts the request and retries a busy DELETE', async () => {

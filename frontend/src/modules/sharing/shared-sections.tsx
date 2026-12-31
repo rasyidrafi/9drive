@@ -160,46 +160,74 @@ export function PublicLinks({
   )
 }
 
-export function ReceivedInvites({ listing, invites, action }: { listing: Listing; invites: Invite[]; action?: ReactNode }) {
-  if (!listing.pending && !Boolean(listing.error) && invites.length === 0) return null
-  return (
-    <SharedSection
-      id="shared-with-you"
-      title="Shared with you"
-      action={action}
-    >
-      <SharedListing listing={listing} label="invitations" icon={Users}>
-        <ul>
-          {invites.map((invite) => (
-            <InviteRow key={invite.id} invite={invite} />
-          ))}
-        </ul>
-      </SharedListing>
-    </SharedSection>
-  )
+type InviteListing = Listing & {
+  page: number
+  goPrevious: (() => void) | undefined
+  goNext: (() => void) | undefined
 }
 
-export function SentInvites({
+export function showInviteSection(listing: InviteListing, count: number) {
+  return listing.pending || Boolean(listing.error) || Boolean(listing.goPrevious) || Boolean(listing.goNext) || count > 0
+}
+
+export function InviteSection({
+  direction,
+  listing,
   invites,
   onRevoke,
   action,
 }: {
+  direction: 'received' | 'sent'
+  listing: InviteListing
   invites: Invite[]
-  onRevoke: (invite: Invite) => void
+  onRevoke?: (invite: Invite) => void
   action?: ReactNode
 }) {
-  if (invites.length === 0) return null
+  if (!showInviteSection(listing, invites.length)) return null
+  const isSent = direction === 'sent'
+  const id = isSent ? 'shared-invited' : 'shared-with-you'
   return (
     <SharedSection
-      id="shared-invited"
-      title="Invitations you sent"
+      id={id}
+      title={isSent ? 'Invitations you sent' : 'Shared with you'}
       action={action}
     >
-      <ul>
-        {invites.map((invite) => (
-          <InviteRow key={invite.id} invite={invite} onRevoke={() => onRevoke(invite)} />
-        ))}
-      </ul>
+      <SharedListing listing={listing} label={`${direction} invitations`} icon={Users}>
+        {invites.length > 0 ? (
+          <ul>
+            {invites.map((invite) => (
+              <InviteRow key={invite.id} invite={invite} onRevoke={onRevoke && (() => onRevoke(invite))} />
+            ))}
+          </ul>
+        ) : <ResourceNotice>No invitations on this page.</ResourceNotice>}
+      </SharedListing>
+      <InvitePageNavigation headingId={id} direction={direction} listing={listing} />
     </SharedSection>
+  )
+}
+
+function InvitePageNavigation({ headingId, direction, listing }: {
+  headingId: string
+  direction: 'received' | 'sent'
+  listing: InviteListing
+}) {
+  const { goNext, goPrevious, page } = listing
+  if (goPrevious === undefined && goNext === undefined) return null
+
+  function navigate(move: () => void) {
+    document.getElementById(headingId)?.focus()
+    move()
+  }
+
+  return (
+    <nav aria-label={`${direction} invitation pages`} className="flex flex-wrap items-center gap-2 p-3">
+      <Button type="button" variant="outline" size="sm" disabled={!goPrevious} onClick={() => goPrevious && navigate(goPrevious)}>
+        Previous page
+      </Button>
+      <span aria-live="polite" className="text-sm text-dim">Page {page} · Sorting applies to this page</span>
+      <Button type="button" variant="outline" size="sm" disabled={!goNext} onClick={() => goNext && navigate(goNext)}>
+        Next page
+      </Button>
+    </nav>
   )
 }

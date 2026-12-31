@@ -137,18 +137,25 @@ function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) 
     ...(mp4 ? [] : ['-enc_time_base:v', '1:1000']), ...encoderArgs(settings), ...rateArgs(settings.encoder), ...h264Keyframes(settings.encoder), '-threads:v', String(settings.threads), ...mux]
 }
 
-export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress, onRemux }: CompressionEngineOptions & { settings: VideoSettings }) {
-  const view = await decodeView(source, { signal, onRemux })
-  const original = await movie(view, signal)
-  onProgress?.(undefined)
+function encodeOptions({ original, maxBytes, signal, output, settings, onProgress }:
+  Omit<CompressionEngineOptions, 'onRemux'> & { original: Movie; maxBytes: bigint; settings: VideoSettings }) {
   const progress = onProgress ? ['-nostats', '-stats_period', '5', '-progress', 'pipe:1'] : []
-  const maxBytes = maxCompressionOutputBytes('video.compress', source.size)
-  const result = await runCappedEncode(view, {
+  return {
     args: [...progress, ...conversionArgs(original, settings), '-fs', String(maxBytes + FIRST_EXCESS_BYTE), '-n', output],
     // WHY: Suppress SVT startup banners, not errors. Other processes keep their clean environment.
     logSettings: settings.encoder === 'libsvtav1' ? { SVT_LOG: '1' } : undefined,
     consume: onProgress ? videoProgress(original.duration, onProgress) : undefined,
-    signal, outputLimit: onProgress ? MAX_PROGRESS_BYTES : maxReport })
+    signal, outputLimit: onProgress ? MAX_PROGRESS_BYTES : maxReport,
+  }
+}
+
+export async function normalizeVideo(source: Asset, options: CompressionEngineOptions & { settings: VideoSettings }) {
+  const { signal, output, onProgress, onRemux } = options
+  const view = await decodeView(source, { signal, onRemux })
+  const original = await movie(view, signal)
+  onProgress?.(undefined)
+  const maxBytes = maxCompressionOutputBytes('video.compress', source.size)
+  const result = await runCappedEncode(view, encodeOptions({ ...options, original, maxBytes }))
   const hash = result.hashes.at(0)
   if (result.stderr.trim() || (hash !== undefined && hash !== original.hash)) unsafe()
   const candidate = await lstat(output, { bigint: true })

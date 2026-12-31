@@ -1,6 +1,7 @@
 import { validationFingerprint } from './worker-proof.js'
 import { sourcePin } from '../s3/source-condition.js'
 import { requestQuotaRefresh } from '../s3/quota-holds.js'
+import { lockStorageQuotaSnapshot } from '../s3/managed-quota.js'
 import type { CompressionJob, CompressionObject, File } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
 import { conflict, inspectVersion, sameOutputPin, type ObjectInfo, provider, type StorageContext } from './provider.js'
@@ -219,6 +220,8 @@ async function closeJournal(row: CompressionObject) {
   const where = { id: row.id, state: row.state }
   // WHY: Commit quota refresh intent with journal deletion so a failed LIST doesn't replay reconciliation.
   await prisma.$transaction(async (tx) => {
+    // WHY: Take the audit lock before the delete trigger takes the managed ledger lock.
+    if (row.state === 'promote' && !await lockStorageQuotaSnapshot(tx, accountId)) conflict()
     if (!(await tx.compressionObject.deleteMany({ where })).count) return
     if (row.state === 'promote') {
       const charged = await tx.storageAccount.updateMany({ where: { connectedAccountId: accountId },

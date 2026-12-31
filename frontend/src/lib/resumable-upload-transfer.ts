@@ -1,14 +1,22 @@
-import { API_URL, apiFetch } from '@/lib/api'
+import { API_URL } from '@/lib/api'
 import { recordCheckpoint, restoreSession } from '@/lib/resumable-upload-checkpoints'
 import type { UploadJob, UploadState } from '@/lib/resumable-upload-state'
 import {
   checkOwner, checkSignal, hasPartSize, HTTP_GONE, isCancelPending, isTransient, MAX_RETRIES,
-  type ResumableSession, retryRequest, sessionLock, sessionPath, uploadFailureCode, uploadIdentityConflict, type UploadReply, waitForRetry, withLock,
+  type ResumableSession, retryRequest, sessionLock, sessionPath, uploadFailureCode, uploadIdentityConflict,
+  type UploadReply, waitForRetry, withLock,
 } from '@/lib/resumable-upload-transport'
-import { isNonEmptyUploadString } from '@/lib/upload-checkpoints'
+import { isNonEmptyUploadString, MILLISECONDS_PER_SECOND } from '@/lib/upload-checkpoints'
+import { uploadApiFetch, withUploadDeadline } from '@/lib/upload-request'
 
-type InitReply = { sessionId?: unknown; provider?: unknown; partSize?: unknown }
+type InitReply = { sessionId?: unknown; provider?: unknown; partSize?: unknown; offset?: unknown }
 const EXPIRED_TICKET_STATUS = 403
+const HTTP_REQUEST_TIMEOUT = 408
+const HTTP_SERVER_ERROR_START = 500
+const PUT_GRACE_MS = 60_000
+const MIN_PUT_BYTES_PER_SECOND = 65_536
+const MAX_PUT_TIMEOUT_MS = 720_000
+const AMBIGUOUS_INIT_ERRORS = new Set(['TypeError', 'SyntaxError', 'NetworkError', 'TimeoutError'])
 
 type TransferInput = {
   job: UploadJob; file: File; mimeType: string; signal: AbortSignal; assertUpload: () => void; retrying: () => void
@@ -32,27 +40,43 @@ function optionalId(value: string | null) {
   return isNonEmptyUploadString(value) ? value : undefined
 }
 
+function initMayHaveSucceeded(error: unknown) {
+  const { name, status, code } = (error ?? {}) as { name?: string; status?: number; code?: string }
+  if (code === 'UPLOAD_REQUEST_CONFLICT') return false
+  if (status !== undefined) {
+    return status >= HTTP_SERVER_ERROR_START || status === HTTP_REQUEST_TIMEOUT || code === 'UPLOAD_SESSION_BUSY' ? true : undefined
+  }
+  return name !== undefined && AMBIGUOUS_INIT_ERRORS.has(name) ? true : undefined
+}
+
 async function initSession({ job: { item }, file, mimeType, signal, assertUpload, retrying }: TransferInput) {
-  // WHY: Drain init even on cancellation so the newly created session can be deleted.
-  const session = await retryRequest(() => {
+  // WHY: Drain the bounded init even on user cancellation so a known session can be deleted.
+  const reply = await retryRequest(async () => {
     assertUpload()
-    return apiFetch<InitReply | null | undefined>('/uploads/resumable/init', {
-      method: 'POST', body: JSON.stringify({
-        fileName: file.name, mimeType, sizeBytes: String(file.size),
-        folderId: optionalId(item.folderId), targetAccountId: optionalId(item.targetAccountId),
-        sha256: item.identity.sha256, allowDuplicate: item.identity.allowDuplicate,
-      }),
-    })
+    try {
+      return await uploadApiFetch<InitReply | null | undefined>('/uploads/resumable/init', {
+        method: 'POST', body: JSON.stringify({
+          requestId: item.requestId, fileName: file.name, mimeType, sizeBytes: String(file.size),
+          folderId: optionalId(item.folderId), targetAccountId: optionalId(item.targetAccountId),
+          sha256: item.identity.sha256, allowDuplicate: item.identity.allowDuplicate,
+        }),
+      })
+    } catch (error) {
+      item.initUncertain = initMayHaveSucceeded(error) ?? item.initUncertain
+      throw error
+    }
   }, { signal, retries: MAX_RETRIES, onRetry: retrying })
-  if (!validSession(session)) {
-    if (session && isNonEmptyUploadString(session.sessionId) && session.provider === 's3') {
-      item.session = { sessionId: session.sessionId, provider: session.provider }
+  const offset = reply?.offset
+  if (!validSession(reply)) {
+    if (reply && isNonEmptyUploadString(reply.sessionId) && reply.provider === 's3') {
+      item.session = { sessionId: reply.sessionId, provider: reply.provider }
     }
     throw Object.assign(new Error('Direct S3 uploads are not supported by this upload session'), { code: 'DIRECT_UPLOAD_UNSUPPORTED' })
   }
-  item.session = session
+  item.session = reply
+  item.initUncertain = false
   assertUpload()
-  return session
+  return { session: reply, resumed: typeof offset === 'number' && offset > 0 }
 }
 
 export async function transfer(state: UploadState, job: UploadJob) {
@@ -66,17 +90,17 @@ export async function transfer(state: UploadState, job: UploadJob) {
   assertUpload()
   if (!file.size) throw new Error('Invalid upload size')
   const input = { job, file, mimeType, signal, assertUpload, retrying }
-  restoreSession(state, { item, file, mimeType })
+  if (!item.initUncertain) restoreSession(state, { item, file, mimeType })
   const existingSession = item.session
-  const session = existingSession ?? await initSession(input)
-  return await transferLocked(state, { ...input, session, resumed: existingSession !== undefined })
+  const initialized = existingSession ? { session: existingSession, resumed: true } : await initSession(input)
+  return await transferLocked(state, { ...input, ...initialized, saveCheckpoint: !existingSession })
 }
 
-async function transferLocked(state: UploadState, input: ChunkTransfer) {
-  const { job: { item }, session, signal, file, mimeType, resumed } = input
+async function transferLocked(state: UploadState, input: ChunkTransfer & { saveCheckpoint: boolean }) {
+  const { job: { item }, session, signal, file, mimeType, saveCheckpoint } = input
   const name = sessionLock({ owner: item.owner, sessionId: session.sessionId })
   return await withLock({ name, signal }, async () => {
-    if (!resumed) await recordCheckpoint({ item, file, mimeType, signal })
+    if (saveCheckpoint) await recordCheckpoint({ item, file, mimeType, signal })
     return await transferChunks(state, input)
   }) === true
 }
@@ -103,7 +127,7 @@ async function queryStatus(state: UploadState, input: ChunkTransfer): Promise<Se
   const { job, session, signal, assertUpload, retrying } = input
   const reply = await retryRequest(() => {
     assertUpload()
-    return apiFetch<UploadReply>(sessionPath('status', session.sessionId), { signal })
+    return uploadApiFetch<UploadReply>(sessionPath('status', session.sessionId), { signal })
   }, { signal, retries: MAX_RETRIES, onRetry: retrying })
   checkOwner(job.item.owner)
   if (reply.status === 'completed') return { completed: true }
@@ -164,12 +188,16 @@ async function sendChunk(state: UploadState, { input, chunk }: { input: ChunkTra
   const sha256 = await partDigest(blob)
   const body = JSON.stringify({ offset: start, bytes: end - start, sha256 })
   assertUpload()
-  const part = await apiFetch<{ url?: unknown; headers?: unknown } | null>(sessionPath('part', session.sessionId), { method: 'POST', signal, body })
+  const part = await uploadApiFetch<{ url?: unknown; headers?: unknown } | null>(sessionPath('part', session.sessionId), { method: 'POST', signal, body })
   assertUpload()
   const { url, headers } = directTarget(part, sha256)
   let response: Response
   try {
-    response = await fetch(url.href, { method: 'PUT', body: blob, headers, signal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' })
+    // WHY: fetch doesn't expose upload progress. Allow slow, healthy large parts more time without dropping no-redirect/CORS isolation.
+    const timeoutMs = Math.min(MAX_PUT_TIMEOUT_MS, PUT_GRACE_MS + Math.ceil(blob.size * MILLISECONDS_PER_SECOND / MIN_PUT_BYTES_PER_SECOND))
+    response = await withUploadDeadline({ signal, timeoutMs }, putSignal => fetch(url.href, {
+      method: 'PUT', body: blob, headers, signal: putSignal, credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    }))
   } catch (error) {
     checkSignal(signal)
     throw Object.assign(new Error('Direct upload could not reach storage; check network and storage CORS configuration', { cause: error }), { name: 'NetworkError', code: 'DIRECT_UPLOAD_NETWORK' })
@@ -177,13 +205,12 @@ async function sendChunk(state: UploadState, { input, chunk }: { input: ChunkTra
   if (!response.ok) throw Object.assign(new Error(`Direct storage upload failed (HTTP ${response.status})`), { status: response.status, code: 'DIRECT_UPLOAD_PROVIDER' })
   assertUpload()
   if (state.isCurrent(job.batch)) {
-    state.setBytes(job, { value: end, measureSpeed: true })
-    if (end === file.size) state.updateFile(job, { status: 'finalizing' })
+    state.setBytes(job, { value: end, measureSpeed: true, finalizing: end === file.size })
   }
-  return await apiFetch<UploadReply>(sessionPath('ack', session.sessionId), { method: 'POST', signal, body })
+  return await uploadApiFetch<UploadReply>(sessionPath('ack', session.sessionId), { method: 'POST', signal, body })
 }
 
-function acceptChunk(state: UploadState, { input, chunk, reply }: { input: ChunkTransfer; chunk: Chunk; reply: UploadReply }): ServerPosition {
+function acceptChunk({ input, chunk, reply }: { input: ChunkTransfer; chunk: Chunk; reply: UploadReply }): ServerPosition {
   const { job, assertUpload } = input
   checkOwner(job.item.owner)
   // WHY: A successful final response wins even if cancellation was requested meanwhile.
@@ -193,7 +220,6 @@ function acceptChunk(state: UploadState, { input, chunk, reply }: { input: Chunk
   if (offset !== chunk.end) {
     throw new Error('Upload offset did not match the chunk')
   }
-  state.setBytes(job, { value: offset })
   return { completed: false, offset }
 }
 
@@ -213,6 +239,8 @@ async function recoverChunk(state: UploadState, { input, start, failures, error 
   // WHY: A lost response is ambiguous; always consult the server before a replay.
   const position = await queryStatus(state, input)
   if (position.completed) return position
+  if (position.offset > start) return position
+  if (position.offset < start) throw new Error('Resumable upload offset went backwards')
   if ((!isTransient(error) && !expiredTicket(error)) || failures >= MAX_RETRIES) throw error
   await waitForRetry(failures, { signal: input.signal, error })
   return position
@@ -232,16 +260,16 @@ async function transferChunks(state: UploadState, input: ChunkTransfer) {
   while (!position.completed) {
     assertUpload()
     const chunk = nextChunk({ start: position.offset, chunkSize, fileSize: file.size })
-    state.updateFile(job, { status: 'uploading', bytesPerSecond: undefined })
+    state.updateFile(job, { status: 'uploading' })
     let reply: UploadReply
     try {
       reply = await sendChunk(state, { input, chunk })
     } catch (error) {
       position = await recoverChunk(state, { input, start: chunk.start, failures, error })
-      failures++
+      failures = !position.completed && position.offset === chunk.start ? failures + 1 : 0
       continue
     }
-    position = acceptChunk(state, { input, chunk, reply })
+    position = acceptChunk({ input, chunk, reply })
     failures = 0
   }
   return true

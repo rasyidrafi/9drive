@@ -162,7 +162,7 @@ test.skipIf(!testDatabase)('pending duplicate becomes an original only after wor
   } })
   const sha256 = createHash('sha256').update('upload identity test').digest('hex')
   const file = await prisma.file.create({ data: { ...owner, provider: 's3', providerFileId: randomUUID(),
-    name: 'a.txt', mimeType: 'text/plain', sizeBytes: 20n, pendingSha256: sha256, verifyAfter: new Date() } })
+    name: 'a.txt', mimeType: 'text/plain', sizeBytes: 20n, pendingSha256: sha256, verifyAfter: new Date(Date.now() + 60_000) } })
   const post = await duplicateLookup()
   const token = signAccessToken({ sub: owner.userId, sid: session.id })
   const lookup = async () => z.object({ matches: z.array(z.object({ kind: z.string() })).min(1) })

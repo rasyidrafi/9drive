@@ -1,11 +1,13 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import * as timers from 'node:timers/promises'
 import { runVerification } from '../src/modules/verification/direct-verification.js'
+import { verificationHeartbeatHeader, verificationHeartbeatMs } from '../src/modules/verification/lease-policy.js'
 
 const options = () => ({ url: 'https://coordinator.invalid/base', token: 'secret', signal: new AbortController().signal })
-const claim = (inputBytes: number, url = 'https://storage.invalid/object?signature=secret') => Response.json({
+const claim = (inputBytes: number, url = 'https://storage.invalid/object?signature=secret', heartbeat = false) => Response.json({
   lease: 'lease', inputBytes, input: { url, etag: '"etag"' },
-})
+}, heartbeat ? { headers: { [verificationHeartbeatHeader]: '1' } } : undefined)
 
 test('streams pinned input and completes with its digest without forwarding bearer', async () => {
   const original = globalThis.fetch
@@ -16,6 +18,7 @@ test('streams pinned input and completes with its digest without forwarding bear
     expect(init?.redirect).toBe('error')
     if (calls.length === 1) {
       expect(headers.get('authorization')).toBe('Bearer secret')
+      expect(headers.get(verificationHeartbeatHeader)).toBe('1')
       return claim(3)
     }
     if (calls.length === 2) {
@@ -36,6 +39,68 @@ test('streams pinned input and completes with its digest without forwarding bear
     expect(await runVerification(options())).toBe(true)
     expect(calls).toEqual(['https://coordinator.invalid/base/verification/claim', 'https://storage.invalid/object?signature=secret', 'https://coordinator.invalid/base/verification/complete'])
   } finally { globalThis.fetch = original }
+})
+
+test('negotiated heartbeat stays on the coordinator and settles before completion', async () => {
+  const original = globalThis.fetch
+  const renewStarted = Promise.withResolvers<void>()
+  const renewal = Promise.withResolvers<Response>()
+  const bytes = Promise.withResolvers<Response>()
+  const sleep = spyOn(timers, 'setTimeout').mockImplementation(async (ms, value) => {
+    expect(ms).toBe(verificationHeartbeatMs)
+    return value as never
+  })
+  const calls: string[] = []
+  globalThis.fetch = (async (url: URL, init: RequestInit) => {
+    calls.push(url.pathname)
+    if (url.pathname.endsWith('/claim')) return claim(3, undefined, true)
+    if (url.pathname === '/object') return await bytes.promise
+    expect(url.hostname).toBe('coordinator.invalid')
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer secret')
+    expect(new Headers(init.headers).get('x-transfer-lease')).toBe('lease')
+    if (url.pathname.endsWith('/renew')) {
+      renewStarted.resolve()
+      return await renewal.promise
+    }
+    expect(url.pathname).toBe('/base/verification/complete')
+    return new Response(null, { status: 204 })
+  }) as unknown as typeof fetch
+  try {
+    const run = runVerification(options())
+    await renewStarted.promise
+    bytes.resolve(new Response('abc', { headers: { etag: '"etag"' } }))
+    await timers.setImmediate()
+    expect(calls).toEqual(['/base/verification/claim', '/object', '/base/verification/renew'])
+    renewal.resolve(new Response(null, { status: 204 }))
+    expect(await run).toBe(true)
+    expect(calls.at(-1)).toBe('/base/verification/complete')
+  } finally {
+    globalThis.fetch = original
+    sleep.mockRestore()
+  }
+})
+
+test('a rejected heartbeat aborts the current storage request and does not send evidence', async () => {
+  const original = globalThis.fetch
+  const sleep = spyOn(timers, 'setTimeout').mockImplementation(async () => undefined as never)
+  const calls: string[] = []
+  globalThis.fetch = (async (url: URL, init: RequestInit) => {
+    calls.push(url.pathname)
+    if (url.pathname.endsWith('/claim')) return claim(3, undefined, true)
+    if (url.pathname === '/object') return await new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true })
+    })
+    if (url.pathname.endsWith('/renew')) return new Response(null, { status: 409 })
+    expect(url.pathname).toBe('/base/verification/release')
+    return new Response(null, { status: 409 })
+  }) as unknown as typeof fetch
+  try {
+    await expect(runVerification(options())).rejects.toThrow('Upload verification failed')
+    expect(calls).toEqual(['/base/verification/claim', '/object', '/base/verification/renew', '/base/verification/release'])
+  } finally {
+    globalThis.fetch = original
+    sleep.mockRestore()
+  }
 })
 
 test('returns false for no work', async () => {

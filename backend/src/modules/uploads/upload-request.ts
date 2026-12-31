@@ -8,7 +8,9 @@ const MAX_MIME_TYPE_LENGTH = 191
 export type UploadRequestFailure = { code: string; message: string }
 
 export const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
+export const uploadRequestIdSchema = z.uuid().regex(/^[a-f0-9-]+$/)
 const resumableInitSchema = z.strictObject({
+  requestId: uploadRequestIdSchema.optional(),
   fileName: z.string().min(1).max(MAX_FILE_NAME_LENGTH),
   mimeType: z
     .string()

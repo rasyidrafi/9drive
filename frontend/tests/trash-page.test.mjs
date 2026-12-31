@@ -25,7 +25,12 @@ beforeAll(async () => {
       load(id) {
         if (id === '\0trash-api') return `
           export { formatBytes, formatDate } from '/src/lib/api.ts'
-          export const apiFetch = async () => ({ files: [{ id: 'one', name: 'Example.pdf', mimeType: 'application/pdf', sizeBytes: '1000', provider: 's3', deletedAt: '2026-01-01T00:00:00Z', connectedAccount: null }] })
+          export const apiFetch = async path => {
+            const params = new URLSearchParams(path.split('?')[1])
+            const second = params.has('cursor')
+            const id = second || params.get('sort') === 'oldest' ? 'two' : 'one'
+            return { nextCursor: second ? null : id, files: [{ id, name: id + '.pdf', mimeType: 'application/pdf', sizeBytes: '1000', provider: 's3', deletedAt: '2026-01-01T00:00:00Z', connectedAccount: null }] }
+          }
         `
       },
     }],
@@ -38,7 +43,7 @@ beforeAll(async () => {
 
 afterAll(async () => { await vite?.close(); dom?.window.close() })
 
-test('Trash matches the file selection toolbar and keeps sorting in the heading', async () => {
+test('Trash sorts through the server, limits select-all to the current page, and clears selection on navigation', async () => {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   try {
@@ -55,7 +60,7 @@ test('Trash matches the file selection toolbar and keeps sorting in the heading'
     assert.ok(!list.querySelector('img'))
     const selectAll = selection?.querySelector('input[type="checkbox"]')
     assert.ok(selectAll)
-    assert.equal(selection.querySelector('label')?.textContent.trim(), 'Select all')
+    assert.equal(selection.querySelector('label')?.textContent.trim(), 'Select this page')
     assert.ok(!selection.textContent.includes('selected'))
     await act(async () => selectAll.click())
     assert.equal(selectAll.checked, true)
@@ -68,6 +73,26 @@ test('Trash matches the file selection toolbar and keeps sorting in the heading'
     await act(async () => clear.click())
     assert.equal(selectAll.checked, false)
     assert.ok(!selection.textContent.includes('selected'))
+
+    const pager = () => container.querySelector('nav[aria-label="Trash pages"]')
+    const clickPage = async label => {
+      const button = [...pager().querySelectorAll('button')].find(item => item.textContent.trim() === label)
+      assert.ok(button)
+      await act(async () => button.click())
+    }
+    await act(async () => selectAll.click())
+    await clickPage('Next')
+    assert.match(pager()?.textContent, /Page 2/)
+    assert.match(container.querySelector('.folio-trash-list')?.textContent, /two\.pdf/)
+    assert.doesNotMatch(container.querySelector('.folio-trash-list')?.textContent, /one\.pdf/)
+    assert.ok(container.querySelector('.folio-trash-row.is-selected') === null)
+    await clickPage('Previous')
+    assert.match(pager()?.textContent, /Page 1/)
+    assert.match(container.querySelector('.folio-trash-list')?.textContent, /one\.pdf/)
+    const sort = container.querySelector('select[aria-label="Sort deleted files"]')
+    assert.ok(sort)
+    await act(async () => { sort.value = 'Oldest first'; sort.dispatchEvent(new window.Event('change', { bubbles: true })) })
+    assert.match(container.querySelector('.folio-trash-list')?.textContent, /two\.pdf/)
   } finally {
     await act(async () => root.unmount())
     container.remove()

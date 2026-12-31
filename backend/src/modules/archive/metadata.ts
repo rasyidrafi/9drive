@@ -5,11 +5,17 @@ import { prisma } from '../../config/prisma.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { sourceVersion } from '../media/version.js'
+import { workerTransaction } from '../workers/runtime.js'
 
 export const maxArchiveBytes = 4_294_967_295
-const maxInputBytes = 4_293_918_719n
+export const archiveOverhead = 1_048_576n
+const maxInputBytes = BigInt(maxArchiveBytes) - archiveOverhead
 const lifetimeMs = 3_600_000
-const snapshot = z.array(z.strictObject({ id: z.string(), version: z.string(), name: z.string(), digest: z.string().nullable() })).min(1)
+const maxOutstandingArchives = 8
+const maxOutstandingBytes = 8_589_934_592n
+const sourceSnapshot = z.strictObject({ id: z.string(), version: z.string(), name: z.string(), digest: z.string().nullable() })
+const snapshot = z.array(sourceSnapshot).min(1)
+type ArchiveSelection = Pick<ArchiveJob, 'userId' | 'sources'>
 export const declaration = z.strictObject({ bytes: z.number().int().positive().max(maxArchiveBytes), digest: z.string().regex(/^[a-f0-9]{64}$/) })
 
 export function unavailable(): never {
@@ -21,10 +27,22 @@ function eligible(userId: string) {
 }
 
 export async function enqueueArchive(userId: string, fileIds: string[]) {
-  return await prisma.$transaction(tx => createArchive(tx, { userId, ids: [...new Set(fileIds)] }))
+  return await workerTransaction(tx => createArchive(tx, { userId, ids: [...new Set(fileIds)] }))
+}
+
+function sameSources(job: ArchiveJob, sources: z.infer<typeof snapshot>) {
+  const saved = snapshot.safeParse(job.sources)
+  return saved.success && saved.data.length === sources.length && saved.data.every((source, index) => {
+    const current = sources.at(index)
+    return current !== undefined && source.id === current.id && source.name === current.name &&
+      source.version === current.version && (source.digest === null || source.digest === current.digest)
+  })
 }
 
 async function createArchive(tx: Prisma.TransactionClient, { userId, ids }: { userId: string; ids: string[] }) {
+  // WHY: Serialize same-owner admission and lost-response retries before reading the queue.
+  const owners = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM users WHERE id = ${userId} AND status = 'active' FOR UPDATE`
+  if (!owners.length) unavailable()
   const files = await tx.file.findMany({ where: { ...eligible(userId), id: { in: ids } }, orderBy: { id: 'asc' } })
   const first = files.at(0)
   if (!first || files.length !== ids.length) throw new HttpError(HTTP.NOT_FOUND, 'FILES_NOT_FOUND', 'Files unavailable.')
@@ -32,21 +50,41 @@ async function createArchive(tx: Prisma.TransactionClient, { userId, ids }: { us
   const totalBytes = files.reduce((total, file) => total + file.sizeBytes, BigInt(0))
   if (totalBytes > maxInputBytes) throw new HttpError(HTTP.CONTENT_TOO_LARGE, 'ARCHIVE_TOO_LARGE', 'Select fewer files for this archive.')
   const sources = files.map(file => ({ id: file.id, name: file.name, version: sourceVersion(file), digest: file.contentSha256 }))
+  const accountId = first.connectedAccountId
+  const outstanding = await tx.archiveJob.findMany({ where: { userId, accountId }, take: maxOutstandingArchives,
+    orderBy: [{ expiresAt: 'desc' }, { id: 'asc' }] })
+  const now = new Date()
+  const existing = outstanding.find(job => job.expiresAt > now &&
+    ['queued', 'running', 'ready'].includes(job.status) && sameSources(job, sources))
+  if (existing) return existing
+  // WHY: Count the journal until cleanup, even for failed or expired signed writes.
+  if (outstanding.length >= maxOutstandingArchives || outstanding.reduce((sum, job) =>
+    sum + (job.outputBytes ?? job.totalBytes + archiveOverhead), totalBytes + archiveOverhead) > maxOutstandingBytes) {
+    throw new HttpError(HTTP.TOO_MANY_REQUESTS, 'ARCHIVE_QUEUE_FULL', 'This storage account has too many outstanding archives. Try again later.')
+  }
   await requestVerification(tx, { userId, fileIds: ids })
-  return await tx.archiveJob.create({ data: { userId, sources, accountId: first.connectedAccountId, totalBytes,
-    expiresAt: new Date(Date.now() + lifetimeMs) } })
+  return await tx.archiveJob.create({ data: { userId, sources, accountId, totalBytes,
+    expiresAt: new Date(now.getTime() + lifetimeMs) } })
 }
 
-export async function archiveSources(job: ArchiveJob) {
+export async function archiveSources(job: ArchiveSelection) {
   const sources = snapshot.parse(job.sources)
   const files = await prisma.file.findMany({ where: { ...eligible(job.userId), provider: 's3', id: { in: sources.map(source => source.id) } } })
   const byId = new Map(files.map(file => [file.id, file]))
-  return sources.map(source => {
-    const file = byId.get(source.id)
-    if (!file || source.version !== sourceVersion(file) || source.name !== file.name ||
-      (source.digest !== null && source.digest !== file.contentSha256)) unavailable()
-    return file
-  })
+  return sources.map(source => currentSource(source, byId.get(source.id)))
+}
+
+export async function archiveSource(job: ArchiveSelection, index: number) {
+  if (!Array.isArray(job.sources) || index < 0 || index >= job.sources.length) unavailable()
+  const source = sourceSnapshot.parse(job.sources.at(index))
+  const file = await prisma.file.findFirst({ where: { ...eligible(job.userId), provider: 's3', id: source.id } })
+  return currentSource(source, file)
+}
+
+function currentSource(source: z.infer<typeof sourceSnapshot>, file: File | null | undefined) {
+  if (!file || source.version !== sourceVersion(file) || source.name !== file.name ||
+    (source.digest !== null && source.digest !== file.contentSha256)) unavailable()
+  return file
 }
 
 export function destination(job: ArchiveJob, files: File[]) {

@@ -1,11 +1,8 @@
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { chooseAccount, eligibleAccounts } from './routing-policy.js'
-import { accountNeedsQuotaScan, isCappedS3Account, refreshStaleQuotas } from './quota-scan-plan.js'
 import { prisma } from '../../config/prisma.js'
-import { syncS3Quota } from '../s3/s3.service.js'
-import { s3SpaceHolds } from './s3-multipart.js'
-import { ZERO_BYTES } from './upload-request.js'
+import { managedBytesByAccount } from '../s3/managed-quota.js'
 
 type SelectAccountOptions = {
   userId: string
@@ -31,25 +28,9 @@ async function fetchConnectedAccounts(options: {
       ...(hasAccountTarget(targetAccountId) ? { id: targetAccountId } : {}),
     },
     include: {
-      storageAccount: true,
       s3StorageConfig: { select: { quotaBytes: true, status: true } },
     },
   })
-}
-
-async function refreshAccountQuota(account: { id: string; provider: string }) {
-  try {
-    await syncS3Quota(account.id)
-  } catch {
-    console.warn('[upload] quota sync failed')
-    await prisma.connectedAccount
-      .update({
-        where: { id: account.id },
-        data: { lastError: 'Quota sync failed' },
-      })
-      .catch(() => undefined)
-    throw new Error('Quota sync failed')
-  }
 }
 
 async function checkProvider(options: SelectAccountOptions) {
@@ -67,30 +48,13 @@ export async function selectAccount(options: SelectAccountOptions) {
     await checkProvider(options)
     return null
   }
-  // WHY: An empty reload may mean the last account disconnected during the scan.
-  const { accounts: latest } = await refreshStaleQuotas(accounts, {
-    scan: refreshAccountQuota,
-    reload: () => fetchConnectedAccounts(options),
-  })
-  // WHY: A failed or superseded LIST cannot authorize a capped upload with stale figures.
-  const fresh = latest.filter(account => !accountNeedsQuotaScan(account))
-  const cappedS3Ids = fresh.filter(isCappedS3Account).map(({ id }) => id)
-  const holds =
-    cappedS3Ids.length > 0
-      ? await prisma.uploadSession.groupBy({
-          by: ['targetConnectedAccountId'],
-          where: { targetConnectedAccountId: { in: cappedS3Ids }, ...s3SpaceHolds() },
-          _sum: { sizeBytes: true },
-        })
-      : []
-  const s3Held = new Map(
-    holds.map((row) => [row.targetConnectedAccountId, row._sum.sizeBytes ?? ZERO_BYTES]),
-  )
+  const capped = accounts.filter(({ s3StorageConfig: config }) => config?.status === 'active' && config.quotaBytes !== null)
+  const s3ManagedBytes = await managedBytesByAccount(prisma, capped.map(({ id }) => id))
   const reserved = options.reservedBytesByAccount ?? new Map<string, bigint>()
-  const eligible = eligibleAccounts(fresh, {
+  const eligible = eligibleAccounts(accounts, {
     sizeBytes: options.sizeBytes,
     reservedBytesByAccount: reserved,
-    s3Held,
+    s3ManagedBytes,
   })
   if (eligible.length === 0) return null
   if (hasAccountTarget(options.targetAccountId)) {

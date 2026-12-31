@@ -168,6 +168,7 @@ model ConnectedAccount {
   folders               Folder[]
   uploadSessions        UploadSession[]
   s3StorageConfig       S3StorageConfig?
+  s3ManagedQuota        S3ManagedQuota?
   compressionQuotaRefresh CompressionQuotaRefresh?
 
   @@unique([userId, provider, providerAccountId])
@@ -248,6 +249,28 @@ model StorageAccount {
   connectedAccount   ConnectedAccount @relation(fields: [connectedAccountId], references: [id], onDelete: Cascade)
 
   @@map("storage_accounts")
+}
+
+// Maintained by SQL triggers. Provider audit snapshots live in StorageAccount.
+model S3ManagedQuota {
+  accountId String           @id @map("account_id") @db.Char(36)
+  bytes     Decimal          @default(0) @db.Decimal(30, 0)
+  account   ConnectedAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  objects   S3ManagedObject[]
+
+  @@map("s3_managed_quotas")
+}
+
+// Tracks overlap between published files and the compression/deletion journal.
+model S3ManagedObject {
+  accountId    String         @map("account_id") @db.Char(36)
+  objectId     String         @map("object_id") @db.VarChar(191)
+  fileCount    BigInt         @map("file_count")
+  journalBytes BigInt?        @map("journal_bytes")
+  quota        S3ManagedQuota @relation(fields: [accountId], references: [accountId], onDelete: Cascade)
+
+  @@id([accountId, objectId])
+  @@map("s3_managed_objects")
 }
 
 model File {
@@ -469,7 +492,7 @@ model AuditLog {
   createdAt  DateTime @default(now()) @map("created_at")
   user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
 
-  @@index([userId])
+  @@index([userId, createdAt, id], map: "audit_logs_recent_idx")
   @@map("audit_logs")
 }
 
@@ -490,6 +513,8 @@ model WorkspaceInvite {
   @@unique([inviterId, inviteeEmail, targetType, targetId], map: "workspace_invites_target_unique")
   @@index([inviteeEmail])
   @@index([targetType, targetId])
+  @@index([inviterId, revokedAt, createdAt, id], map: "workspace_invites_sent_page_idx")
+  @@index([inviteeEmail, revokedAt, createdAt, id], map: "workspace_invites_received_page_idx")
   @@map("workspace_invites")
 }
 

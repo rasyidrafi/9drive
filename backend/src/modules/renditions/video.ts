@@ -2,11 +2,12 @@ import type { BigIntStats } from 'node:fs'
 import { chmod, link, lstat, mkdir, mkdtemp, open, rm, unlink } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { VIDEO_1080_MAX_BPS, VIDEO_720_MAX_BPS, VIDEO_MAX_FPS } from '../media/video-rate.js'
-import { VIDEO_720_TIER, VIDEO_1080_TIER, fitsTier } from './video-hls-policy.js'
+import { HLS_AUDIO_BITRATE, VIDEO_720_TIER, VIDEO_1080_TIER, fitsTier, hlsVideoBitrate } from './video-hls-policy.js'
 import type { VideoVariant } from './playback-index.js'
 import type { RenderOptions } from './render-options.js'
 import { configuredTiers, makeHls, previewVideoOptions, publishHls } from './video-hls.js'
 import { preflightVideoOutput, videoOutputLimits } from './video-output-budget.js'
+import { requireScratchOutput } from '../workers/scratch-capacity.js'
 import {
   aborted, BITS_PER_BYTE, durationMatches, ENCODE_TIMEOUT_MS, fastStart, inspectVideo, nonempty,
   PROBE_TIMEOUT_MS, runVideoTool, type Source, streamIndex, streamMaps, videoInputOptions,
@@ -28,6 +29,8 @@ const WEBP_HEADER_BYTES = 12
 const RIFF_TAG_BYTES = 4
 const WEBP_TAG_OFFSET = 8
 const SEEK_DECIMALS = 3
+const OUTPUT_MUX_HEADROOM = 1.05
+const AUXILIARY_OUTPUT_BYTES = 8_388_608
 
 type Output = { input: string; path: string; source: Source; signal: AbortSignal }
 
@@ -134,9 +137,17 @@ async function renditionPlan(source: Source, { input, size, compressed, requeste
   return { tiers: compressed ? requested : [], copyTop: compressed && canCopyTop(source), safeOriginal: false }
 }
 
-function checkOutputBudget(plan: RenditionPlan, { size, duration, storyboard }: { size: number; duration: number; storyboard: boolean }) {
+function checkOutputBudget(plan: RenditionPlan, { size, duration, storyboard, scratchOutputBytes }: {
+  size: number; duration: number; storyboard: boolean; scratchOutputBytes?: bigint
+}) {
   const bytes = plan.mp4 === 'encode' ? Math.ceil(duration * (VIDEO_720_MAX_BPS + DIRECT_AUDIO_AND_MUX_BPS) / BITS_PER_BYTE) : size
-  preflightVideoOutput({ duration, tiers: plan.tiers, remuxBytes: plan.mp4 ? bytes : 0, storyboard, limits: videoOutputLimits() })
+  const estimate = preflightVideoOutput({ duration, tiers: plan.tiers, remuxBytes: plan.mp4 ? bytes : 0, storyboard, limits: videoOutputLimits() })
+  if (scratchOutputBytes === undefined) return
+  // WHY: Failed copies are removed before fallback encoding, so reserve the greater size rather than both.
+  const copiedTop = plan.copyTop && plan.tiers.includes(VIDEO_1080_TIER)
+    ? Math.max(0, size - Math.ceil(duration * (hlsVideoBitrate(VIDEO_1080_TIER) + HLS_AUDIO_BITRATE) / BITS_PER_BYTE)) : 0
+  const plannedBytes = Math.ceil((estimate + copiedTop) * OUTPUT_MUX_HEADROOM) + AUXILIARY_OUTPUT_BYTES
+  requireScratchOutput({ plannedBytes: BigInt(plannedBytes), outputLimit: scratchOutputBytes })
 }
 
 type VideoWork = { input: string; work: string; source: Source; signal: AbortSignal; plan: RenditionPlan }
@@ -154,7 +165,7 @@ function videoResult({ tiers, mp4, safeOriginal }: RenditionPlan): VideoResult {
 
 // WHY: Keep original input untouched. Caller owns view-based scheduling and browser-specific fallback.
 export async function renderVideo(input: string, { outputDir, signal, tiers, compressed = false, remoteBudget }: RenderOptions & {
-  tiers?: unknown; compressed?: boolean; remoteBudget?: { storyboard: boolean }
+  tiers?: unknown; compressed?: boolean; remoteBudget?: { storyboard: boolean; scratchOutputBytes?: bigint }
 }): Promise<VideoResult> {
   aborted(signal)
   input = resolve(input)
@@ -164,7 +175,7 @@ export async function renderVideo(input: string, { outputDir, signal, tiers, com
   const size = Number(before.size)
   const source = await inspectVideo(input, { size, signal })
   const plan = await renditionPlan(source, { input, size, compressed, requested })
-  if (remoteBudget !== undefined) checkOutputBudget(plan, { size, duration: source.duration, storyboard: remoteBudget.storyboard })
+  if (remoteBudget !== undefined) checkOutputBudget(plan, { size, duration: source.duration, ...remoteBudget })
   await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIR })
   const work = await mkdtemp(join(outputDir, '.video-'))
   const published: Artifact[] = []

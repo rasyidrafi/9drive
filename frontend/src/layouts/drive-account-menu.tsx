@@ -71,7 +71,7 @@ export function DriveAccountMenu({ user, workspace, open, onToggle, accountRef }
   accountRef: RefObject<HTMLDivElement | null>
 }) {
   const logout = useLogout()
-  const { storage, breakdown } = workspace
+  const { storage } = workspace
   const name = user?.name ?? ''
   return <div className="folio-account" ref={accountRef}>
     <button type="button" className="folio-avatar" aria-label="Account" aria-expanded={open} onClick={onToggle}>
@@ -83,7 +83,7 @@ export function DriveAccountMenu({ user, workspace, open, onToggle, accountRef }
         <NavLink key={href} to={href}><Icon />{href === '/settings' && user?.role === 'admin' ? 'Settings & administration' : label}</NavLink>
       ))}
       <ThemeButton />
-      {storage && <WorkspaceInfo storage={storage} breakdown={breakdown} />}
+      {storage && <WorkspaceInfo storage={storage} />}
       <button type="button" disabled={logout.loggingOut} onClick={logout.requestLogout}><LogOut />Log out</button>
     </div>}
     <Dialog open={logout.confirming} busy={logout.loggingOut} title="Stop remaining uploads and log out?"

@@ -13,13 +13,14 @@ export type UploadPreflightReview = {
   onConfirm: (included: number[]) => void
 }
 type PublishReview = (review: UploadPreflightReview | null) => void
+type FindPendingMatch = (digest: string) => string | undefined
 type ReviewJob = { owner: string; sessionId: string; id: number; files: File[]; controller: AbortController }
 
 function isCurrent({ owner, sessionId, controller }: ReviewJob) {
   return !controller.signal.aborted && owner === getUploadOwner() && sessionId === getSessionId()
 }
 
-async function reviewFiles(job: ReviewJob, publish: PublishReview) {
+async function reviewFiles(job: ReviewJob, { publish, findPendingMatch }: { publish: PublishReview; findPendingMatch: FindPendingMatch }) {
   if (!isCurrent(job)) return undefined
   const { controller, files, id } = job
   const { signal } = controller
@@ -35,7 +36,7 @@ async function reviewFiles(job: ReviewJob, publish: PublishReview) {
   try {
     const onChecked = (checked: number) => publish({ id, files, checked, onCancel, onConfirm: () => undefined })
     onChecked(0)
-    const result = await Promise.race([checkUploadFiles({ files, signal, onChecked }), canceled])
+    const result = await Promise.race([checkUploadFiles({ files, signal, onChecked, findPendingMatch }), canceled])
     if (result === undefined || !isCurrent(job)) return undefined
     if (!result.rows.length) return selectUploads(result)
 
@@ -53,9 +54,10 @@ async function reviewFiles(job: ReviewJob, publish: PublishReview) {
   }
 }
 
-export function createUploadPreflight({ queue, publish }: {
+export function createUploadPreflight({ queue, publish, findPendingMatch = () => undefined }: {
   queue: (options: UploadFilesOptions) => Promise<void>
   publish: PublishReview
+  findPendingMatch?: FindPendingMatch
 }) {
   const jobs = new Map<number, ReviewJob>()
   let nextId = 0
@@ -70,13 +72,15 @@ export function createUploadPreflight({ queue, publish }: {
     const job = { owner, sessionId, id: nextId++, controller: new AbortController(), files: [...options.files] }
     const unwatch = watchUploadOwner(() => { if (!isCurrent(job)) job.controller.abort() })
     jobs.set(job.id, job)
-    const check = tail.then(() => reviewFiles(job, publish))
-    // DESIGN: Only preflights are serialized; the upload queue owns transfer concurrency.
-    tail = check.then(() => undefined, () => undefined)
     let transfer: Promise<void> | undefined
-    try {
-      const selected = await check
+    const check = tail.then(async () => {
+      const selected = await reviewFiles(job, { publish, findPendingMatch })
       if (selected && selected.files.length > 0 && isCurrent(job)) transfer = queue({ ...options, ...selected })
+    })
+    // WHY: Serialize review and handoff, not transfer. The next lookup can now see the prior batch in the queue.
+    tail = check.then(() => undefined, () => undefined)
+    try {
+      await check
     } finally {
       unwatch()
       jobs.delete(job.id)
@@ -86,7 +90,10 @@ export function createUploadPreflight({ queue, publish }: {
 
   return {
     uploadFiles,
-    hasPending: () => [...jobs.values()].some(isCurrent),
+    hasPending: () => {
+      for (const job of jobs.values()) if (isCurrent(job)) return true
+      return false
+    },
     isReviewCurrent: (id: number) => {
       const job = jobs.get(id)
       return job !== undefined && isCurrent(job)

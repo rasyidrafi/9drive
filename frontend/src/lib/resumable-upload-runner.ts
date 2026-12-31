@@ -19,8 +19,7 @@ async function resetExpiredSession(
   const { item } = job
   await removeCheckpoint({ owner: item.owner, sessionId: session.sessionId })
   item.session = undefined
-  item.bytes = 0
-  state.updateFile(job, { percent: 0 })
+  state.setBytes(job, { value: 0 })
 }
 
 function isExpiredSession(error: unknown) {
@@ -36,7 +35,7 @@ async function handleFailedTransfer(state: UploadState, { job, error }: { job: U
     state.updateFile(job, {
       status: 'error',
       queued: false,
-      canCancel: !!item.session,
+      canCancel: !!item.session || item.initUncertain === true,
       ...(errorCode === undefined ? {} : { errorCode, canRetry: errorCode === 'DIRECT_UPLOAD_NETWORK' || errorCode === 'DIRECT_UPLOAD_PROVIDER' }),
       bytesPerSecond: undefined,
     })
@@ -49,12 +48,15 @@ async function handleUploadFailure(
 ) {
   const { item, batch } = job
   if (!state.isCurrent(batch)) return
-  if (item.session && isCancelPending(error)) {
+  if (isCancelPending(error)) {
+    if (!item.session) item.initUncertain = true
     await markCancelPending(state, job)
     return
   }
-  if (item.session && isExpiredSession(error) && !item.cancelRequested) {
-    await resetExpiredSession(state, { job, session: item.session })
+  if (isExpiredSession(error) && !item.cancelRequested) {
+    if (item.session) await resetExpiredSession(state, { job, session: item.session })
+    item.initUncertain = false
+    item.requestId = crypto.randomUUID()
   }
   await handleFailedTransfer(state, { job, error })
 }

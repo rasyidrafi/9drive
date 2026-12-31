@@ -69,7 +69,7 @@ cp env.example .env
 docker compose -f compose.example.yml up -d --build worker-processing worker-thumbnail worker-compression worker-transfer
 ```
 
-For transfer, bind the local SSH tunnel at 127.0.0.1 port 19417 to coordinator loopback port 9417. Install the public coordinator certificate at `secrets/transfer.crt` or set `TRANSFER_CA_FILE`. Use a private mode-0600 processing token owned by UID 10001. The pinned registration needs both rendition grants. Compression requires a host that permits their isolated decoder sandbox. The [native staging guide](../backend/native/TRANSFER-WORKER.md) describes the worker dependencies.
+Before starting the workers, provision the enabled services' capacity-limited scratch mounts as described in [host budgets](../docs/worker-budgets.md). Use the budget overlay on a shared host. For transfer, bind the local SSH tunnel at 127.0.0.1 port 19417 to coordinator loopback port 9417. Install the public coordinator certificate at `secrets/transfer.crt` or set `TRANSFER_CA_FILE`. Use a private mode-0600 processing token owned by UID 10001. The pinned registration needs both rendition grants. Compression requires a host that permits their isolated decoder sandbox. The [native staging guide](../backend/native/TRANSFER-WORKER.md) describes the worker dependencies.
 
 The example keeps the root filesystem read-only, drops all capabilities, sets `no-new-privileges`, uses private local disk volumes for compression and processing and tmpfs for thumbnail scratch, and applies CPU, memory, and PID limits. Size each scratch volume for every concurrent slot, including input, output, and encoder intermediates. Video tasks need substantially more scratch than image or People tasks.
 

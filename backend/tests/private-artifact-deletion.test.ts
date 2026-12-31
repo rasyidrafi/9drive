@@ -33,6 +33,7 @@ test.skipIf(!database)('only permanent deletion releases private copies, journal
   })
   await prisma.s3StorageConfig.create({ data: { userId, connectedAccountId: accountId, name: 'fixture', bucket: 'fixture',
     region: 'us-east-1', endpoint: 'https://storage.invalid', accessKeyIdEncrypted: encryptText('fixture'), secretAccessKeyEncrypted: encryptText('fixture') } })
+  await prisma.storageAccount.create({ data: { connectedAccountId: accountId } })
   const make = (name: string) => prisma.file.create({ data: { userId, name, provider: 's3', providerFileId: name,
     connectedAccountId: accountId, mimeType: 'image/png', sizeBytes: 100n, checksum: '"revision"', contentSha256: 'a'.repeat(64) }, include: { connectedAccount: true } })
   const source = await make('source')
@@ -43,7 +44,8 @@ test.skipIf(!database)('only permanent deletion releases private copies, journal
     mode: 'derivative', originalBytes: 100n, mimeType: 'image/png', sourceVersion: 'a'.repeat(64) } })
   for (const [state, objectId] of [['retained', 'derivative'], ['retire', 'prior']]) {
     const row = await prisma.compressionObject.create({ data: { userId, accountId, jobId: copy.id, objectId, bytes: 100n, etag: '"revision"', state } })
-    await reconcile(row)
+    if (state === 'retire') await assert.rejects(reconcile(row), { code: 'COMPRESSION_STALE' })
+    else await reconcile(row)
   }
   const digest = 'b'.repeat(64)
   const artifact = { bytes: 100, digest, mime: 'image/webp', expiresAt: new Date(Date.now() + 60_000) }

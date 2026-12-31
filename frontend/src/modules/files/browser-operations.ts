@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { useToast } from '@/components/ui/toast'
+import { apiFetch } from '@/lib/api'
 import { useDriveLayoutActions } from '@/layouts/DriveLayout'
 import type { useFileActions } from './actions'
 import type { useBrowserFiles, useBrowserFolders, useBrowserLocation } from './browser-listing'
@@ -26,6 +27,18 @@ type OperationsOptions = {
 }
 
 export type BrowserNotify = ReturnType<typeof useToast>['notify']
+
+async function linkFolderToGoogle(folderId: string, { reloadFolders, notify }: {
+  reloadFolders: () => Promise<void>; notify: BrowserNotify
+}) {
+  try {
+    await apiFetch(`/folders/${encodeURIComponent(folderId)}/provider-link`, { method: 'POST' })
+    await reloadFolders()
+    notify('Folder linked to Google Drive')
+  } catch {
+    notify('Could not link this folder. Check your Google Drive connection, then try again.', true)
+  }
+}
 
 export function useBrowserOperations({ location, listing, folders, menus, actions, forgetSelection, setMessage, notify }: OperationsOptions) {
   const { activeFolderId, filesPath, browsing } = location
@@ -58,6 +71,7 @@ export function useBrowserOperations({ location, listing, folders, menus, action
   return {
     gridRevision, detailOpen, setDetailOpen, dialog, upload, folderCreation, folderRename, folderDelete,
     renameFile, deleteFile, share, invites, sync, connectedAccounts, openDeletePrompt,
+    linkFolderToGoogle: (folderId: string) => linkFolderToGoogle(folderId, { reloadFolders: folders.reloadFolders, notify }),
     canSync: browsing && connectedAccounts.some((account) => account.provider === 'google_drive'),
   }
 }

@@ -34,6 +34,7 @@ def main() -> int:
         worker = ProcessingWorker(
             Config.from_env(), {"image.rendition": render_rendition},
             tasks=["image.rendition"], concurrency=1,
+            scratch_output_bytes=32 * 1024**2,
             capabilities={"tasks": [{"task": "image.rendition", "inputFormats": ["image/jpeg"],
                                       "maxInputBytes": "67108864", "outputFormats": ["webp"]}]},
         )

@@ -4,6 +4,8 @@
 #
 # Each image is built from the pinned application checkout through the shared
 # multi-target Dockerfile. Keep only the services this host should run.
+# Provision the scratch bind sources on capacity-limited filesystems or under
+# hard project quotas. Do not point them at the host's root filesystem.
 
 services:
   worker-compression:
@@ -18,7 +20,10 @@ services:
     security_opt: [no-new-privileges:true]
     user: "10001:10001"
     volumes:
-      - compression_scratch:/var/lib/9drive/scratch
+      - type: bind
+        source: ${COMPRESSION_SCRATCH_MOUNT:-/srv/9drive-scratch/compression}
+        target: /var/lib/9drive/scratch
+        bind: {create_host_path: false}
     tmpfs:
       - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 2.0
@@ -88,7 +93,10 @@ services:
     security_opt: [no-new-privileges:true]
     user: "10001:10001"
     volumes:
-      - processing_scratch:/var/lib/9drive/scratch
+      - type: bind
+        source: ${PROCESSING_SCRATCH_MOUNT:-/srv/9drive-scratch/processing}
+        target: /var/lib/9drive/scratch
+        bind: {create_host_path: false}
     tmpfs:
       - /tmp:size=64m,uid=10001,gid=10001,mode=0700
     cpus: 4.0
@@ -133,7 +141,10 @@ services:
     mem_limit: 2g
     pids_limit: 128
     volumes:
-      - transfer_scratch:/var/lib/9drive/scratch
+      - type: bind
+        source: ${TRANSFER_SCRATCH_MOUNT:-/srv/9drive-scratch/transfer}
+        target: /var/lib/9drive/scratch
+        bind: {create_host_path: false}
       - type: bind
         source: ${TRANSFER_CA_FILE:-./secrets/transfer.crt}
         target: /coordinator.crt
@@ -155,8 +166,3 @@ secrets:
     file: ${MEDIA_WORKER_SECRET_FILE:-./secrets/media-worker}
   processing-worker:
     file: ${PROCESSING_WORKER_SECRET_FILE:-./secrets/processing-worker}
-
-volumes:
-  transfer_scratch:
-  processing_scratch:
-  compression_scratch:

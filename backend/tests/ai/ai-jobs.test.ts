@@ -188,10 +188,10 @@ test('claims advertise the rendition for the exact task grant and exclude revoke
   }
 })
 
-test('revoked automatic leases cancel on release, failure or expiry and cannot publish', async () => {
+test('revoked automatic leases cancel, and renewal cannot extend beyond the original attempt', async () => {
   const { Prisma } = await import('@prisma/client')
   const [{ prisma }, , , { tokenHash }] = await modules
-  const { actOnLease, reapExpiredJobLeases } = await import('../../src/modules/ai/job-service.js')
+  const { actOnLease, reapExpiredJobLeases, MAX_LEASE_LIFETIME_MS } = await import('../../src/modules/ai/job-service.js')
   const at = new Date()
   const grant = { task: 'image.ocr' as const, modelId: 'test', modelRevision: 'V1' }
   const worker = { id: 'worker', userId: 'owner', status: 'active', managedKey: null, grants: [grant],
@@ -199,7 +199,9 @@ test('revoked automatic leases cancel on release, failure or expiry and cannot p
   const token = 'test-lease'
   const job = { ...grant, id: 'job', userId: worker.userId, workerId: worker.id, fileId: 'file', attempt: 1,
     executionModelId: grant.modelId, executionModelRevision: grant.modelRevision,
-    status: 'leased', frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }], automaticRevoked: true, leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
+    startedAt: at, createdAt: new Date(at.getTime() - MAX_LEASE_LIFETIME_MS), status: 'leased',
+    frameDigests: [{ digest: 'a'.repeat(64), timestampMs: 0 }], automaticRevoked: true,
+    leaseHash: tokenHash(token), leaseExpiresAt: worker.sessionExpiresAt }
   const expired = { ...job, leaseExpiresAt: new Date(at.getTime() - 60_000) }
   const file = { id: job.fileId, userId: worker.userId, provider: 's3', connectedAccountId: 'account',
     providerFileId: 'object', checksum: null, sizeBytes: 1n, mimeType: 'image/png', compressedVersion: null }
@@ -237,6 +239,16 @@ test('revoked automatic leases cancel on release, failure or expiry and cannot p
   })))
   await assert.rejects(actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'complete', result: { text: 'result' } } }), { code: 'LEASE_STALE' })
   assert.equal(execute.mock.calls.length, 1) // disallowed video cleanup, but no publication
+
+  const renew = () => actOnLease(worker, { id: job.id, rawToken: token, action: { kind: 'renew' } })
+  await assert.rejects(renew(), { code: 'LEASE_STALE' })
+  job.automaticRevoked = false
+  job.startedAt = new Date(at.getTime() - MAX_LEASE_LIFETIME_MS + 1_000)
+  const limit = new Date(at.getTime() + 1_000)
+  assert.deepEqual(await renew(), { leaseExpiresAt: limit.toISOString() })
+  assert.deepEqual(update.mock.calls.at(-1)?.[0], { where: { id: job.id }, data: { leaseExpiresAt: limit } })
+  job.startedAt = job.createdAt
+  await assert.rejects(renew(), { code: 'LEASE_STALE' })
 
   const originalSwitch = process.env.VIDEO_FACE_ANALYSIS_ENABLED
   onTestFinished(() => {
@@ -907,6 +919,28 @@ describe.skipIf(!testDatabase)('MySQL leases: concurrent claims, ownership, expi
       await retireAi({ tx, userId: owned.userId, fileId: file.id })
     })
     assert.equal(await prisma.aiJob.findUnique({ where: { id: pending.id } }), null)
+  }, 30_000)
+
+  test('claim prefilter excludes unhooked current compression but not stale versions', async () => {
+    const { owner, worker, job, prisma, post } = await jobsFixture()
+    const owned = await owner()
+    const { row, session } = await worker(owned.userId)
+    const waiting = await job(owned, row, { priority: 0 })
+    const ready = await job(owned, row, { priority: 1 })
+    const { sourceVersion } = await import('../../src/modules/media/version.js')
+    for (const [pending, current] of [[waiting, true], [ready, false]] as const) {
+      const file = await prisma.file.update({ where: { id: pending.fileId }, data: {
+        providerFileId: 'test/quoted"\\é.webp', mimeType: 'Image/WebP ; version=1', checksum: null,
+      } })
+      await prisma.compressionJob.create({ data: { fileId: file.id, userId: owned.userId,
+        sourceVersion: sourceVersion(current ? file : { ...file, providerFileId: 'previous' }),
+        task: 'image.compress', mode: 'review', status: 'review', originalBytes: file.sizeBytes, mimeType: file.mimeType,
+      } })
+    }
+    assert.equal(requiredLease(await post('/claim', session)).id, ready.id)
+    const unmodified = await prisma.aiJob.findUniqueOrThrow({ where: { id: waiting.id } })
+    assert.equal(unmodified.attempt, 0)
+    assert.equal(unmodified.compressionDeadline, null) // The delayed row never reached the locked check.
   }, 30_000)
 })
 

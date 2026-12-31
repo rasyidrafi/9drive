@@ -58,7 +58,9 @@ function fixture(quotaBytes: bigint | null = null) {
     assert.deepEqual(where, { connectedAccountId: 'account', userId: 'owner', status: 'active', connectedAccount: { userId: 'owner', provider: 's3', status: 'connected' } })
     return { ...config, quotaBytes }
   })
+  mock(prisma.s3StorageConfig, 'findFirst', async () => ({ quotaBytes }))
   mock(prisma.uploadSession, 'create', async ({ data }: { data: SessionCreateData }) => {
+    if (sessions.has(data.id)) throw new Error('Duplicate session ID')
     const row: UploadSession = {
       targetConnectedAccountId: null, folderId: null, expectedSha256: input.expectedSha256, s3Offset: 0n, s3UploadId: null,
       s3PartSize: null, s3Parts: null, cancelRequestedAt: null, s3UpdatedAt: null,
@@ -84,14 +86,16 @@ function fixture(quotaBytes: bigint | null = null) {
     if (row) sessions.delete(row.id)
     return { count: row ? 1 : 0 }
   })
-  mock(prisma.compressionObject, 'aggregate', async () => ({ _sum: { bytes: 0n } }))
-  mock(prisma.uploadSession, 'aggregate', async () => ({
-    _sum: { sizeBytes: [...sessions.values()].filter(s => ['s3_multipart', 's3_busy'].includes(s.status)).reduce((sum, s) => sum + s.sizeBytes, 0n) },
-  }))
-  mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, accountId: string) => {
+  const usage = () => [...sessions.values()].filter(s => ['s3_multipart', 's3_busy'].includes(s.status)).reduce((sum, s) => sum + s.sizeBytes, 0n)
+  mock(prisma, '$queryRaw', async (sql: TemplateStringsArray | { sql: string }, id: string) => {
+    if ('sql' in sql) return [{ accountId: 'account', bytes: String(usage()) }]
+    if (id === 'owner') {
+      assert.match(sql.join(''), /FOR SHARE/)
+      return [{ id }]
+    }
     assert.match(sql.join(''), /FOR UPDATE/)
-    assert.equal(accountId, 'account')
-    return [{ totalBytes: quotaBytes, availableBytes: state.availableBytes, lastSyncedAt: new Date() }]
+    assert.equal(id, 'account')
+    return [{ id: 'quota-row' }]
   })
   mock(prisma.storageAccount, 'updateMany', async ({ data }: { data: { availableBytes?: { decrement: bigint } } }) => {
     if (state.availableBytes !== null) state.availableBytes -= data.availableBytes!.decrement
@@ -121,7 +125,7 @@ function fixture(quotaBytes: bigint | null = null) {
     txTail = pending.then(() => undefined, () => undefined)
     return pending
   })
-  return { sessions, files, state, mock }
+  return { sessions, files, state, mock, usage }
 }
 
 test('S3 browser parts start at 8 MiB and respect the S3 part-count limit', () => {
@@ -160,30 +164,29 @@ test('capped multipart sessions reserve across requests and abort releases the h
   assert.deepEqual(calls, ['create', 'abort', 'create'])
 })
 
-test('the locked quota row must still be fresh and consistent when reserving a multipart upload', async () => {
+test('multipart admission rechecks the current cap under lock and ignores audit counters', async () => {
   const { sessions, mock } = fixture(size)
-  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => { throw new Error('unexpected storage request') })
-  for (const row of [
-    { availableBytes: size, lastSyncedAt: new Date(Date.now() - 300_001) },
-    { availableBytes: size, lastSyncedAt: null },
-    { availableBytes: size + 1n, lastSyncedAt: new Date() },
-  ]) {
-    mock(prisma, '$queryRaw', async () => [{ totalBytes: size, ...row }])
-    await assert.rejects(initS3Multipart(input, 'account'), { code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE' })
-  }
-  assert.equal(sessions.size, 0)
-  assert.equal(send.mock.calls.length, 0)
+  let current = size - 1n
+  mock(prisma.s3StorageConfig, 'findFirst', async () => ({ quotaBytes: current }))
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({ UploadId: 'db-only' }))
+  await assert.rejects(initS3Multipart(input, 'account'), { code: 'NO_ACCOUNT_WITH_ENOUGH_SPACE' })
+  assert.equal(send.mock.calls.length, 0, 'no provider request before admission')
+  current = size
+  await initS3Multipart(input, 'account')
+  assert.equal(sessions.size, 1)
+  assert.equal(send.mock.calls.length, 1)
 })
 
 test('capped multipart admits only one concurrent session for a hash', async () => {
   const quota = size
-  const { sessions, mock } = fixture(quota)
+  const { sessions, mock, usage } = fixture(quota)
   const hash = 'a'.repeat(64)
   const locks: string[] = []
-  mock(prisma, '$queryRaw', async (sql: TemplateStringsArray, id: string) => {
+  mock(prisma, '$queryRaw', async (sql: TemplateStringsArray | { sql: string }, id: string) => {
+    if ('sql' in sql) return [{ accountId: 'account', bytes: String(usage()) }]
     assert.match(sql.join(''), /FOR UPDATE/)
     locks.push(id)
-    return [{ totalBytes: quota, availableBytes: quota, lastSyncedAt: new Date() }]
+    return [{ id: 'quota-row' }]
   })
   mock(prisma.file, 'findFirst', async () => null)
   mock(prisma.uploadSession, 'findFirst', async ({ where }: { where: { expectedSha256: string; userId: string } }) => {
@@ -206,8 +209,99 @@ test('capped multipart admits only one concurrent session for a hash', async () 
   assert.equal(sessions.size, 1)
 })
 
+const requestId = '0719b16e-0985-451d-a8ae-25bb620a33e6'
+const initBody = {
+  requestId, fileName: input.fileName, mimeType: input.mimeType, sizeBytes: String(size),
+  sha256: input.expectedSha256, targetAccountId: 'account', allowDuplicate: true,
+}
+
+async function callInit(body: Record<string, unknown> = initBody) {
+  const { initializeUpload } = await import('../src/modules/uploads/upload-route-init.js')
+  const req = { user: { id: 'owner' }, body } as unknown as Parameters<typeof initializeUpload>[0]
+  let code: number | undefined
+  const res = {
+    status: (status: number) => { code = status; return res },
+    json: (body: unknown) => ({ code, body }),
+  } as unknown as Parameters<typeof initializeUpload>[1]
+  return await initializeUpload(req, res) as unknown as { code: number; body: { sessionId: string; offset: number } }
+}
+
+function mockInitRouting({ mock: mockDb }: ReturnType<typeof fixture>, quotaBytes: bigint | null) {
+  let calls = 0
+  mockDb(prisma.connectedAccount, 'findMany', async () => {
+    calls++
+    return [{ id: 'account', provider: 's3', status: 'connected', s3StorageConfig: { quotaBytes, status: 'active' } }]
+  })
+  return () => calls
+}
+
+test('replaying init skips routing and quota, preserves acknowledged progress, and checks the immutable declaration', async () => {
+  const db = fixture(size)
+  const routingCalls = mockInitRouting(db, size)
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => ({ UploadId: 'only-one' }))
+  const first = await callInit()
+  assert.equal(first.code, 201)
+  assert.notEqual(first.body.sessionId, requestId)
+  assert.equal(first.body.offset, 0)
+  assert.equal(db.usage(), size)
+  assert.deepEqual(await callInit(), first)
+  const row = db.sessions.get(first.body.sessionId)!
+  db.sessions.set(row.id, { ...row, s3Offset: part })
+  assert.equal((await callInit()).body.offset, Number(part))
+
+  for (const change of [
+    { allowDuplicate: false }, { fileName: 'different.bin' }, { mimeType: 'text/plain' },
+    { sizeBytes: String(size - 1n) }, { sha256: 'b'.repeat(64) }, { folderId: 'new-folder' }, { targetAccountId: 'new-account' },
+  ]) await assert.rejects(callInit({ ...initBody, ...change }), { code: 'UPLOAD_REQUEST_CONFLICT' })
+  assert.equal(routingCalls(), 1)
+  assert.equal(send.mock.calls.length, 1)
+})
+
+test('concurrent use of a key dispatches only the winning Create', async () => {
+  const db = fixture()
+  mockInitRouting(db, null)
+  const entered = Promise.withResolvers<void>()
+  const allowReply = Promise.withResolvers<void>()
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async () => {
+    entered.resolve()
+    await allowReply.promise
+    return { UploadId: 'winner' }
+  })
+  const first = callInit()
+  const racing = assert.rejects(callInit(), { code: 'UPLOAD_SESSION_BUSY' })
+  try {
+    await entered.promise
+    await racing
+  } finally {
+    allowReply.resolve()
+  }
+  const ready = await first
+  assert.deepEqual(await callInit(), ready)
+  assert.equal(db.sessions.size, 1)
+  assert.equal(send.mock.calls.length, 1)
+})
+
+test('a lost DB acknowledgement for Create must not abort a committed upload', async () => {
+  const db = fixture()
+  mockInitRouting(db, null)
+  const update = prisma.uploadSession.updateMany.bind(prisma.uploadSession)
+  db.mock(prisma.uploadSession, 'updateMany', async (args: Parameters<typeof update>[0]) => {
+    await update(args)
+    throw new Error('Update committed before connection loss')
+  })
+  const send = spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand) => {
+    assert.ok(command instanceof CreateMultipartUploadCommand)
+    return { UploadId: 'committed' }
+  })
+  await assert.rejects(callInit(), { code: 'S3_MULTIPART_FAILED' })
+  assert.equal((await callInit()).body.sessionId, [...db.sessions.keys()][0])
+  assert.equal(send.mock.calls.length, 1)
+})
+
 test('cancellation reports completed when S3 completion won, even if abort returned success', async () => {
-  const { sessions, files, state } = fixture()
+  const db = fixture()
+  const { sessions, files, state } = db
+  mockInitRouting(db, null)
   let key = ''
   let id = ''
   const commands: string[] = []
@@ -222,39 +316,86 @@ test('cancellation reports completed when S3 completion won, even if abort retur
     commands.push('head')
     return { ContentLength: Number(size), Metadata: { '9drive-upload-session': id } }
   })
-  const { sessionId } = await initS3Multipart(input, 'account')
+  const { body: { sessionId } } = await callInit()
   const current = sessions.get(sessionId)!
-  sessions.set(sessionId, { ...current, s3Parts: { key, etags: ['a', 'b', 'c'], checksums: ['one', 'two', 'three'] }, s3Offset: 2n * part })
+  assert.ok(current.s3Parts && typeof current.s3Parts === 'object' && !Array.isArray(current.s3Parts))
+  sessions.set(sessionId, { ...current, s3Parts: { ...current.s3Parts, key, etags: ['a', 'b', 'c'], checksums: ['one', 'two', 'three'] }, s3Offset: 2n * part })
   assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
   assert.deepEqual(commands, ['abort', 'head'])
   assert.equal(files.size, 1)
   assert.equal(sessions.get(sessionId)?.status, 'completed')
   assert.equal(state.audits, 1)
   assert.equal(await abortS3Multipart(sessions.get(sessionId)!), 'completed')
+  assert.equal((await callInit()).body.offset, Number(size))
+})
+
+async function callRequestCancel(userId = 'owner', id = requestId) {
+  const { uploadRouter } = await import('../src/modules/uploads/upload.routes.js')
+  const route = uploadRouter.stack.find(({ route }) => route?.path === '/resumable/request/:requestId')?.route
+  assert.ok(route)
+  const handler = (route as unknown as { stack: Array<{ handle: Function }> }).stack.at(-1)!.handle
+  const req = { user: { id: userId }, params: { requestId: id } }
+  return await new Promise((resolve, reject) => {
+    Promise.resolve(handler(req, { json: resolve }, reject)).catch(reject)
+  })
+}
+
+test('request-key cancellation does not confirm missing rows or act on another owner, and fences delayed replays', async () => {
+  const db = fixture()
+  mockInitRouting(db, null)
+  const calls: string[] = []
+  spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | AbortMultipartUploadCommand) => {
+    if (command instanceof CreateMultipartUploadCommand) { calls.push('create'); return { UploadId: 'request-cancel' } }
+    assert.ok(command instanceof AbortMultipartUploadCommand)
+    calls.push('abort')
+    assert.equal(command.input.UploadId, 'request-cancel')
+    return {}
+  })
+  await assert.rejects(callRequestCancel(), { code: 'UPLOAD_REQUEST_NOT_FOUND' })
+  await callInit()
+  await assert.rejects(callRequestCancel('other-owner'), { code: 'UPLOAD_REQUEST_NOT_FOUND' })
+  assert.deepEqual(await callRequestCancel(), { status: 'canceled' })
+  assert.deepEqual(await callRequestCancel(), { status: 'canceled' })
+  await assert.rejects(callInit(), { code: 'UPLOAD_SESSION_EXPIRED' })
+  assert.deepEqual(calls, ['create', 'abort'])
+  assert.equal(db.usage(), 0n)
 })
 
 test('expiry discovers a lost CreateMultipartUpload response without aborting another key', async () => {
-  const { sessions } = fixture()
+  const db = fixture(size)
+  const { sessions } = db
+  mockInitRouting(db, size)
   const ids: string[] = []
-  let found = true
+  let creates = 0
+  let malformed = true
   spyOn(S3Client.prototype, 'send').mockImplementation(async (command: CreateMultipartUploadCommand | ListMultipartUploadsCommand | AbortMultipartUploadCommand) => {
-    if (command instanceof CreateMultipartUploadCommand) throw new Error('connection lost')
+    if (command instanceof CreateMultipartUploadCommand) { creates++; throw new Error('connection lost') }
     if (command instanceof ListMultipartUploadsCommand) {
+      if (malformed) return { IsTruncated: true }
       const key = command.input.Prefix
-      return { Uploads: [...(found ? [{ Key: key, UploadId: 'orphan' }] : []), { Key: `${key}-other`, UploadId: 'other' }] }
+      return { Uploads: [{ Key: key, UploadId: 'orphan' }, { Key: `${key}-other`, UploadId: 'other' }] }
     }
     assert.ok(command instanceof AbortMultipartUploadCommand)
     ids.push(command.input.UploadId!)
-    found = false
     return {}
   })
-  await assert.rejects(initS3Multipart(input, 'account'), { code: 'S3_MULTIPART_FAILED' })
+  await assert.rejects(callInit(), { code: 'S3_MULTIPART_FAILED' })
+  await assert.rejects(callInit(), { code: 'UPLOAD_SESSION_BUSY' })
+  assert.equal(creates, 1, 'never dispatch a second Create after an ambiguous result')
+  assert.deepEqual(ids, [])
+  assert.equal(db.usage(), size, 'retain the hold until expiry can check again after the create deadline')
+  const id = [...sessions.keys()][0]!
+  const expireLease = () => { sessions.set(id, { ...sessions.get(id)!, s3UpdatedAt: new Date(0) }) }
+  expireLease()
+  await assert.rejects(abortS3Multipart(sessions.get(id)!), { code: 'S3_MULTIPART_FAILED' })
+  assert.equal(db.usage(), size, 'an incomplete provider listing is not proof of cleanup')
+  await assert.rejects(callInit(), { code: 'UPLOAD_CANCEL_PENDING' })
+  malformed = false
+  expireLease()
+  assert.equal((await requestUploadCancellation(sessions.get(id)!)).status, 'canceled')
   assert.deepEqual(ids, ['orphan'])
-  assert.equal(sessions.size, 1, 'retain the key until expiry can check again after the create deadline')
-  const [row] = sessions.values()
-  sessions.set(row.id, { ...row, s3UpdatedAt: new Date(0) })
-  assert.equal(await abortS3Multipart(sessions.get(row.id)!), 'canceled')
-  assert.equal(sessions.size, 0)
+  assert.equal(db.usage(), 0n)
+  await assert.rejects(callInit(), { code: 'UPLOAD_SESSION_EXPIRED' })
 })
 
 test('status and abort routes do not act on another owner’s multipart session', async () => {
@@ -294,7 +435,9 @@ test('multipart progress reports acknowledged metadata without provider calls', 
 })
 
 test('direct acknowledgements advance only after matching S3 metadata and replay safely', async () => {
-  const { sessions, mock: mockDb } = fixture()
+  const db = fixture()
+  const { sessions, mock: mockDb } = db
+  mockInitRouting(db, null)
   mockDb(prisma.connectedAccount, 'findFirst', async () => ({ id: 'account' }))
   const checksum = Buffer.from('b'.repeat(64), 'hex').toString('base64')
   let valid = false
@@ -305,7 +448,7 @@ test('direct acknowledgements advance only after matching S3 metadata and replay
     lists++
     return { Parts: [{ PartNumber: 1, Size: Number(part), ChecksumSHA256: valid ? checksum : 'wrong', ETag: 'etag' }] }
   })
-  const { sessionId } = await initS3Multipart(input, 'account')
+  const { body: { sessionId } } = await callInit()
   const { acknowledgeUploadPart } = await import('../src/modules/uploads/upload-route-direct.js')
   const req = { params: { id: sessionId }, user: { id: 'owner' }, body: { offset: 0, bytes: Number(part), sha256: 'b'.repeat(64) } } as unknown as Parameters<typeof acknowledgeUploadPart>[0]
   let body: unknown
@@ -315,6 +458,7 @@ test('direct acknowledgements advance only after matching S3 metadata and replay
   valid = true
   await acknowledgeUploadPart(req, res)
   assert.deepEqual(body, { status: 'uploading', offset: String(part), partSize: Number(part) })
+  assert.equal((await callInit()).body.offset, Number(part), 'part updates preserve the init receipt')
   await acknowledgeUploadPart(req, res)
   assert.equal(lists, 2, 'a matching replay must not contact S3 again')
   req.body.sha256 = 'c'.repeat(64)

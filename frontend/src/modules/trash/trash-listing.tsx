@@ -1,7 +1,6 @@
-import { RotateCcw, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { ChevronLeft, ChevronRight, RotateCcw, Trash2 } from 'lucide-react'
 import { shifted, useSelectAll, useSelectionRange } from '@/lib/collection-selection'
-import { fileOrderChoices, orderResources } from '@/lib/file-pages'
+import { fileOrderChoices } from '@/lib/file-pages'
 import { SortPicker } from '@/modules/files/controls'
 import {
   ResourceLabel,
@@ -19,10 +18,9 @@ import '@/components/drive/folio-drive.css'
 type TrashState = ReturnType<typeof useTrash>
 
 export function TrashListing({ trash }: { trash: TrashState }) {
-  const [order, setOrder] = useState('Newest first')
   const {
-    files, listHeadingRef, selectAllRef, allSelected, selectedFiles, operation,
-    toggleAll, clearSelection, run, setToDelete,
+    files, listHeadingRef, selectAllRef, allSelected, selectedFiles, operation, page, hasNextPage,
+    toggleAll, clearSelection, run, setToDelete, order, changeOrder,
   } = trash
   return (
     <section className="folio-resource-section" aria-labelledby="trash-files-heading">
@@ -30,9 +28,9 @@ export function TrashListing({ trash }: { trash: TrashState }) {
         <h2 id="trash-files-heading" ref={listHeadingRef} tabIndex={-1}>
           Deleted files
         </h2>
-        {files.length > 0 && (
+        {!operation && (files.length > 0 || page > 1) && (
           <div className="folio-tools flex-wrap">
-            <SortPicker label="Sort deleted files" choices={fileOrderChoices} value={order} onChange={setOrder} />
+            <SortPicker label="Sort deleted files" choices={fileOrderChoices} value={order} onChange={changeOrder} />
           </div>
         )}
       </div>
@@ -46,7 +44,7 @@ export function TrashListing({ trash }: { trash: TrashState }) {
               disabled={!!operation}
               onChange={toggleAll}
             />
-            Select all
+            {page > 1 || hasNextPage ? 'Select this page' : 'Select all'}
           </label>
           {selectedFiles.length > 0 && (
             <>
@@ -63,21 +61,49 @@ export function TrashListing({ trash }: { trash: TrashState }) {
         </div>
       )}
       <div className={`folio-resource-list${files.length > 0 ? ' folio-trash-list' : ''}`} aria-busy={!!operation}>
-        <TrashRows trash={trash} order={order} />
+        <TrashRows trash={trash} />
       </div>
+      <TrashPager trash={trash} />
     </section>
   )
 }
 
-function TrashRows({ trash, order }: { trash: TrashState; order: string }) {
+function TrashPager({ trash }: { trash: TrashState }) {
+  const { page, hasNextPage, listing, operation, goNext, goPrevious } = trash
+  if (page === 1 && !hasNextPage) return null
+  const disabled = Boolean(operation) || listing.pending
+  return (
+    <nav aria-label="Trash pages" aria-busy={listing.pending || undefined} className="mt-6 flex flex-wrap items-center justify-between gap-3">
+      <Button type="button" variant="outline" size="sm" disabled={disabled || page === 1} onClick={goPrevious}>
+        <ChevronLeft size={16} aria-hidden="true" /> Previous
+      </Button>
+      <span role="status" className="text-sm text-dim">Page {page}</span>
+      <Button type="button" variant="outline" size="sm" disabled={disabled || !hasNextPage} onClick={goNext}>
+        Next <ChevronRight size={16} aria-hidden="true" />
+      </Button>
+    </nav>
+  )
+}
+
+function EmptyTrash({ page }: { page: number }) {
+  if (page > 1) return <ResourceNotice>No files remain on this page.</ResourceNotice>
+  return (
+    <EmptyState
+      illustration="trash"
+      title="Trash is empty"
+      description="Files you move to Trash will appear here."
+    />
+  )
+}
+
+function TrashRows({ trash }: { trash: TrashState }) {
   const { listing, slots, files } = trash
-  const ordered = orderResources(files, { order, resource: file => file })
-  const rangeFor = useSelectionRange(trash.selection, () => ordered.map(file => file.id))
+  const rangeFor = useSelectionRange(trash.selection, () => files.map(file => file.id))
   useSelectAll(!listing.pending && !trash.operation && files.length > 0, () => {
     if (!trash.allSelected) trash.toggleAll()
   })
   const hasError = Boolean(listing.error)
-  const retry = () => void listing.reload()
+  const retry = () => trash.page > 1 ? trash.goFirst() : void listing.reload()
   if (listing.pending)
     return slots ? (
       <ResourceLoading trash count={slots} label="Loading Trash…" />
@@ -97,14 +123,10 @@ function TrashRows({ trash, order }: { trash: TrashState; order: string }) {
         </ResourceNotice>
       )}
       {files.length === 0 ? (
-        <EmptyState
-          illustration="trash"
-          title="Trash is empty"
-          description="Files you move to Trash will appear here."
-        />
+        <EmptyTrash page={trash.page} />
       ) : (
         <ul>
-          {ordered.map((file) => (
+          {files.map((file) => (
             <TrashRow key={file.id} file={file} trash={trash} toggle={shift => trash.toggle(file.id, rangeFor(file.id, shift))} />
           ))}
         </ul>

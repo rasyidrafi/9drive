@@ -14,9 +14,23 @@
             "workerBearer": []
           }
         ],
+        "parameters": [
+          {
+            "name": "X-Verification-Heartbeat",
+            "in": "header",
+            "schema": { "type": "string", "const": "1" },
+            "description": "Request a renewable 60-second lease instead of a legacy one-hour lease."
+          }
+        ],
         "responses": {
           "200": {
             "description": "JSON response.",
+            "headers": {
+              "X-Verification-Heartbeat": {
+                "schema": { "type": "string", "const": "1" },
+                "description": "Present when short lease renewal is enabled for this claim."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -92,6 +106,27 @@
           "409": {
             "description": "Lease or source is stale, or coordinator is busy."
           }
+        }
+      }
+    },
+    "/verification/renew": {
+      "post": {
+        "summary": "Renew a short verification lease within its original one-hour deadline",
+        "security": [
+          { "workerBearer": [] }
+        ],
+        "parameters": [
+          {
+            "name": "X-Transfer-Lease",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1, "maxLength": 512 }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Lease renewed." },
+          "401": { "description": "Worker authorization failed." },
+          "409": { "description": "Lease is stale, busy or not renewable." }
         }
       }
     },

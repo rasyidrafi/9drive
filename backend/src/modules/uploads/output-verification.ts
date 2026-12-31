@@ -9,8 +9,8 @@ import type { pinVerificationSource } from '../verification/direct-s3.js'
 
 type Generation = Awaited<ReturnType<typeof pinVerificationSource>>['generation']
 type Check = {
-  file: File; deadline: Date; key: string; bytes: bigint; digest: string; mime: string; etag: string; version: string | null
-  save: (tx: Prisma.TransactionClient, result: { date: Date | null; retry: Date | null }) => Promise<{ count: number }>
+  file: File; key: string; bytes: bigint; digest: string; mime: string; etag: string; version: string | null
+  save: (tx: Prisma.TransactionClient, result: { deadline: Date; date?: Date | null; retry: Date | null }) => Promise<{ count: number }>
 }
 
 function active(userId: string): Prisma.FileWhereInput {
@@ -41,10 +41,10 @@ async function derivative(userId: string, deadline: Date): Promise<Check | undef
   const claim = await prisma.compressionJob.updateMany({ where: { ...where, file: verificationSourceFence(file) },
     data: { outputVerifyAfter: valid ? deadline : null, updatedAt: job.updatedAt } })
   if (!valid || !claim.count) return
-  return { ...valid, deadline,
-    save: (tx, { date, retry }) => tx.compressionJob.updateMany({
+  return { ...valid,
+    save: (tx, { deadline, date, retry }) => tx.compressionJob.updateMany({
       where: { ...where, outputVerifyAfter: deadline, updatedAt: job.updatedAt },
-      data: { outputVerifyAfter: retry, outputModifiedAt: date, updatedAt: job.updatedAt },
+      data: { outputVerifyAfter: retry, ...(date !== undefined && { outputModifiedAt: date }), updatedAt: job.updatedAt },
     }) }
 }
 
@@ -68,31 +68,33 @@ async function privateOutput(userId: string, deadline: Date): Promise<Check | un
   const claim = await prisma.privateArtifact.updateMany({ where: { ...where, verifyAfter: row.verifyAfter },
     data: { verifyAfter: valid ? deadline : null } })
   if (!valid || !claim.count) return
-  return { file, deadline, key, bytes, mime, digest, etag, version,
-    save: (tx, { date, retry }) => tx.privateArtifact.updateMany({ where: { ...where, verifyAfter: deadline },
-      data: { verifyAfter: retry, verifiedModifiedAt: date } }) }
+  return { file, key, bytes, mime, digest, etag, version,
+    save: (tx, { deadline, date, retry }) => tx.privateArtifact.updateMany({ where: { ...where, verifyAfter: deadline },
+      data: { verifyAfter: retry, ...(date !== undefined && { verifiedModifiedAt: date }) } }) }
 }
 
 // WHY: A migration cannot reconstruct an older S3 timestamp from database times.
 // WHY: Read the exact committed key on the trusted worker, never on the coordinator.
-export async function claimOutputCheck(userId: string, deadline: Date) {
-  return await derivative(userId, deadline) ?? await privateOutput(userId, deadline)
+export async function claimOutputCheck({ userId, deadline, kind }: { userId: string; deadline: Date; kind: 'derivative' | 'private' }) {
+  return await (kind === 'derivative' ? derivative(userId, deadline) : privateOutput(userId, deadline))
 }
 
-export async function deferOutputCheck(check: Check, after: Date | null) {
-  await check.save(prisma, { date: null, retry: after })
+export async function deferOutputCheck(check: Check, { deadline, retry }: { deadline: Date; retry: Date | null }) {
+  await check.save(prisma, { deadline, retry })
 }
 
-export async function finishOutputCheck(check: Check, proof: { pinned: PinnedTransferWorker; digest: string; generation: Generation }) {
-  const { file, deadline } = check
+export async function finishOutputCheck(check: Check, { deadline, proof }: {
+  deadline: Date; proof: { pinned: PinnedTransferWorker; digest: string; generation: Generation }
+}) {
+  const { file } = check
   const { modifiedMs, mime, etag, version } = proof.generation
   const match = proof.digest === check.digest && mime === check.mime && (etag === '""' || etag === check.etag) &&
     version === check.version && modifiedMs !== undefined && modifiedMs > 0
   return await prisma.$transaction(async tx => {
     if (!await authorizeVerification(tx, { pinned: proof.pinned, ownerId: file.userId })) return false
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${file.id} AND user_id = ${file.userId} FOR UPDATE`
-    if (deadline.getTime() <= Date.now() || !await tx.file.count({ where: verificationSourceFence(file) })) return false
-    const saved = await check.save(tx, { date: match ? new Date(modifiedMs) : null, retry: null })
+    if (!await tx.file.count({ where: verificationSourceFence(file) }) || deadline.getTime() <= Date.now()) return false
+    const saved = await check.save(tx, { deadline, date: match ? new Date(modifiedMs) : null, retry: null })
     return saved.count === 1
   })
 }

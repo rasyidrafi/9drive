@@ -51,7 +51,7 @@ function authenticate(id, sessionId = id) {
   setAuthSession({ accessToken: 'fake-access-token', sessionId, user: { id, name: id, email: `${id}@example.test` } })
 }
 
-function setup({ hash = makeHash, lookup = () => [] } = {}) {
+function setup({ hash = makeHash, lookup = () => [], transfer, findPendingMatch } = {}) {
   const storage = new Map()
   stubGlobal('localStorage', {
     getItem: key => storage.get(key) ?? null,
@@ -74,7 +74,8 @@ function setup({ hash = makeHash, lookup = () => [] } = {}) {
     return Response.json({ matches: await lookup(files, options.signal) })
   })
   const preflight = createUploadPreflight({
-    queue: async options => { submissions.push(options) },
+    queue: async options => { submissions.push(options); await transfer?.(options) },
+    findPendingMatch,
     publish: review => {
       reviews.push(review)
       if (review?.rows) ready.resolve(review)
@@ -108,7 +109,7 @@ test('hashes files serially and looks up at most 100 unique hashes per request',
 
   first.resolve()
   await upload
-  assert.deepEqual(requests.map(chunk => chunk.length), [100, 1])
+  assert.deepEqual(requests.map(chunk => chunk.length), [1, 100])
   assert.deepEqual(requests[0][0], { sha256: 'file-0' })
   assert.equal(reviews.at(-2).checked, 101)
   assert.equal(reviews.at(-1), null)
@@ -126,7 +127,7 @@ test('reviews server and same-batch matches before forwarding aligned files and 
   const files = ['exact', 'batch-first', 'pending', 'batch-copy', 'new'].map(makeFile)
   const upload = preflight.uploadFiles({ files, folderId: null })
   const review = await ready
-  assert.equal(requests[0].length, 4)
+  assert.equal(requests.flat().length, 4)
   assert.equal(submissions.length, 0)
   assert.deepEqual(review.rows.map(({ index, kind, name }) => [index, kind, name]), [
     [0, 'original', 'exact-stored'], [2, 'pending', 'pending-stored'], [3, 'batch', 'batch-first'],
@@ -210,6 +211,58 @@ test('lookup failure rejects instead of bypassing duplicate checks', async () =>
   await assert.rejects(upload, /Could not check for duplicate files/)
   assert.equal(reviews.at(-1), null)
   assert.equal(submissions.length, 0)
+})
+
+test('hashes ahead of a stalled lookup with bounded buffering and holds the whole selection for consent', async () => {
+  const firstLookup = Promise.withResolvers()
+  const bufferFull = Promise.withResolvers()
+  let hashed = 0
+  const { preflight, ready, requests, submissions } = setup({
+    hash: file => {
+      if (++hashed === 101) bufferFull.resolve()
+      return file.name === 'copy' ? { sha256: 'file-0' } : makeHash(file)
+    },
+    lookup: files => files[0].sha256 === 'file-0' ? firstLookup.promise : [],
+  })
+  const files = [...Array.from({ length: 101 }, (_, index) => makeFile(`file-${index}`)), makeFile('copy')]
+  const upload = preflight.uploadFiles({ files, folderId: null })
+  await bufferFull.promise
+  await Promise.resolve()
+  assert.equal(hashed, 101)
+  assert.equal(requests.length, 1)
+  assert.equal(submissions.length, 0)
+  firstLookup.resolve([])
+  const review = await ready
+  assert.deepEqual(requests.map(part => part.length), [1, 100])
+  assert.deepEqual(review.rows, [{ index: 101, kind: 'batch', name: 'file-0' }])
+  review.onCancel()
+  await upload
+  assert.equal(submissions.length, 0)
+})
+
+test('later preflights overlap transfers but require consent for a match queued by the preceding selection', async () => {
+  const priorTransfer = Promise.withResolvers()
+  const queued = new Map()
+  const hashed = []
+  const { preflight, ready, submissions } = setup({
+    hash: file => { hashed.push(file.name); return { sha256: 'same' } },
+    transfer: async ({ files, identities }) => {
+      queued.set(identities[0].sha256, files[0].name)
+      await priorTransfer.promise
+    },
+    findPendingMatch: digest => queued.get(digest),
+  })
+  const first = preflight.uploadFiles({ files: [makeFile('first')], folderId: null })
+  const second = preflight.uploadFiles({ files: [makeFile('second')], folderId: null })
+  const review = await ready
+  assert.deepEqual(hashed, ['first', 'second'])
+  assert.deepEqual(review.rows, [{ index: 0, kind: 'queued', name: 'first' }])
+  assert.equal(submissions.length, 1)
+  assert.equal(submissions[0].identities[0].allowDuplicate, false)
+  review.onConfirm([0])
+  priorTransfer.resolve()
+  await Promise.all([first, second])
+  assert.equal(submissions[1].identities[0].allowDuplicate, true)
 })
 
 test('same name, size and MIME but different bytes upload without review', async () => {

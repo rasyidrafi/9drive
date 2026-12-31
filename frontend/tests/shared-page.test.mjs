@@ -15,7 +15,9 @@ const invite = {
 }
 const linkDeletion = ['DELETE', '/files/file%2F1%3Fx%23y/share']
 const inviteDeletion = ['DELETE', '/invites/invite%2F1%3Fx%23y']
-const listingCalls = [['GET', '/files/shared-links'], ['GET', '/invites']]
+const sentPath = '/invites?direction=sent'
+const receivedPath = '/invites?direction=received'
+const listingCalls = [['GET', '/files/shared-links'], ['GET', sentPath], ['GET', receivedPath]]
 let dom, vite, act, h, createRoot, MemoryRouter, Routes, Route, SharedPage, root, container
 let handleRequest
 
@@ -70,7 +72,7 @@ async function render(getResponse) {
   handleRequest = async (path, { method = 'GET' } = {}) => {
     calls.push([method, path])
     return getResponse?.(method, path) ?? {
-      '/files/shared-links': { shares: [] }, '/invites': { sent: [], received: [] },
+      '/files/shared-links': { shares: [] }, [sentPath]: { sent: [] }, [receivedPath]: { received: [] },
     }[path]
   }
   container = document.body.appendChild(document.createElement('div'))
@@ -115,7 +117,7 @@ for (const [label, shares, received, sent, heading] of [
   test(`sort control is in the first section heading for ${label}`, async () => {
     await render((method, path) => {
       if (path === '/files/shared-links') return { shares }
-      if (path === '/invites') return { received, sent }
+      if (path === sentPath || path === receivedPath) return { received, sent }
     })
     const sectionHeading = container.querySelector(`#${heading}`)?.closest('.folio-section')
     assert.ok(sectionHeading?.querySelector('[aria-label="Sort shared items"]'))
@@ -162,7 +164,7 @@ test('failed invitation revocation preserves records and retries the escaped DEL
       if (++attempts === 1) throw new Error('Could not revoke the invitation. Please try again.')
       return {}
     }
-    if (path === '/invites') return { sent: attempts < 2 ? [invite] : [], received: [] }
+    if (path === sentPath) return { sent: attempts < 2 ? [invite] : [] }
     if (path === '/files/shared-links') return { shares: [share('first-link', file)] }
   })
 
@@ -179,5 +181,37 @@ test('failed invitation revocation preserves records and retries the escaped DEL
   assert.ok(dialog() === null)
   assert.equal(inviteControls().length, 0)
   assert.equal(linkControls(file.name).length, 1)
-  assert.deepEqual(calls, [...listingCalls, inviteDeletion, inviteDeletion, listingCalls[1]])
+  assert.deepEqual(calls, [...listingCalls, inviteDeletion, inviteDeletion, ...listingCalls.slice(1)])
+})
+
+test('sent and received invitation pages advance independently and recover from an empty last page', async () => {
+  const firstReceived = { ...invite, id: 'first-received', target: { name: 'Received #1' } }
+  const secondReceived = { ...invite, id: 'second-received', target: { name: 'Received #2' } }
+  const sentNextPath = `${sentPath}&sentCursor=sent%2F1%3Fx%23`
+  const receivedNextPath = `${receivedPath}&receivedCursor=received%2F1%3Fx%23`
+  const calls = await render((_method, path) => {
+    if (path === sentPath) return { sent: [invite], nextSentCursor: 'sent/1?x#' }
+    if (path === receivedPath) return { received: [firstReceived], nextReceivedCursor: 'received/1?x#' }
+    if (path === sentNextPath) return { sent: [], nextSentCursor: null }
+    if (path === receivedNextPath) return { received: [secondReceived], nextReceivedCursor: null }
+  })
+  const pageNav = (direction) => container.querySelector(`nav[aria-label="${direction} invitation pages"]`)
+
+  await clickByText(pageNav('sent'), 'button', 'Next page')
+  assert.match(pageNav('sent').textContent, /Page 2/)
+  assert.match(container.textContent, /No invitations on this page/)
+  assert.match(container.textContent, /Received #1/)
+  assert.equal(inviteControls().length, 0)
+  assert.equal(document.activeElement?.id, 'shared-invited')
+
+  await clickByText(pageNav('received'), 'button', 'Next page')
+  assert.match(pageNav('received').textContent, /Page 2/)
+  assert.match(container.textContent, /Received #2/)
+  assert.doesNotMatch(container.textContent, /Received #1/)
+
+  await clickByText(pageNav('sent'), 'button', 'Previous page')
+  assert.match(pageNav('sent').textContent, /Page 1/)
+  assert.equal(inviteControls().length, 1)
+  assert.match(container.textContent, /Received #2/)
+  assert.deepEqual(calls, [...listingCalls, ['GET', sentNextPath], ['GET', receivedNextPath], ['GET', sentPath]])
 })

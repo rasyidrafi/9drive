@@ -2,6 +2,8 @@ import {
   AbortMultipartUploadCommand,
   HeadObjectCommand,
   ListMultipartUploadsCommand,
+  type ListMultipartUploadsCommandInput,
+  type ListMultipartUploadsCommandOutput,
   type S3Client,
 } from '@aws-sdk/client-s3'
 import type { UploadSession } from '@prisma/client'
@@ -14,6 +16,7 @@ import { busyError, hasUploadId, type LockedSession, upstreamError } from './s3-
 export const OPERATION_MS = 600_000
 
 type ProviderTarget = { bucket: string; key: string; abortSignal: AbortSignal }
+type UploadCursor = Pick<ListMultipartUploadsCommandInput, 'KeyMarker' | 'UploadIdMarker'>
 export type Config = Awaited<ReturnType<typeof getS3ConfigForAccount>>
 export type ProviderLease = { config: Config; client: S3Client; abortSignal: AbortSignal }
 
@@ -36,9 +39,18 @@ export async function abortProviderUpload(
     )
     return true
   } catch (error) {
-    if (!isS3Error(error, { name: 'NoSuchUpload', status: HTTP.NOT_FOUND })) throw error
+    if (!isS3Error(error, { name: 'NoSuchUpload' })) throw error
     return false
   }
+}
+
+function nextUploadCursor(page: ListMultipartUploadsCommandOutput, previous: UploadCursor): UploadCursor | null {
+  if (!page.IsTruncated) return null
+  const { NextKeyMarker: KeyMarker, NextUploadIdMarker: UploadIdMarker } = page
+  if (KeyMarker === undefined || KeyMarker === '' ||
+      (KeyMarker === previous.KeyMarker && UploadIdMarker === previous.UploadIdMarker))
+    throw upstreamError()
+  return { KeyMarker, UploadIdMarker }
 }
 
 export async function cleanUnknownUpload(
@@ -46,21 +58,23 @@ export async function cleanUnknownUpload(
   { bucket, key, abortSignal }: ProviderTarget,
 ) {
   // WHY: After a lost Create response, abort only exact matches for the unique session key.
-  let KeyMarker: string | undefined
-  let UploadIdMarker: string | undefined
-  do {
+  let cursor: UploadCursor = {}
+  for (;;) {
+    abortSignal.throwIfAborted()
     const page = await client.send(
-      new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: key, KeyMarker, UploadIdMarker }),
+      new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: key, ...cursor }),
       { abortSignal },
     )
     for (const upload of page.Uploads ?? []) {
-      if (upload.Key === key && hasUploadId(upload.UploadId))
-        await abortProviderUpload(client, { bucket, key, uploadId: upload.UploadId, abortSignal })
+      if (upload.Key !== key) continue
+      if (!hasUploadId(upload.UploadId)) throw upstreamError()
+      abortSignal.throwIfAborted()
+      await abortProviderUpload(client, { bucket, key, uploadId: upload.UploadId, abortSignal })
     }
-    if (!page.IsTruncated) return
-    KeyMarker = page.NextKeyMarker
-    UploadIdMarker = page.NextUploadIdMarker
-  } while (KeyMarker !== undefined && KeyMarker !== '')
+    const next = nextUploadCursor(page, cursor)
+    if (!next) return
+    cursor = next
+  }
 }
 
 export async function objectMatches(

@@ -1,5 +1,9 @@
-# Optional limits for the three standalone workers on one trusted host.
+# Use the systemd cgroup driver and provision a host-specific slice with hard limits.
+x-worker-envelope: &worker-envelope
+  cgroup_parent: ${WORKER_CGROUP_PARENT:-app-9driveworkers.slice}
+
 x-host-budget: &host-budget
+  <<: *worker-envelope
   environment:
     WORKER_BUDGET_DIR: /var/lib/9drive/worker-budget
     WORKER_BUDGET_CPU: ${WORKER_BUDGET_CPU:-4}
@@ -13,5 +17,8 @@ services:
   worker-thumbnail: *host-budget
   worker-compression: *host-budget
   worker-processing: *host-budget
+  # Both transfer queues share this container's 2 CPU / 2 GiB hard allowance.
+  # Keep upload verification and archive admission independent from media leases.
+  worker-transfer: *worker-envelope
 volumes:
   host-budget:

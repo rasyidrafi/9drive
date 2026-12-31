@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { acquireHostSlot } from '../workers/host-budget.js'
 import { canProcess } from '../workers/processing-capabilities.js'
 import type { RangeReadOptions, ReadRange } from '../media-frames/types.js'
-import { createScratchAdmission } from '../workers/scratch-capacity.js'
+import { createScratchAdmission, scratchOutputLimit } from '../workers/scratch-capacity.js'
 import {
   capabilityReport,
   limitCapabilities,
@@ -311,12 +311,13 @@ async function uploadOutputs(
 }
 
 async function executeEngine(
-  { job, engine, paths, signal, rangeInput }: {
+  { job, engine, paths, signal, rangeInput, scratchOutputBytes }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
     rangeInput?: { size: number; read: ReadRange }
+    scratchOutputBytes?: bigint
   },
 ): Promise<Record<string, unknown>> {
   const result = await engine.execute({
@@ -326,6 +327,7 @@ async function executeEngine(
     params: job.params,
     signal,
     ...(rangeInput === undefined ? {} : { rangeInput }),
+    ...(scratchOutputBytes === undefined ? {} : { scratchOutputBytes }),
   })
   return assertResultRecord(result)
 }
@@ -359,11 +361,13 @@ async function runJobPhases(
     engine,
     paths,
     signal,
+    scratchSlotBytes,
   }: {
     job: ProcessingJob
     engine: ProcessingEngine
     paths: JobPaths
     signal: AbortSignal
+    scratchSlotBytes?: bigint
   },
 ): Promise<void> {
   let rangeInput: { size: number; read: ReadRange } | undefined
@@ -373,7 +377,12 @@ async function runJobPhases(
     await client.downloadInput({ job, destination: paths.input, signal })
   }
   assertLease(signal)
-  const result = await executeEngine({ job, engine, paths, signal, ...(rangeInput === undefined ? {} : { rangeInput }) })
+  const scratchOutputBytes = job.task === 'video.rendition' && scratchSlotBytes !== undefined
+    ? scratchOutputLimit(scratchSlotBytes, BigInt(job.inputBytes)) : undefined
+  const result = await executeEngine({ job, engine, paths, signal,
+    ...(rangeInput === undefined ? {} : { rangeInput }),
+    ...(scratchOutputBytes === undefined ? {} : { scratchOutputBytes }),
+  })
   assertLease(signal)
   const names = await listOutputFiles(paths.output)
   if (job.task === 'people.grouping' && names.length !== 0) throw new ProcessingWorkerError(ERROR_INVALID_OUTPUT)
@@ -463,10 +472,12 @@ async function executeJob(
     job,
     shutdown,
     options,
+    scratchSlotBytes,
   }: {
     job: ProcessingJob
     shutdown: AbortSignal
     options: ProcessingRunnerOptions
+    scratchSlotBytes?: bigint
   },
 ): Promise<void> {
   const leaseLost = new AbortController()
@@ -490,7 +501,9 @@ async function executeJob(
     assertLease(workSignal)
     directory = await createWorkDirectory(options.workRoot)
     const paths = await prepareJobPaths(directory)
-    await runJobPhases(client, { job, engine, paths, signal: workSignal })
+    await runJobPhases(client, { job, engine, paths, signal: workSignal,
+      ...(scratchSlotBytes === undefined ? {} : { scratchSlotBytes }),
+    })
   } catch (error) {
     await handleJobError(client, {
       job,
@@ -542,16 +555,18 @@ function trackJob(
     options,
     active,
     activeCount,
+    scratchSlotBytes,
   }: {
     job: ProcessingJob
     signal: AbortSignal
     options: ProcessingRunnerOptions
     active: Set<Promise<void>>
     activeCount: ActiveCounter
+    scratchSlotBytes: bigint
   },
 ): void {
   activeCount.value += 1
-  const work = processProcessingJob(client, { job, signal, options })
+  const work = executeJob(client, { job, shutdown: signal, options, scratchSlotBytes })
     .finally(() => {
       activeCount.value -= 1
       active.delete(work)
@@ -575,18 +590,18 @@ async function pollOnce(client: ProcessingWorkerClientLike, context: PollContext
     await Promise.race(active)
     return
   }
-  const limit = await admission.claimLimit(active.size)
-  if (limit === undefined) {
+  const capacity = await admission.claimCapacity(active.size)
+  if (capacity === undefined) {
     await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
-  const job = await client.claim(claimSignal, limit)
+  const job = await client.claim(claimSignal, capacity.maxInputBytes)
   if (claimSignal.aborted) return
   if (job === null) {
     await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
-  trackJob(client, { job, signal, options, active, activeCount })
+  trackJob(client, { job, signal, options, active, activeCount, scratchSlotBytes: capacity.slotBytes })
 }
 
 async function pollJobs(client: ProcessingWorkerClientLike, context: PollContext): Promise<void> {

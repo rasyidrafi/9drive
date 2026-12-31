@@ -1,5 +1,6 @@
 import { runArchive } from './modules/archive/worker.js'
 import { runVerification } from './modules/verification/direct-verification.js'
+import { verificationSlots } from './modules/verification/lease-policy.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { remoteTransferClientConfig } from './config/remote-transfer-client.js'
 import { cleanupDirectScratch } from './modules/workers/direct-scratch.js'
@@ -60,7 +61,7 @@ try {
   await cleanupDirectScratch(config.root)
   const options = { ...config, signal: jobController.signal }
   await Promise.all([
-    runQueue(claimController.signal, [() => runVerification(options)]),
+    ...Array.from({ length: verificationSlots }, () => runQueue(claimController.signal, [() => runVerification(options)])),
     runQueue(claimController.signal, [
       () => runArchive({ ...options, signal: AbortSignal.any([jobController.signal, AbortSignal.timeout(archiveTimeoutMs)]) }),
     ]),

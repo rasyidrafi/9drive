@@ -21,6 +21,9 @@ import { tokenHash } from './worker-auth.js'
 export { invalidLease } from './job-claim.js'
 
 const RECOVERY_BATCH = 32
+const MAX_LEASE_MINUTES = 30
+const MS_PER_MINUTE = 60_000
+export const MAX_LEASE_LIFETIME_MS = MAX_LEASE_MINUTES * MS_PER_MINUTE
 
 type Tx = Prisma.TransactionClient
 type FailureCode = 'UNSUPPORTED' | 'INVALID_INPUT' | 'TEMPORARY' | 'INFERENCE_FAILED'
@@ -208,6 +211,13 @@ function hasLiveLease(job: AiJob, now: Date) {
   return job.status === 'leased' && job.leaseExpiresAt != null && job.leaseExpiresAt > now
 }
 
+function renewedExpiry(job: AiJob, now: Date) {
+  const limit = plusMs(job.startedAt ?? job.createdAt, MAX_LEASE_LIFETIME_MS)
+  if (limit <= now) throw invalidLease()
+  const requested = plusMs(now, LEASE_MS)
+  return requested < limit ? requested : limit
+}
+
 async function completeLease(
   tx: Tx,
   { job, result: raw, now }: { job: AiJob; result: unknown; now: Date },
@@ -244,7 +254,7 @@ export async function actOnLease(
       return await completeLease(tx, { job, result: action.result, now })
     if (!hasLiveLease(job, now)) throw invalidLease()
     if (action.kind === 'renew') {
-      const leaseExpiresAt = plusMs(now, LEASE_MS)
+      const leaseExpiresAt = renewedExpiry(job, now)
       await tx.aiJob.update({ where: { id }, data: { leaseExpiresAt, ...action.progress } })
       return { leaseExpiresAt: leaseExpiresAt.toISOString() }
     }

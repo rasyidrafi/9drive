@@ -5,6 +5,7 @@ db=transfer_job_test
 db_env=TRANSFER_TEST_DATABASE_URL
 case "${1:-compression}" in
   migration) test_file=tests/external-worker-migration.test.ts ;;
+  managed-quota) test_file=tests/managed-quota.test.ts; db=managed_quota_test; db_env=MANAGED_QUOTA_TEST_DATABASE_URL ;;
   compression) test_file=tests/direct-compression-e2e.test.ts ;;
   lossless) test_file=tests/direct-compression-e2e-lossless.test.ts ;;
   resume) test_file=tests/direct-compression-e2e-resume.test.ts ;;
@@ -60,7 +61,17 @@ if [[ "${1:-}" == migration ]]; then
   mysql --no-defaults --protocol=socket --socket="$root/mysql.sock" -uroot "$db" < tests/external-worker-migration.sql
   mv "$root"/upgrade/* "$root/prisma/migrations/"
 fi
+if [[ "${1:-}" == managed-quota ]]; then
+  mv "$root/prisma/migrations/20270212000000_s3_managed_quota" "$root/"
+  bunx --no-install prisma migrate deploy --schema "$root/prisma/schema.prisma"
+  mysql --no-defaults --protocol=socket --socket="$root/mysql.sock" -uroot "$db" < tests/managed-quota-fixture.sql
+  mv "$root/20270212000000_s3_managed_quota" "$root/prisma/migrations/"
+fi
 bunx --no-install prisma migrate deploy --schema "$root/prisma/schema.prisma"
+if [[ "${1:-}" == managed-quota ]]; then
+  mysql --no-defaults --protocol=socket --socket="$root/mysql.sock" -uroot -e "CREATE USER 'runtime'@'127.0.0.1' IDENTIFIED BY '$password'; GRANT SELECT, INSERT, UPDATE, DELETE ON $db.* TO 'runtime'@'127.0.0.1';"
+  export "$db_env=mysql://runtime:$password@127.0.0.1:$port/$db"
+fi
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$root/key.pem" -out "$root/cert.pem" -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:TRUE >/dev/null 2>&1
 export DIRECT_E2E_SCRATCH_PARENT="$root"
 export NODE_EXTRA_CA_CERTS="$root/cert.pem" DIRECT_COMPRESSION_E2E_CERT="$root/cert.pem" DIRECT_COMPRESSION_E2E_KEY="$root/key.pem"

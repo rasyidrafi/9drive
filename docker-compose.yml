@@ -2,6 +2,12 @@ services:
   mysql:
     image: mysql:8.4
     restart: unless-stopped
+    cpus: ${MYSQL_CPUS:-2.0}
+    mem_limit: ${MYSQL_MEMORY_LIMIT:-2g}
+    pids_limit: ${MYSQL_PIDS_LIMIT:-256}
+    command:
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL_BYTES:-536870912}
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-80}
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-9drive}
@@ -25,6 +31,9 @@ services:
       args:
         AI_ENABLED: ${AI_ENABLED:-false}
     restart: unless-stopped
+    cpus: ${API_CPUS:-2.0}
+    mem_limit: ${API_MEMORY_LIMIT:-2g}
+    pids_limit: ${API_PIDS_LIMIT:-128}
     depends_on:
       mysql:
         condition: service_healthy
@@ -36,7 +45,7 @@ services:
       VIDEO_OUTPUT_TOTAL_BYTES: ${VIDEO_OUTPUT_TOTAL_BYTES:-34359738368}
       VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}?connection_limit=${MYSQL_API_CONNECTIONS:-12}
       APP_PORT: 4000
       <<: &direct-control
         TRUSTED_COMPRESSION_WORKER_ID: ${TRUSTED_COMPRESSION_WORKER_ID:?Set trusted external compression worker IDs}
@@ -100,7 +109,7 @@ services:
     environment:
       <<: &rendition-env
         <<: *direct-control
-        DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}
+        DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}?connection_limit=${MYSQL_WORKER_CONNECTIONS:-6}
         FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
         JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
         TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
@@ -153,7 +162,7 @@ services:
       - /tmp:size=32m,mode=1777
     environment:
       <<: *direct-control
-      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock
+      DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@localhost:3306/${MYSQL_DATABASE:-9drive}?socket=/var/run/mysqld/mysqld.sock&connection_limit=${MYSQL_WORKER_CONNECTIONS:-6}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-jwt-secret-at-least-32-chars}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-change-this-encryption-key-32bytes!}
@@ -178,6 +187,9 @@ services:
         # Baked into the frontend build; independent of AI and server behavior.
         VITE_THUMBNAIL_REUSE: ${VITE_THUMBNAIL_REUSE:-true}
     restart: unless-stopped
+    cpus: ${FRONTEND_CPUS:-1.0}
+    mem_limit: ${FRONTEND_MEMORY_LIMIT:-512m}
+    pids_limit: ${FRONTEND_PIDS_LIMIT:-384}
     depends_on:
       backend:
         condition: service_healthy

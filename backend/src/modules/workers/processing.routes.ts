@@ -2,8 +2,8 @@ import { serveProviderInput, processingSource } from './processing-source.js'
 import { offerInput } from './signed-input.js'
 import { readProcessingRange } from './processing-range.js'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, extname, join, resolve } from 'node:path'
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
+import { extname, join } from 'node:path'
 import { Prisma, type ProcessingJob } from '@prisma/client'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
@@ -17,11 +17,12 @@ import { availableProcessingTasks, processingDir, processingTasks } from './proc
 import { canProcess, isTransferTask, needsRange, scratchInputBytes } from './processing-capabilities.js'
 import { tokenHash } from './runtime.js'
 import { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
-import { videoOutputLimits, type VideoOutputLimits } from '../renditions/video-output-budget.js'
+import { videoOutputLimits } from '../renditions/video-output-budget.js'
 import { verifiedEtagSchema, verifiedLastModifiedSchema } from '../s3/direct-requirements.js'
 import { signArtifactPut, confirmArtifact } from '../s3/direct-artifact.js'
 import { changed } from '../renditions/source-provider.js'
 import { processingObjectKey } from './processing-object.js'
+import { OUTPUT_NAME_PATTERN, prepareReceipt, recoverOutputReceipts } from './processing-receipts.js'
 
 export const PROCESSING_LEASE_MS = 120_000
 export { PROCESSING_HEARTBEAT_MS } from './processing-heartbeat.js'
@@ -38,15 +39,12 @@ const COMPLETED_STATUS = 'completed'
 const FAILED_STATUS = 'failed'
 const WORKER_FAILED_CODE = 'WORKER_FAILED'
 const OUTPUT_DIR_NAME = 'output'
-const OUTPUT_TEMP_PREFIX = '.'
-const OUTPUT_TEMP_SUFFIX = '.tmp'
 const WORKSPACE_LOCK_NAME = '.workspace.lock'
 const WORKSPACE_LOCK_STALE_MS = 3_600_000
 const WORKSPACE_LOCK_ATTEMPTS = 2
 const LEASE_CHECK_MS = 15_000
 const BEARER_PREFIX = 'bearer '
 const TOKEN_PATTERN = /^[\x21-\x7e]{1,512}$/
-const OUTPUT_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,190}$/
 const JOB_ID_SCHEMA = z.string().uuid()
 const MAX_TOKEN_LENGTH = 512
 const MAX_TASK_NAME_LENGTH = 40
@@ -114,13 +112,6 @@ type RenewOptions = { worker: ProcessingWorker; proof: LeaseProof; input: RenewI
 type CompleteOptions = { worker: ProcessingWorker; proof: LeaseProof; result: Record<string, unknown> }
 type InputRequest = { res: Response; worker: ProcessingWorker; proof: LeaseProof }
 type OutputRequest = { req: Request; worker: ProcessingWorker; proof: LeaseProof }
-type OutputBudget = {
-  existingBytes: bigint
-  existingFiles: number
-  existingSize: bigint
-  hasTarget: boolean
-}
-type BudgetCheck = { declared: number | null; limits: VideoOutputLimits }
 type WorkspaceLock = { release: () => Promise<void> }
 type LeaseGuard = { signal: AbortSignal; stop: () => void }
 
@@ -157,10 +148,6 @@ const completeSchema = z.strictObject({
 const emptySchema = z.strictObject({})
 const claimSchema = z.strictObject({ maxInputBytes: z.string().regex(/^(0|[1-9]\d{0,18})$/).optional() })
 const outputSchema = z.strictObject({ verifiedEtag: verifiedEtagSchema, verifiedLastModified: verifiedLastModifiedSchema, action: z.enum(['sign', 'ack']), bytes: z.number().int().nonnegative().safe(), digest: z.string().regex(/^[a-fA-F0-9]{64}$/) })
-const MAX_RECEIPT_KEY_LENGTH = 512
-const MAX_RECEIPT_MIME_LENGTH = 100
-const MAX_RECEIPT_BYTES = 4096
-const receiptSchema = z.strictObject({ key: z.string().max(MAX_RECEIPT_KEY_LENGTH), bytes: z.number().int().nonnegative().safe(), digest: z.string().regex(/^[a-f0-9]{64}$/), mime: z.string().max(MAX_RECEIPT_MIME_LENGTH) })
 
 function denied(): never {
   throw new HttpError(HTTP.UNAUTHORIZED, 'PROCESSING_AUTH', 'Processing worker authentication failed.')
@@ -176,10 +163,6 @@ function staleLease(): never {
 
 function notFound(): never {
   throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')
-}
-
-function outputLimit(): never {
-  throw new HttpError(HTTP.CONTENT_TOO_LARGE, 'PROCESSING_OUTPUT_LIMIT', 'Output limit exceeded.')
 }
 
 function workspaceBusy(): never {
@@ -644,6 +627,10 @@ async function completeJob({ worker, proof, result }: CompleteOptions): Promise<
   const job = await requireLease({ worker, proof })
   const lock = await acquireWorkspaceLock(job.id)
   try {
+    if (job.task === 'video.rendition') {
+      await requireLease({ worker, proof })
+      await recoverOutputReceipts(outputWorkspace(job.id))
+    }
     const now = new Date()
     const updated = await prisma.processingJob.updateMany({
       where: leaseWhere({ worker, proof, now }),
@@ -715,56 +702,15 @@ async function serveInput({ res, worker, proof }: InputRequest): Promise<void> {
   throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'PROCESSING_INPUT_UNAVAILABLE', 'Processing input unavailable.')
 }
 
-async function receiptBytes(path: string): Promise<bigint> {
-  if ((await stat(path)).size > MAX_RECEIPT_BYTES) outputLimit()
-  const raw = await readFile(path, 'utf8')
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { outputLimit() }
-  const receipt = receiptSchema.safeParse(value)
-  if (!receipt.success) outputLimit()
-  return BigInt(receipt.data.bytes)
-}
-
-async function outputBudget(outputDir: string, name: string): Promise<OutputBudget> {
-  const entries = await readdir(outputDir, { withFileTypes: true })
-  let existingBytes = BigInt(0)
-  let existingSize = BigInt(0)
-  let hasTarget = false
-  for (const entry of entries) {
-    if (!entry.isFile()) outputLimit()
-    const size = await receiptBytes(join(outputDir, entry.name))
-    existingBytes += size
-    if (entry.name === name) {
-      hasTarget = true
-      existingSize = size
-    }
-  }
-  return { existingBytes, existingFiles: entries.length, existingSize, hasTarget }
-}
-
-function checkOutputBudget(budget: OutputBudget, { declared, limits }: BudgetCheck): void {
-  if (!budget.hasTarget && budget.existingFiles >= limits.files) outputLimit()
-  if (declared === null) return
-  if (declared > limits.fileBytes) outputLimit()
-  if (budget.existingBytes - budget.existingSize + BigInt(declared) > BigInt(limits.totalBytes)) {
-    outputLimit()
-  }
-}
-
 function outputName(req: Request): string {
   const name = req.params.name
   if (typeof name !== 'string' || !OUTPUT_NAME_PATTERN.test(name)) validationError()
   return name
 }
 
-function safeOutputPath(outputDir: string, name: string): string {
-  const finalPath = resolve(outputDir, name)
-  if (dirname(finalPath) !== resolve(outputDir)) validationError()
-  return finalPath
-}
-
-async function removeTemp(path: string): Promise<void> {
-  await rm(path, { force: true }).catch(() => undefined)
+function outputWorkspace(id: string) {
+  const workspaceDir = processingDir(id)
+  return { workspaceDir, outputDir: join(workspaceDir, OUTPUT_DIR_NAME) }
 }
 
 const OUTPUT_MIME: Record<string, string> = {
@@ -774,40 +720,17 @@ const OUTPUT_MIME: Record<string, string> = {
   '.json': 'application/json', '.vtt': 'text/vtt',
 }
 
-async function writeOutputReceipt({ workspaceDir, outputDir, name, options, worker, proof }: {
-  workspaceDir: string; outputDir: string; name: string; options: object; worker: OutputRequest['worker']; proof: OutputRequest['proof']
-}): Promise<void> {
-  const tempPath = join(workspaceDir, `${OUTPUT_TEMP_PREFIX}${randomUUID()}${OUTPUT_TEMP_SUFFIX}`)
-  try {
-    await writeFile(tempPath, JSON.stringify(options), { flag: 'wx', mode: PRIVATE_FILE_MODE })
-    await requireLease({ worker, proof })
-    await rename(tempPath, safeOutputPath(outputDir, name))
-  } finally {
-    await removeTemp(tempPath)
-  }
-}
-
-async function prepareOutputBudget({ job, outputDir, name, bytes }: {
-  job: ProcessingJob; outputDir: string; name: string; bytes: number
-}): Promise<void> {
-  await mkdir(outputDir, { recursive: true, mode: PRIVATE_DIRECTORY_MODE })
-  const budget = await outputBudget(outputDir, name)
-  const limits = job.task === 'video.rendition' ? videoOutputLimits() : {
-    files: MAX_OUTPUT_FILES, fileBytes: MAX_OUTPUT_FILE_BYTES, totalBytes: MAX_OUTPUT_TOTAL_BYTES,
-  }
-  checkOutputBudget(budget, { declared: bytes, limits })
-}
-
-async function acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag, verifiedLastModified }: {
+async function acknowledgeOutput({ job, source, options, commit, worker, proof, verifiedEtag, verifiedLastModified }: {
   job: ProcessingJob; source: NonNullable<Awaited<ReturnType<typeof processingSource>>>
-  options: ReturnType<typeof outputDeclaration>; verifiedEtag?: string; verifiedLastModified?: string; workspaceDir: string; outputDir: string; name: string
+  options: ReturnType<typeof outputDeclaration>; verifiedEtag?: string; verifiedLastModified?: string; commit: () => Promise<void>
   worker: OutputRequest['worker']; proof: OutputRequest['proof']
 }) {
   const ticket = await confirmArtifact(source.file, { ...options, expiresAt: job.leaseExpiresAt, verifiedEtag, verifiedLastModified })
   await requireLease({ worker, proof })
   if (!await processingSource(job)) notFound()
   if (ticket) return ticket
-  await writeOutputReceipt({ workspaceDir, outputDir, name, options, worker, proof })
+  await requireLease({ worker, proof })
+  await commit()
   return null
 }
 
@@ -828,11 +751,15 @@ async function storeOutput({ req, worker, proof }: OutputRequest) {
   const input = parseBody(outputSchema, req.body)
   const name = outputName(req)
   const options = outputDeclaration(name, { jobId: job.id, ...input })
-  const workspaceDir = processingDir(job.id)
-  const outputDir = join(workspaceDir, OUTPUT_DIR_NAME)
+  const workspace = outputWorkspace(job.id)
   const lock = await acquireWorkspaceLock(job.id)
   try {
-    await prepareOutputBudget({ job, outputDir, name, bytes: input.bytes })
+    await mkdir(workspace.outputDir, { recursive: true, mode: PRIVATE_DIRECTORY_MODE })
+    const indexed = job.task === 'video.rendition'
+    const limits = indexed ? videoOutputLimits() : {
+      files: MAX_OUTPUT_FILES, fileBytes: MAX_OUTPUT_FILE_BYTES, totalBytes: MAX_OUTPUT_TOTAL_BYTES,
+    }
+    const commit = await prepareReceipt(workspace, { name, receipt: options, indexed, limits })
     await requireLease({ worker, proof })
     const source = await requireOutputSource(job)
     if (input.action === 'sign') {
@@ -841,7 +768,7 @@ async function storeOutput({ req, worker, proof }: OutputRequest) {
       if (!await processingSource(job)) notFound()
       return signed
     }
-    return await acknowledgeOutput({ job, source, options, workspaceDir, outputDir, name, worker, proof, verifiedEtag: input.verifiedEtag, verifiedLastModified: input.verifiedLastModified })
+    return await acknowledgeOutput({ job, source, options, commit, worker, proof, verifiedEtag: input.verifiedEtag, verifiedLastModified: input.verifiedLastModified })
   } finally {
     await lock.release()
   }

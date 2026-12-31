@@ -19,6 +19,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def handle_request(self):
+        if self.command == "PUT" and getattr(self.server, "stall_put", False):
+            self.server.stall_started.set()
+            self.server.stall_release.wait(5)
+            return
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
         self.server.calls.append((self.command, self.path, dict(self.headers), body))
@@ -43,6 +47,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             data = self.server.upload if "readback" in self.path else b"abcdef"
+            if getattr(self.server, "trickle", False):
+                data = b"a" * 64
             content_etag = self.server.etag
             range_header = self.headers.get("Range")
             if range_header:
@@ -57,7 +63,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Last-Modified", self.server.modified)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if getattr(self.server, "stall_readback", False) and "readback" in self.path:
+                self.wfile.write(data[:1])
+                self.server.stall_started.set()
+                self.server.stall_release.wait(5)
+            elif getattr(self.server, "trickle", False):
+                try:
+                    for byte in data:
+                        self.wfile.write(bytes([byte]))
+                        time.sleep(0.15)
+                except OSError:
+                    pass
+            else:
+                self.wfile.write(data)
             return
         if self.path.endswith("/input"):
             result = {"url": self.server.storage_url + "/object?X-Amz-Signature=example", "etag": '"version"'}
@@ -134,6 +152,11 @@ class DirectTests(unittest.TestCase):
         self.storage.calls.clear()
         self.storage.redirect = False
         self.storage.lose_reply = False
+        self.storage.stall_put = False
+        self.storage.stall_readback = False
+        self.storage.trickle = False
+        self.storage.stall_started = threading.Event()
+        self.storage.stall_release = threading.Event()
         self.storage.upload = None
         self.storage.etag = '"version"'
         self.control.readback = False
@@ -228,6 +251,48 @@ class DirectTests(unittest.TestCase):
             self.lease.token = "different-lease"
             with self.assertRaises(LeaseLost):
                 next(chunks)
+
+    def test_trickling_input_cannot_extend_absolute_deadline(self):
+        self.storage.trickle = True
+        self.lease.job = Job("job", "image.rendition", {}, 64)
+        started = time.monotonic()
+        with self.assertRaises(TransportError):
+            list(self.client.stream_input(self.lease, timeout=0.4))
+        self.assertLess(time.monotonic() - started, 1.75)
+
+    def assert_revocation_interrupts(self, action):
+        errors = []
+        def run():
+            try:
+                action()
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(self.storage.stall_started.wait(2))
+            time.sleep(0.05)
+            self.lease.expires_at = time.monotonic()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], LeaseLost)
+            self.assertFalse(any("verifiedEtag" in json.loads(call[3]) for call in self.control.calls))
+        finally:
+            self.storage.stall_release.set()
+
+    def test_expiry_interrupts_blocked_storage_put(self):
+        self.storage.stall_put = True
+        self.assert_revocation_interrupts(
+            lambda: self.client.upload_output(self.lease, "out.webp", bytes(16 * 1024**2)),
+        )
+        self.assertEqual([json.loads(call[3])["action"] for call in self.control.calls], ["sign"])
+
+    def test_expiry_interrupts_blocked_verification_readback(self):
+        self.control.readback = True
+        self.storage.stall_readback = True
+        self.assert_revocation_interrupts(lambda: self.client.upload_output(self.lease, "out.webp", b"abcd"))
+        self.assertEqual([json.loads(call[3])["action"] for call in self.control.calls], ["sign", "ack"])
 
     def test_range_binding_and_unsafe_signed_headers(self):
         self.storage.range_header = "bytes 0-2/6"

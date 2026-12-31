@@ -2,13 +2,15 @@
 import json
 import os
 from pathlib import Path
+import signal
 import sys
-from threading import Lock, Thread
+from threading import Thread
 import time
 
 from . import Job, PluginError
 from .client import Client, Config, Credential, Grant, WorkerError, grant_profile
 from .edgeface import KEY as EDGEFACE_KEY
+from .inference_process import InferenceProcess
 from .profiles import AI_SCHEMA_VERSION, PINNED_TASKS, approved_profiles
 from .runner import _check_completion_size, _infer_frames, process_job
 from examples.real_models import face_artifacts
@@ -47,8 +49,6 @@ REGISTRY = {
     ('image.embedding', 'google/siglip2-base-patch16-224', 'cpu-v1'): ('SigLIP 2 Base · 768 dimensions', siglip),
     EDGEFACE_KEY: ('YuNet + EdgeFace-S GAMMA · adaptive v2', face),
 }
-FAST = Lock()
-SLOW = Lock()
 
 
 def _profile_available(key, profiles):
@@ -79,22 +79,20 @@ def infer(preview, job):
     if entry is None:
         raise PluginError('UNSUPPORTED')
     _, plugin = entry
-    with SLOW if plugin is caption else FAST:
-        return plugin(job, preview)
+    return plugin(job, preview)
 
 
 def _classify_frames(frames, job):
     from .siglip import classify_frames
     if (entry := REGISTRY.get(job.key)) is None or entry[1] is not siglip:
         raise PluginError('UNSUPPORTED')
-    with FAST:
-        return classify_frames(frames, job)
+    return classify_frames(frames, job)
 
 
 infer.classify_frames = _classify_frames
 
 
-def serve(row):
+def serve(row, inference):
     grant = row['grant']
     task = grant['task']
     client = Client(Config('http://127.0.0.1:4000/worker/v2/ai', (
@@ -107,7 +105,7 @@ def serve(row):
                 heartbeat = time.monotonic() + 45
             lease = client.claim(20)
             if lease:
-                print(task, process_job(client, lease, infer), flush=True)
+                print(task, process_job(client, lease, inference), flush=True)
             else:
                 time.sleep(1)
         except WorkerError:
@@ -146,6 +144,26 @@ def _validate_credential_rows(rows):
         raise ValueError('Duplicate built-in grant')
 
 
+def _interrupt(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def serve_workers(rows):
+    signal.signal(signal.SIGTERM, _interrupt)
+    spec = 'nine_drive_worker.builtins:infer'
+    with InferenceProcess(spec) as fast, InferenceProcess(spec) as slow:
+        threads = [Thread(target=serve, args=(row, slow if row['grant']['task'] == 'image.caption' else fast),
+                          daemon=True) for row in rows]
+        for thread in threads:
+            thread.start()
+        try:
+            while all(thread.is_alive() for thread in threads):
+                time.sleep(5)
+        except KeyboardInterrupt:
+            return
+    raise SystemExit(1)
+
+
 def main():
     if sys.argv[1] == 'manifest':
         print(json.dumps(manifest()))
@@ -157,12 +175,7 @@ def main():
             raise PermissionError('Private worker file required')
         rows = json.loads(path.read_text())
         _validate_credential_rows(rows)
-        threads = [Thread(target=serve, args=(row,), daemon=True) for row in rows]
-        for thread in threads:
-            thread.start()
-        while all(thread.is_alive() for thread in threads):
-            time.sleep(5)
-        raise SystemExit(1)
+        serve_workers(rows)
     else:
         raise SystemExit('Expected manifest, smoke or serve')
 

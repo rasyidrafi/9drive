@@ -10,6 +10,7 @@ const { prisma } = require('../src/config/prisma.js')
 const { fileRouter } = require('../src/modules/files/file.routes.js')
 const { installEvidenceSearch } = require('../src/modules/files/search.js')
 const get = fileRouter.stack.find((layer: any) => layer.route?.path === '/' && layer.route.methods.get).route.stack.at(-1).handle
+const getTrash = fileRouter.stack.find((layer: any) => layer.route?.path === '/trash' && layer.route.methods.get).route.stack.at(-1).handle
 
 const row = (id: string, overrides = {}) => ({
   id, userId: 'owner', name: 'same', status: 'active', createdAt: new Date('2026-04-02'),
@@ -34,8 +35,8 @@ function matches(row: any, where: any): boolean {
       if (op === 'contains') return value.includes(operand)
       if (op === 'startsWith') return value.startsWith(operand)
       if (op === 'not') return value !== operand
-      if (op === 'lt') return value < operand
-      if (op === 'gt') return value > operand
+      if (op === 'lt') return value !== null && value < operand
+      if (op === 'gt') return value !== null && value > operand
       if (op === 'gte') return value >= operand
       throw new Error(`Unexpected operator ${op}`)
     })
@@ -78,10 +79,10 @@ Reflect.set(prisma.file, 'groupBy', async (args: any) => {
   return [...counts].map(([folderId, count]) => ({ folderId, _count: { _all: count } }))
 })
 
-async function list(query: Record<string, unknown> = {}) {
+async function list(query: Record<string, unknown> = {}, handle = get) {
   let status = 200
   const res = { status(code: number) { status = code; return this }, set() {}, json(body: any) { return body } }
-  const body = await get({ user: { id: 'owner' }, query }, res, (error: unknown) => { throw error })
+  const body = await handle({ user: { id: 'owner' }, query }, res, (error: unknown) => { throw error })
   return { status, body }
 }
 const ids = (body: any) => body.files.map((file: any) => file.id)
@@ -200,12 +201,52 @@ test('idsOnly bypasses pagination while fileId intersects search evidence and ot
   assert.deepEqual(body, { ids: ['a', 'b'] })
   assert.deepEqual(reads[0].select, { id: true })
   assert.equal(reads[0].include, undefined)
-  assert.equal(reads[0].take, undefined)
+  assert.equal(reads[0].take, 101)
   const { body: selected } = await list({ ...query, fileId: 'a' })
   assert.deepEqual(ids(selected), ['a'])
   assert.deepEqual(selected.files[0].matchedTasks, ['label'])
   assert.equal(selected.total, 1)
   for (const fileId of ['c', 'd', 'f']) assert.deepEqual(ids((await list({ ...query, fileId })).body), [])
+})
+
+test('bulk selection rejects more matches than can be acted on instead of returning a partial selection', async () => {
+  rows = Array.from({ length: 100 }, (_, i) => row(`file-${i}`))
+  assert.equal((await list({ idsOnly: '1' })).body.ids.length, 100)
+  rows.push(row('overflow'))
+  const { status, body } = await list({ idsOnly: '1' })
+  assert.equal(status, 400)
+  assert.equal(body.code, 'FILE_SELECTION_LIMIT')
+  assert.equal('ids' in body, false)
+  assert.deepEqual(reads.at(-1), {
+    where: { userId: 'owner', status: { in: ['active', 'integrity_failed'] } }, select: { id: true }, take: 101,
+  })
+})
+
+test('Trash pages seek through deletion-date ties and legacy nulls using only owned deleted rows', async () => {
+  const tombstone = { status: 'deleted', deletedAt: new Date('2026-05-01') }
+  rows = [row('a', tombstone), row('b', tombstone), row('c', { ...tombstone, deletedAt: null }),
+    row('old', { ...tombstone, deletedAt: new Date('2026-04-01') }), row('active'),
+    row('foreign', { ...tombstone, userId: 'other' })]
+  for (const [sort, expected] of [['newest', ['b', 'a', 'old', 'c']], ['oldest', ['c', 'old', 'a', 'b']]]) {
+    const seen: string[] = []
+    let cursor: string | undefined
+    for (let index = 0; index < 4; index++) {
+      const { body } = await list({ sort, limit: '1', ...(cursor ? { cursor } : {}) }, getTrash)
+      seen.push(...ids(body))
+      cursor = body.nextCursor
+      assert.equal(reads.at(-1).take, 2)
+      assert.equal(reads.at(-1).skip, undefined)
+    }
+    assert.equal(cursor, null)
+    assert.deepEqual(seen, expected)
+  }
+  for (const query of [{ cursor: 'foreign' }, { cursor: 'active' }, { cursor: 'a', q: 'not matching' }]) {
+    const { status, body } = await list(query, getTrash)
+    assert.equal(status, 400)
+    assert.equal(body.code, 'INVALID_CURSOR')
+  }
+  assert.equal((await list({}, getTrash)).body.files.length, 4)
+  assert.equal(reads.at(-1).take, 41)
 })
 
 test('folderCounts returns unfiltered active owned counts only on the requested root first page', async () => {

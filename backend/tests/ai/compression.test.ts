@@ -5,7 +5,7 @@ import type { Prisma, RegisteredWorker } from '@prisma/client'
 
 process.env.DATABASE_URL = 'mysql://unused:unused@127.0.0.1:1/ai_compression_test'
 
-const { compressionDelay, delayMilliseconds, delayAi, retireAi } = require('../../src/modules/ai/compression.js') as typeof import('../../src/modules/ai/compression.js')
+const { compressionDelay, delayMilliseconds, delayAi, delayAiForFiles, retireAi } = require('../../src/modules/ai/compression.js') as typeof import('../../src/modules/ai/compression.js')
 const { sourceVersion } = require('../../src/modules/media/version.js') as typeof import('../../src/modules/media/version.js')
 const { defaultPolicy } = require('../../src/modules/ai/automation-policy.js') as typeof import('../../src/modules/ai/automation-policy.js')
 const { loadProfileCatalog, profileId } = require('../../src/modules/ai/profile-catalog.js') as typeof import('../../src/modules/ai/profile-catalog.js')
@@ -43,21 +43,46 @@ test('enqueue hook stamps only a matching version and preserves an earlier deadl
   const writes: unknown[] = []
   const tx = {
     compressionJob: { findMany: async () => [compression] },
-    file: { findFirst: async () => file },
+    file: { findMany: async () => [file] },
     $queryRaw: async () => [{ ts: at }],
     aiJob: { updateMany: async (args: unknown) => { writes.push(args) } },
   } as unknown as Prisma.TransactionClient
   await delayAi({ tx, userId: file.userId, fileId: file.id })
-  assert.deepEqual(writes[0], { where: { fileId: file.id, userId: file.userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
+  assert.deepEqual(writes[0], { where: { fileId: { in: [file.id] }, userId: file.userId, status: { in: ['queued', 'leased'] }, compressionDeadline: null },
     data: { compressionDeadline: later(300_000) } })
-  assert.deepEqual(writes[1], { where: { fileId: file.id, userId: file.userId, status: 'leased', automaticRevoked: false,
+  assert.deepEqual(writes[1], { where: { fileId: { in: [file.id] }, userId: file.userId, status: 'leased', automaticRevoked: false,
     attempt: { gt: 0 }, compressionDeadline: { gt: at } }, data: { status: 'queued', attempt: { decrement: 1 },
       availableAt: at, workerId: null, leaseHash: null, leaseExpiresAt: null, executionModelId: null,
       executionModelRevision: null, errorCode: null } })
   assert.equal((writes[2] as any).data.status, 'cancelled')
-  tx.file.findFirst = (async () => ({ ...file, providerFileId: 'other' })) as typeof tx.file.findFirst
+  tx.file.findMany = (async () => [{ ...file, providerFileId: 'other' }]) as typeof tx.file.findMany
   await delayAi({ tx, userId: file.userId, fileId: file.id })
   assert.equal(writes.length, 3)
+})
+
+test('an enqueue batch reads the database clock once and writes by delay group, not by file', async () => {
+  const files = Array.from({ length: 64 }, (_, i) => ({ ...file, id: `file-${i}`,
+    mimeType: ['image/jpeg', 'image/webp', 'video/mp4'][i % 3] }))
+  const compressions = files.map(row => ({ ...compression, fileId: row.id, sourceVersion: sourceVersion(row) }))
+  compressions[0].sourceVersion = 'stale'
+  const reads: string[] = []
+  const writes: Prisma.AiJobUpdateManyArgs[] = []
+  const tx = {
+    compressionJob: { findMany: async () => { reads.push('compression'); return compressions } },
+    file: { findMany: async () => { reads.push('files'); return files } },
+    $queryRaw: async () => { reads.push('clock'); return [{ ts: at }] },
+    aiJob: { updateMany: async (args: Prisma.AiJobUpdateManyArgs) => { writes.push(args) } },
+  } as unknown as Prisma.TransactionClient
+  await delayAiForFiles({ tx, userId: file.userId, fileIds: files.map(row => row.id) })
+  assert.deepEqual(reads, ['compression', 'files', 'clock'])
+  assert.equal(writes.length, 5)
+  for (const [i, mime] of ['image/webp', 'video/mp4', 'image/jpeg'].entries()) {
+    assert.deepEqual(writes[i].where?.fileId, { in: files.slice(1).filter(row => row.mimeType === mime).map(row => row.id) })
+    assert.deepEqual(writes[i].data.compressionDeadline, later(delayMilliseconds(mime)))
+  }
+  const stills = files.slice(1).filter(row => !row.mimeType.startsWith('video/')).map(row => row.id)
+  assert.deepEqual(writes[3].where?.fileId, { in: stills })
+  assert.deepEqual(writes[4].where?.fileId, { in: stills })
 })
 
 test('replacement deletes stale jobs and respects current consent without switching the upload profile', async () => {
@@ -102,11 +127,11 @@ test('replacement deletes stale jobs and respects current consent without switch
   assert.deepEqual(events.map(row => row[0]), ['delete'])
 })
 
-test('local claims skip delayed work and managed cloud sessions cannot claim', async () => {
+test('claim filtering precedes ranking; contended pages yield and resume on the next claim', async () => {
   const { prisma } = await import('../../src/config/prisma.js')
   const { claimJob } = await import('../../src/modules/ai/job-service.js')
   const grant = { task: 'image.classification', modelId: 'model', modelRevision: 'v1' }
-  const rows = Array.from({ length: 65 }, (_, i) => {
+  const rows = Array.from({ length: 17 }, (_, i) => {
     const id = `file-${String(i).padStart(3, '0')}`
     return { ...file, id, fileId: id, jobId: `job-${String(i).padStart(3, '0')}`, task: grant.task,
       modelId: '', modelRevision: '', profileId: null, sourceVersion: null, scopeEpoch: null,
@@ -124,15 +149,19 @@ test('local claims skip delayed work and managed cloud sessions cannot claim', a
         if (sql.includes('FROM users')) return [{ status: 'active', role: 'admin' }]
         if (sql.includes('UTC_TIMESTAMP')) return [{ ts: at }]
         if (sql.includes("j.status = 'leased'")) return []
-        if (sql.includes('STRAIGHT_JOIN')) return pages++ === 0 ? rows.slice(0, 64) : rows.slice(64)
-        if (sql.includes('FROM files')) return [rows[64]]
-        if (sql.includes('FROM ai_jobs')) return [rows[64]]
+        if (sql.includes('STRAIGHT_JOIN')) {
+          assert.match(sql, /NOT EXISTS \(\s*SELECT 1 FROM compression_jobs.*ORDER BY/s)
+          if (pages++ === 0) return rows.slice(0, 16)
+          assert.match(sql, /j\.id\) > \(TIMESTAMPADD/)
+          return rows.slice(16)
+        }
+        if (sql.includes('FROM files')) return pages === 1 ? [] : [rows[16]]
+        if (sql.includes('FROM ai_jobs')) return [rows[16]]
         throw new Error(`unexpected query: ${sql}`)
       },
       registeredWorker: { findUniqueOrThrow: async () => worker },
       workerPolicy: { findUnique: async () => null },
-      compressionJob: { findMany: async ({ where }: any) => where.fileId.in
-        ? rows.slice(0, 64).map(row => ({ ...compression, fileId: row.fileId, sourceVersion: sourceVersion(row) })) : [] },
+      compressionJob: { findMany: async () => [] },
       aiJob: { count: async () => 0, update: async (input: any) => {
         writes.push(input)
         return { id: input.where.id, ...grant, attempt: 1, taxonomyVersion: 1, profileId: null,
@@ -145,13 +174,16 @@ test('local claims skip delayed work and managed cloud sessions cannot claim', a
       if (managedKey !== null) {
         await assert.rejects(claimJob(worker, new AbortController().signal), { code: 'WORKER_AUTH_INVALID' })
         assert.equal(writes.length, 0)
+        assert.equal(pages, 0)
         continue
       }
+      assert.equal(await claimJob(worker, new AbortController().signal), null)
+      assert.equal(pages, 1)
       const claimed = await claimJob(worker, new AbortController().signal)
-      assert.equal(claimed?.id, rows[64].jobId)
+      assert.equal(claimed?.id, rows[16].jobId)
       assert.equal(claimed?.attempt, 1)
       assert.equal(pages, 2)
-      assert.deepEqual(writes.map(row => row.where.id), [rows[64].jobId])
+      assert.deepEqual(writes.map(row => row.where.id), [rows[16].jobId])
     } finally { prisma.$transaction = original }
   }
 })

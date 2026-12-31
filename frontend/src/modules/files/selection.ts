@@ -3,7 +3,9 @@ import { apiFetch } from '@/lib/api'
 import { useSelectAll, useSelectionRange } from '@/lib/collection-selection'
 import { createLatestDriveRequest } from '@/lib/drive-listing'
 import type { FileItem } from '@/data/drive-data'
-import { fileWithId } from './mapping'
+import { fileWithId, maxFileBatch } from './mapping'
+
+const selectionLimitMessage = `More than ${maxFileBatch} files match. Narrow your filters or select files individually.`
 
 export type FileSelectionOptions = {
   pagePath: string
@@ -136,6 +138,10 @@ function useToggleAllVisible({ options, selectedFileIds, request, setSelecting, 
       clearSelection()
       return
     }
+    if (options.total > maxFileBatch || options.files.length > maxFileBatch) {
+      options.setMessage(selectionLimitMessage)
+      return
+    }
     if ((options.page?.nextCursor ?? '') === '') {
       const ids = new Set<string>()
       for (const file of options.files) {
@@ -152,8 +158,9 @@ function useToggleAllVisible({ options, selectedFileIds, request, setSelecting, 
         setSelected(() => new Set(ids))
         setSelecting(false)
       },
-      onError: () => {
-        options.setMessage('Failed to select all files.')
+      onError: (error) => {
+        const atLimit = error instanceof Error && 'code' in error && error.code === 'FILE_SELECTION_LIMIT'
+        options.setMessage(atLimit ? selectionLimitMessage : 'Failed to select all files.')
         setSelecting(false)
       },
     })

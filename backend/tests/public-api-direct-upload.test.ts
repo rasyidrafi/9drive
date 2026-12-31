@@ -10,11 +10,13 @@ test('each direct upload operation requires a current upload-scoped API key', as
   const { prisma } = await import('../src/config/prisma.js')
   const { publicApiRouter } = await import('../src/modules/public-api/public-api.routes.js')
   const find = prisma.apiKey.findUnique
-  const update = prisma.apiKey.update
-  let key = { id: 'key', userId: 'owner', status: 'active', revokedAt: null as Date | null, expiresAt: null as Date | null, scopes: ['files:upload'] }
+  const update = prisma.apiKey.updateMany
+  const key = { id: 'key', userId: 'owner', status: 'active', revokedAt: null as Date | null,
+    expiresAt: null as Date | null, scopes: ['files:upload'], lastUsedAt: new Date() }
+  let usageWrites = 0
   Reflect.set(prisma.apiKey, 'findUnique', async () => key)
-  Reflect.set(prisma.apiKey, 'update', async () => key)
-  onTestFinished(() => { Reflect.set(prisma.apiKey, 'findUnique', find); Reflect.set(prisma.apiKey, 'update', update) })
+  Reflect.set(prisma.apiKey, 'updateMany', async () => { usageWrites++; return { count: 1 } })
+  onTestFinished(() => { Reflect.set(prisma.apiKey, 'findUnique', find); Reflect.set(prisma.apiKey, 'updateMany', update) })
   const paths = ['/v1/uploads/resumable/init', '/v1/uploads/resumable/part/:id', '/v1/uploads/resumable/ack/:id',
     '/v1/uploads/resumable/status/:id', '/v1/uploads/resumable/:id']
   for (const path of paths) {
@@ -42,4 +44,5 @@ test('each direct upload operation requires a current upload-scoped API key', as
     assert.equal((await call()).status, 401)
     key.expiresAt = null
   }
+  assert.equal(usageWrites, 0)
 })

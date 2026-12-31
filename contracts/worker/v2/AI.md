@@ -118,7 +118,7 @@ Heartbeat refreshes `lastSeenAt` but does **not** extend session expiry — open
 |---|---|---|
 | `POST /claim` `{waitSeconds?: 0..20}` | `200 {job}` or `{job:null}` | Atomic lease; §6 |
 | `GET /jobs/{id}/input` | `200 application/json` | Private, `Cache-Control: private, no-store`; §6 |
-| `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | +120s from now |
+| `POST /jobs/{id}/renew` | `200 {leaseExpiresAt}` | Up to +120s from now, capped at 30 minutes from the current claim |
 | `POST /jobs/{id}/cancel` `{}` | `200 {status: queued\|failed\|cancelled}` | Voluntary give-back |
 | `POST /jobs/{id}/retry` `{}` | `200 {status: queued\|failed\|cancelled}` | Retryable temporary failure |
 | `POST /jobs/{id}/fail` `{code, retryable}` | `200 {status: queued\|failed\|cancelled}` | §7 |
@@ -139,7 +139,7 @@ The server selects `preview-1536` for `image.ocr` and `face.analysis`, and `prev
 
 ## 6. Lease behaviour
 
-- **TTL 120s** from claim (`leaseExpiresAt`). Long inference must call `renew` before expiry; renewing after expiry → `409`.
+- **TTL 120s** from claim (`leaseExpiresAt`). Long inference must call `renew` before expiry and use the returned expiration. Each attempt has a 30-minute maximum lease lifetime; renewing after expiry → `409`.
 - **Atomic claim, serialized per worker.** At most one job per claim, enforcing `maxConcurrency` (1..8) **including simultaneous claims**. Expired leases are reclaimed on demand; `waitSeconds>0` long-polls for a wakeup but must also work with no Redis present.
 - **Attempt cap 3.** Each claim increments `attempt`. On expiry/release/failure the job requeues after 5s then 10s while attempts remain and the failure is retryable, becomes `failed` at the cap, and at the cap an expired lease is *not* auto-reclaimable — an admin must `POST /jobs/{id}/retry`.
 - **Revoked automation:** a revoked job cannot be claimed, fetch input, renew or publish a result. On expiry/release/failure it becomes `cancelled` instead of retrying. Switching profiles is not revocation.

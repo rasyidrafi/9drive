@@ -4,36 +4,35 @@ type PoolAccount = {
   id: string
   createdAt: Date
   provider: string
-  storageAccount: { totalBytes: bigint | null; availableBytes: bigint | null } | null
+  storageAccount?: { availableBytes: bigint | null } | null
   s3StorageConfig: { quotaBytes: bigint | null; status: string } | null
 }
 
 type EligibleAccount<T extends PoolAccount> = { account: T; availableBytes: bigint | null }
 
-function quotaForRouting(account: PoolAccount): bigint | null | undefined {
+function quotaForRouting(account: PoolAccount, s3ManagedBytes: ReadonlyMap<string, bigint>): bigint | null | undefined {
   const { provider, storageAccount, s3StorageConfig } = account
   const bytes = storageAccount?.availableBytes ?? null
   if (provider !== 's3') return bytes
   if (s3StorageConfig?.status !== 'active') return undefined
   if (s3StorageConfig.quotaBytes === null) return null
-  // WHY: A failed scan must not make a newly capped bucket look unbounded.
-  if (storageAccount?.totalBytes !== s3StorageConfig.quotaBytes || bytes === null) return undefined
-  return bytes
+  const managed = s3ManagedBytes.get(account.id)
+  return managed === undefined ? undefined : s3StorageConfig.quotaBytes - managed
 }
 
 export function eligibleAccounts<T extends PoolAccount>(
   accounts: T[],
-  { sizeBytes, reservedBytesByAccount, s3Held }: {
+  { sizeBytes, reservedBytesByAccount, s3ManagedBytes }: {
     sizeBytes: bigint
     reservedBytesByAccount: ReadonlyMap<string, bigint>
-    s3Held: ReadonlyMap<string | null, bigint>
+    s3ManagedBytes: ReadonlyMap<string, bigint>
   },
 ) {
   return accounts
     .flatMap((account) => {
-      const bytes = quotaForRouting(account)
+      const bytes = quotaForRouting(account, s3ManagedBytes)
       if (bytes === undefined) return []
-      const availableBytes = bytes === null ? null : bytes - (reservedBytesByAccount.get(account.id) ?? ZERO_BYTES) - (s3Held.get(account.id) ?? ZERO_BYTES)
+      const availableBytes = bytes === null ? null : bytes - (reservedBytesByAccount.get(account.id) ?? ZERO_BYTES)
       return availableBytes === null || availableBytes >= sizeBytes ? [{ account, availableBytes }] : []
     })
 }

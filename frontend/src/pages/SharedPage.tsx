@@ -9,21 +9,20 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { EmptySkeleton } from '@/components/ui/skeleton'
-import { PublicLinks, ReceivedInvites, SentInvites } from '@/modules/sharing/shared-sections'
+import { InviteSection, PublicLinks, showInviteSection } from '@/modules/sharing/shared-sections'
 import { SortPicker } from '@/modules/files/controls'
 import { fileOrderChoices, orderResources } from '@/lib/file-pages'
 import { useSharing } from '@/modules/sharing/use-sharing'
 
 type Sharing = ReturnType<typeof useSharing>
 
-function listingStatus({ links, invites, shares, sent, received }: Sharing) {
+function listingStatus({ links, sentListing, receivedListing, shares, sent, received }: Sharing) {
   const count = shares.length + sent.length + received.length
-  const hasError = Boolean(links.error) || Boolean(invites.error)
-  const bothLoaded = links.data !== undefined && invites.data !== undefined
+  const allLoaded = links.data !== undefined && sentListing.data !== undefined && receivedListing.data !== undefined
   return {
-    empty: bothLoaded && !hasError && count === 0,
-    loading: (links.pending || invites.pending) && !hasError && count === 0,
-    loadedCount: bothLoaded ? count : undefined,
+    empty: allLoaded && !Boolean(links.error) && count === 0 && !showInviteSection(sentListing, 0) && !showInviteSection(receivedListing, 0),
+    loading: links.pending && sentListing.pending && receivedListing.pending,
+    loadedCount: allLoaded ? count : undefined,
   }
 }
 
@@ -62,7 +61,7 @@ export function SharedPage() {
 function sectionVisibility(sharing: Sharing) {
   return {
     showPublicLinks: sharing.links.pending || Boolean(sharing.links.error) || sharing.shares.length > 0,
-    showReceived: sharing.invites.pending || Boolean(sharing.invites.error) || sharing.received.length > 0,
+    showReceived: showInviteSection(sharing.receivedListing, sharing.received.length),
   }
 }
 
@@ -105,8 +104,15 @@ function SharedContent({
         onCopy={onCopy}
         onRevoke={(share) => sharing.confirmRevocation({ type: 'link', share })}
       />
-      <ReceivedInvites listing={sharing.invites} action={!showPublicLinks && showReceived ? sort : undefined} invites={orderResources(sharing.received, { order, resource: invite => invite.target })} />
-      <SentInvites
+      <InviteSection
+        direction="received"
+        listing={sharing.receivedListing}
+        action={!showPublicLinks && showReceived ? sort : undefined}
+        invites={orderResources(sharing.received, { order, resource: invite => invite.target })}
+      />
+      <InviteSection
+        direction="sent"
+        listing={sharing.sentListing}
         action={!showPublicLinks && !showReceived ? sort : undefined}
         invites={orderResources(sharing.sent, { order, resource: invite => invite.target })}
         onRevoke={(invite) => sharing.confirmRevocation({ type: 'invite', invite })}

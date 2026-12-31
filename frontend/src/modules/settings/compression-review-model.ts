@@ -80,11 +80,11 @@ export type CompressionSavings = {
   meetsThreshold: boolean
 }
 
-export function compressionSavings(
-  originalBytes: string | null | undefined,
-  outputBytes: string | null | undefined,
-  kind: MediaKind = 'image',
-): CompressionSavings | null {
+export function compressionSavings({ originalBytes, outputBytes, kind = 'image' }: {
+  originalBytes: string | null | undefined
+  outputBytes: string | null | undefined
+  kind?: MediaKind
+}): CompressionSavings | null {
   const original = positiveByteCount(originalBytes)
   const output = positiveByteCount(outputBytes)
   if (original === null || output === null) return null
@@ -115,7 +115,7 @@ export function describeSavings({
     }
   if (job.partialFrames != null) return { label: 'Incomplete output', blockedReason: 'Incomplete output cannot replace the original.' }
   const kind = compressionMediaKind(job.outputMime ?? job.mimeType) ?? 'image'
-  const savings = compressionSavings(job.originalBytes, job.outputBytes, kind)
+  const savings = compressionSavings({ originalBytes: job.originalBytes, outputBytes: job.outputBytes, kind })
   if (savings === null)
     return {
       label: 'Unavailable',

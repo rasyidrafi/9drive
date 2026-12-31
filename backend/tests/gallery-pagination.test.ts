@@ -64,10 +64,11 @@ const db = {
   links: [] as Array<{ albumId: string; fileId: string }>,
   lastQuery: null as null | { sql: string; values: any[] },
   lastArgs: null as any,
+  queries: [] as string[],
 }
 
 function reset() {
-  db.files.clear(); db.albums.clear(); db.links.length = 0; db.lastQuery = null; db.lastArgs = null
+  db.files.clear(); db.albums.clear(); db.links.length = 0; db.lastQuery = null; db.lastArgs = null; db.queries.length = 0
 }
 function addFile(over: Partial<Row> & { id: string }) {
   const galleryAt = over.galleryAt ?? over.createdAt ?? new Date('2026-01-01T00:00:00.000Z')
@@ -106,6 +107,7 @@ function likeMatches(value: string, pattern: string): boolean {
 
 function runGalleryQuery(query: any): any[] {
   const sql: string = String(query.sql).replace(/\s+/g, ' ').trim()
+  db.queries.push(sql)
   const values: any[] = Array.isArray(query.values) ? query.values : []
   db.lastQuery = { sql, values }
   db.lastArgs = { sql, values } // kept for shape assertions in the tests below
@@ -531,4 +533,25 @@ test('numbered pages count only matching owned media, clamp stale page and rejec
   assert.equal(clamped.body.page, 2)
   assert.deepEqual(ids(clamped.body), ['photo-0'])
   assert.equal((await call({ page: '1', cursor: 'not-a-cursor' })).status, 400)
+})
+
+test('adjacent gallery pages seek both directions without count or offset and keep display order', async () => {
+  for (let i = 0; i < 5; i++) addFile({ id: `photo-${i}` })
+  const numbered = await call({ page: '1', limit: '2' })
+  assert.deepEqual(ids(numbered.body), ['photo-4', 'photo-3'])
+  assert.equal(numbered.body.previousCursor, null)
+  const start = db.queries.length
+  const second = await call({ cursor: numbered.body.forwardCursor, limit: '2' })
+  assert.deepEqual(ids(second.body), ['photo-2', 'photo-1'])
+  const third = await call({ cursor: second.body.nextCursor, limit: '2' })
+  assert.deepEqual(ids(third.body), ['photo-0'])
+  assert.equal(third.body.nextCursor, null)
+  const back = await call({ cursor: third.body.previousCursor, before: '1', limit: '2' })
+  assert.deepEqual(ids(back.body), ids(second.body))
+  const home = await call({ cursor: back.body.previousCursor, before: '1', limit: '2' })
+  assert.deepEqual(ids(home.body), ids(numbered.body))
+  assert.equal(home.body.previousCursor, null)
+  assert.equal(db.queries.length - start, 4)
+  assert.ok(db.queries.slice(start).every(sql => !/COUNT\(|OFFSET/.test(sql)))
+  assert.equal((await call({ before: '1' })).status, 400)
 })

@@ -6,7 +6,8 @@ import sys
 
 from .client import Client, Config, WorkerError
 from .credentials import credential_path, enroll, open_credential
-from .runner import load_plugin, run
+from .inference_process import InferenceProcess
+from .runner import run
 
 
 class Parser(argparse.ArgumentParser):
@@ -44,8 +45,9 @@ def main():
             enroll(Client(config), path, _enrollment_token())
             print("worker registered", flush=True)
             return 0
-        with open_credential(path, config) as credential:
-            return run(Client(config, credential), load_plugin(args.plugin), args.once)
+        with open_credential(path, config) as credential, InferenceProcess(args.plugin) as inference:
+            inference.warmup()
+            return run(Client(config, credential), inference, args.once)
     except WorkerError as error:
         print(error, file=sys.stderr, flush=True)
         return 1

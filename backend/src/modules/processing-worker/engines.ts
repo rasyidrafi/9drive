@@ -19,6 +19,7 @@ export type ProcessingEngineOptions = {
   params: Record<string, unknown>
   signal: AbortSignal
   rangeInput?: { size: number; read: ReadRange }
+  scratchOutputBytes?: bigint
 }
 
 export type ProcessingExecute = (

@@ -19,7 +19,6 @@ export {
   initS3Multipart,
   s3MultipartPartSize,
 } from './s3-multipart-init.js'
-export { recordUsage as recordS3Usage, reserveSpace as reserveS3Space, s3SpaceHolds } from './s3-multipart-space.js'
 
 export async function getS3MultipartProgress(session: UploadSession): Promise<S3Progress> {
   if (session.status === 'completed') return progress(session)

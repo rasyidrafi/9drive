@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -15,7 +16,7 @@ import tempfile
 from contextlib import contextmanager
 from email.utils import format_datetime, parsedate_to_datetime
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, quote, urlsplit
 
 TASKS = (
@@ -35,6 +36,8 @@ RENEW_SECONDS = 40
 
 API_TIMEOUT = 15.0
 TRANSFER_TIMEOUT = 1800.0
+SOCKET_WAIT_SECONDS = 15.0
+CANCELLATION_POLL_SECONDS = 0.05
 COMPLETE_TIMEOUT = 60.0
 CHUNK_SIZE = 1024 * 1024
 
@@ -323,12 +326,86 @@ class Lease:
     job: Job
     token: str = field(repr=False)
     expires_at: float = field(repr=False)
+    _run_cancelled: Callable[[], bool] | None = field(default=None, init=False, repr=False, compare=False)
+    _workspace: os.PathLike[str] | None = field(default=None, init=False, repr=False, compare=False)
+    _spool_limit: int | None = field(default=None, init=False, repr=False, compare=False)
 
     def expired(self, now: float | None = None) -> bool:
         return (time.monotonic() if now is None else now) >= self.expires_at
 
     def remaining(self, now: float | None = None) -> float:
         return max(0.0, self.expires_at - (time.monotonic() if now is None else now))
+
+
+def _deadline(timeout: float, latest: float | None = None) -> float:
+    if not _is_finite_number(timeout) or timeout <= 0:
+        raise ValidationError("timeout must be a positive finite number.")
+    expiry = time.monotonic() + timeout
+    return expiry if latest is None else min(expiry, latest)
+
+
+def _check_deadline(deadline: float, lease_check: Callable[[], None] | None = None) -> Callable[[], None]:
+    def check() -> None:
+        if lease_check is not None:
+            lease_check()
+        if time.monotonic() >= deadline:
+            raise TransportError("Worker request deadline exceeded.")
+    return check
+
+
+def _socket_timeout(deadline: float, lease: Lease | None = None) -> float:
+    wait = min(SOCKET_WAIT_SECONDS, deadline - time.monotonic())
+    if lease is not None:
+        wait = min(wait, lease.remaining())
+    return max(0.001, wait)
+
+
+class _ConnectionInterrupter:
+    """Shut down this request's socket even while http.client is blocked in I/O."""
+
+    def __init__(self, connection: http.client.HTTPConnection, check: Callable[[], None]):
+        check()
+        self.connection = connection
+        self.check = check
+        self._response_socket: socket.socket | None = None
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._interrupt, name="9drive-processing-io", daemon=True)
+        self._thread.start()
+
+    def connect(self) -> None:
+        self.check()
+        self.connection.connect()
+        self.check()
+
+    def response(self) -> http.client.HTTPResponse:
+        self.check()
+        # http.client releases conn.sock for Connection: close before returning the body.
+        self._response_socket = self.connection.sock
+        return self.connection.getresponse()
+
+    def _interrupt(self) -> None:
+        while not self._done.wait(CANCELLATION_POLL_SECONDS):
+            try:
+                self.check()
+            except WorkerError:
+                sock = self._response_socket or self.connection.sock
+                if sock is not None:
+                    try:
+                        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                    except OSError:
+                        if self._response_socket is not None:
+                            return
+                        continue
+                    return
+
+    def close(self) -> None:
+        self._done.set()
+
+    def __enter__(self) -> _ConnectionInterrupter:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self.close()
 
 
 def _dated_input(ticket: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -359,6 +436,7 @@ class InputResponse:
         expected_bytes: int,
         check_lease: Any = None,
         digest: str | None = None,
+        interrupter: _ConnectionInterrupter | None = None,
     ):
         self._expected_digest = digest
         self._hash = hashlib.sha256() if digest else None
@@ -368,6 +446,7 @@ class InputResponse:
         self._received = 0
         self._closed = False
         self._check_lease = check_lease
+        self._interrupter = interrupter
         self.content_type = response.getheader("Content-Type")
         self.content_length = expected_bytes
 
@@ -381,6 +460,8 @@ class InputResponse:
         if self._closed:
             return
         self._closed = True
+        if self._interrupter is not None:
+            self._interrupter.close()
         try:
             self._response.close()
         except Exception:
@@ -401,10 +482,14 @@ class InputResponse:
             try:
                 chunk = self._response.read(chunk_size)
             except (http.client.HTTPException, OSError, ValueError):
+                if self._check_lease is not None:
+                    self._check_lease()
                 raise TransportError("Could not read the worker input stream.") from None
             if self._check_lease is not None:
                 self._check_lease()
             if not chunk:
+                if self._interrupter is not None:
+                    self._interrupter.close()
                 break
             self._received += len(chunk)
             if self._received > self._expected:
@@ -504,6 +589,38 @@ def _conditional_create_conflict(status: int, headers: dict[str, str]) -> bool:
     return status == 412 and any(k.lower() == "if-none-match" and v == "*" for k, v in headers.items())
 
 
+def _put_output(connection: http.client.HTTPSConnection, target: str, headers: dict[str, str],
+                length: int, spool: Any, check: Callable[[], None]) -> None:
+    response = None
+    try:
+        with _ConnectionInterrupter(connection, check) as request:
+            request.connect()
+            spool.seek(0)
+            connection.putrequest("PUT", target, skip_accept_encoding=True)
+            if not any(k.lower() == "content-length" for k in headers):
+                connection.putheader("Content-Length", str(length))
+            for key, value in headers.items():
+                connection.putheader(key, value)
+            connection.endheaders()
+            while True:
+                check()
+                chunk = spool.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                connection.send(chunk)
+            response = request.response()
+            check()
+            if not 200 <= response.status < 300 and not _conditional_create_conflict(response.status, headers):
+                raise ProtocolError()
+    except (http.client.HTTPException, OSError, ValueError):
+        check()
+        raise TransportError("Could not upload to direct storage.") from None
+    finally:
+        if response is not None:
+            response.close()
+        connection.close()
+
+
 def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], check, timeout: float) -> tuple[str | None, str | None]:
     dated = "lastModified" in ticket
     etag: str | None = None
@@ -524,35 +641,42 @@ def _verify_upload(client, ticket: dict[str, Any], declaration: dict[str, Any], 
         condition = ("If-Match", etag)
         signed_header = "if-match"
     connection, target = Client._storage(client, ticket["url"], timeout)
+    response = None
     try:
         signed = parse_qs(urlsplit(target).query, max_num_fields=100).get("X-Amz-SignedHeaders", [])
         if len(signed) != 1 or signed_header not in signed[0].split(";"):
             raise ProtocolError()
-        check()
-        connection.request("GET", target, headers={condition[0]: condition[1], "Accept-Encoding": "identity", "Connection": "close"})
-        response = connection.getresponse()
-        expected = declaration["bytes"]
-        generation_ok = response.getheader("Last-Modified") == modified if dated else response.getheader("ETag") == etag
-        if (response.status != 200 or not generation_ok
-                or response.getheader("Content-Length") != str(expected)):
-            raise ProtocolError()
-        _read_input_length(response, expected)
-        remaining = expected
-        digest = hashlib.sha256()
-        while remaining:
-            check()
-            chunk = response.read(min(CHUNK_SIZE, remaining))
-            if not chunk:
+        with _ConnectionInterrupter(connection, check) as request:
+            request.connect()
+            connection.request("GET", target, headers={condition[0]: condition[1], "Accept-Encoding": "identity", "Connection": "close"})
+            response = request.response()
+            expected = declaration["bytes"]
+            generation_ok = response.getheader("Last-Modified") == modified if dated else response.getheader("ETag") == etag
+            if (response.status != 200 or not generation_ok
+                    or response.getheader("Content-Length") != str(expected)):
                 raise ProtocolError()
-            remaining -= len(chunk)
-            digest.update(chunk)
-        check()
-        if response.read(1) or digest.hexdigest() != declaration["digest"]:
-            raise ProtocolError()
+            _read_input_length(response, expected)
+            remaining = expected
+            digest = hashlib.sha256()
+            while remaining:
+                check()
+                chunk = response.read(min(CHUNK_SIZE, remaining))
+                check()
+                if not chunk:
+                    raise ProtocolError()
+                remaining -= len(chunk)
+                digest.update(chunk)
+            extra = response.read(1)
+            check()
+            if extra or digest.hexdigest() != declaration["digest"]:
+                raise ProtocolError()
         return (None, modified) if dated else (etag, None)
     except (http.client.HTTPException, OSError, ValueError):
+        check()
         raise TransportError("Could not verify direct storage output.") from None
     finally:
+        if response is not None:
+            response.close()
         connection.close()
 
 
@@ -676,9 +800,9 @@ def _output_chunks(
 
 
 @contextmanager
-def _private_spool() -> Iterator[Any]:
+def _private_spool(root: os.PathLike[str] | None) -> Iterator[Any]:
     try:
-        with tempfile.TemporaryFile(mode="w+b") as spool:
+        with tempfile.TemporaryFile(mode="w+b", dir=root) as spool:
             yield spool
     except OSError:
         raise WorkerError("Could not store the output temporarily.") from None
@@ -720,7 +844,7 @@ class Client:
 
     def _require_live(self, lease: object) -> Lease:
         checked = self._validate_lease(lease)
-        if checked.expired():
+        if checked.expired() or (checked._run_cancelled is not None and checked._run_cancelled()):
             raise LeaseLost()
         return checked
 
@@ -749,21 +873,26 @@ class Client:
         allow_readback: bool = False,
         require_input_ticket: bool = False,
         claim_response: bool = False,
+        latest_deadline: float | None = None,
     ) -> dict[str, Any]:
-        check = self._pin(lease) if lease is not None else None
+        deadline = _deadline(timeout, latest_deadline)
+        check = _check_deadline(deadline, self._pin(lease) if lease is not None else None)
         body = None
         headers = self._json_headers(lease, "application/json" if payload is not None else None)
         if extra_headers:
             headers.update(extra_headers)
         if payload is not None:
             body = _encode_json(payload)
-        connection = self._connect(timeout)
+        check()
+        connection = self._connect(_socket_timeout(deadline, lease))
         status = 0
         data = b""
+        response = None
         try:
-            try:
+            with _ConnectionInterrupter(connection, check) as request:
+                request.connect()
                 connection.request(method, self._base_path + path, body=body, headers=headers)
-                response = connection.getresponse()
+                response = request.response()
                 status = response.status
                 if status == 200:
                     if require_input_ticket and response.getheader("X-9Drive-Input") != "s3":
@@ -778,20 +907,17 @@ class Client:
                         data = _read_bounded(response, MAX_ERROR_BYTES)
                     except (ProtocolError, http.client.HTTPException, OSError, ValueError):
                         data = b""
-                response.close()
-            except ProtocolError:
-                raise
-            except (http.client.HTTPException, OSError, ValueError):
-                raise TransportError("Could not reach the worker API.") from None
+        except (http.client.HTTPException, OSError, ValueError):
+            check()
+            raise TransportError("Could not reach the worker API.") from None
         finally:
+            if response is not None:
+                response.close()
             connection.close()
+        check()
         if status == 204 and expect_no_content:
-            if check is not None:
-                check()
             return {}
         if status == 202 and allow_readback:
-            if check is not None:
-                check()
             ticket = _parse_json_object(data)
             if not ticket:
                 raise ProtocolError()
@@ -801,13 +927,12 @@ class Client:
             if lease is not None and error.lease_lost:
                 lease.expires_at = 0
             raise error
-        if check is not None:
-            check()
         value = _parse_json_object(data)
         if claim_response and len(data) > MAX_ENVELOPE_BYTES:
             job = value.get("job")
             if type(job) is not dict or job.get("task") != "people.grouping":
                 raise ProtocolError()
+        check()
         return value
 
     def heartbeat(
@@ -871,9 +996,9 @@ class Client:
 
     def _pin(self, lease: Lease) -> Any:
         self._require_live(lease)
-        job, token = lease.job, lease.token
+        job, token, cancelled = lease.job, lease.token, lease._run_cancelled
         def check() -> None:
-            if lease.job is not job or lease.token != token:
+            if lease.job is not job or lease.token != token or (cancelled is not None and cancelled()):
                 raise LeaseLost()
             self._require_live(lease)
         return check
@@ -896,10 +1021,10 @@ class Client:
         except (ValueError, TypeError, UnicodeError):
             raise ProtocolError() from None
 
-    def _input_ticket(self, lease: Lease, range_header: str | None = None) -> tuple[object, str | None, str | None, str | None]:
+    def _input_ticket(self, lease: Lease, range_header: str | None, deadline: float) -> tuple[object, str | None, str | None, str | None]:
         headers = {"Range": range_header} if range_header else None
         ticket = self._request_json("GET", f"/jobs/{quote(lease.job.id, safe='')}/input", lease=lease,
-                                    extra_headers=headers, require_input_ticket=True)
+                                    extra_headers=headers, require_input_ticket=True, latest_deadline=deadline)
         etag = ticket.get("etag")
         if etag is not None and (not isinstance(etag, str) or not etag or len(etag) > 2048 or any(ord(c) < 32 or ord(c) == 127 for c in etag)):
             raise ProtocolError()
@@ -907,11 +1032,12 @@ class Client:
 
     def _open_storage_input(self, lease: Lease, timeout: float, start: int | None = None,
                             end: int | None = None, total: int | None = None) -> InputResponse:
-        check = self._pin(lease)
+        deadline = _deadline(timeout)
+        check = _check_deadline(deadline, self._pin(lease))
         range_header = f"bytes={start}-{end}" if start is not None else None
-        url, etag, modified, digest = self._input_ticket(lease, range_header)
+        url, etag, modified, digest = self._input_ticket(lease, range_header, deadline)
         check()
-        connection, path = self._storage(url, timeout)
+        connection, path = self._storage(url, _socket_timeout(deadline, lease))
         headers = {"Accept-Encoding": "identity", "Connection": "close"}
         if etag is not None:
             headers["If-Match"] = etag
@@ -920,9 +1046,12 @@ class Client:
         if range_header:
             headers["Range"] = range_header
         expected = end - start + 1 if start is not None and end is not None else lease.job.input_bytes
+        request = _ConnectionInterrupter(connection, check)
+        response = None
         try:
+            request.connect()
             connection.request("GET", path, headers=headers)
-            response = connection.getresponse()
+            response = request.response()
             check()
             if modified is not None and response.getheader("Last-Modified") != modified:
                 raise ProtocolError()
@@ -933,12 +1062,16 @@ class Client:
             if range_header and response.getheader("Content-Range") != f"bytes {start}-{end}/{total}":
                 raise ProtocolError()
             _read_input_length(response, expected)
-            return InputResponse(connection, response, expected, check, digest if start is None or expected == total else None)
-        except (http.client.HTTPException, OSError, ValueError):
+            return InputResponse(connection, response, expected, check,
+                                 digest if start is None or expected == total else None, request)
+        except BaseException as error:
+            request.close()
+            if response is not None:
+                response.close()
             connection.close()
-            raise TransportError("Could not read direct storage input.") from None
-        except BaseException:
-            connection.close()
+            if isinstance(error, (http.client.HTTPException, OSError, ValueError)):
+                check()
+                raise TransportError("Could not read direct storage input.") from None
             raise
 
     def _read_range(self, lease: Lease, start: int, end: int, total: int, timeout: float) -> bytes:
@@ -980,7 +1113,8 @@ class Client:
         timeout: float = TRANSFER_TIMEOUT,
         chunk_size: int = CHUNK_SIZE,
     ) -> None:
-        check = self._pin(lease)
+        deadline = _deadline(timeout)
+        check = _check_deadline(deadline, self._pin(lease))
         if not _is_int(chunk_size) or chunk_size <= 0:
             raise ValidationError("chunk_size must be a positive integer.")
         if lease.job.task == "people.grouping":
@@ -992,10 +1126,12 @@ class Client:
         # Spool once so even non-seekable sources are digest-bound and cannot change between signing and PUT.
         with _output_chunks(source, content_length, min(chunk_size, CHUNK_SIZE)) as (length, chunks):
             limit = MAX_VIDEO_OUTPUT_BYTES if lease.job.task == "video.rendition" else MAX_OUTPUT_BYTES
+            if lease._spool_limit is not None:
+                limit = min(limit, lease._spool_limit)
             if length > limit:
                 raise ValidationError("Output exceeds the local size limit.")
             digest = hashlib.sha256()
-            with _private_spool() as spool:
+            with _private_spool(lease._workspace) as spool:
                 written = 0
                 for chunk in chunks:
                     check()
@@ -1008,7 +1144,8 @@ class Client:
                     raise ValidationError("Output source shorter than Content-Length.")
                 declaration = {"bytes": length, "digest": digest.hexdigest()}
                 path = f"/jobs/{quote(lease.job.id, safe='')}/output/{quote(name, safe='')}"
-                ticket = self._request_json("POST", path, payload={"action": "sign", **declaration}, lease=lease)
+                ticket = self._request_json("POST", path, payload={"action": "sign", **declaration},
+                                            lease=lease, latest_deadline=deadline)
                 check()
                 headers = ticket.get("headers")
                 if type(headers) is not dict:
@@ -1024,42 +1161,24 @@ class Client:
                     if any(existing.lower() == key.lower() for existing in clean):
                         raise ProtocolError()
                     clean[key] = value
-                connection, target = self._storage(ticket.get("url"), timeout)
-                try:
-                    spool.seek(0)
-                    connection.putrequest("PUT", target, skip_accept_encoding=True)
-                    if not any(k.lower() == "content-length" for k in clean):
-                        connection.putheader("Content-Length", str(length))
-                    for key, value in clean.items():
-                        connection.putheader(key, value)
-                    connection.endheaders()
-                    while True:
-                        check()
-                        chunk = spool.read(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        connection.send(chunk)
-                    response = connection.getresponse()
-                    check()
-                    if not 200 <= response.status < 300 and not _conditional_create_conflict(response.status, clean):
-                        raise ProtocolError()
-                    response.close()
-                except (http.client.HTTPException, OSError, ValueError):
-                    raise TransportError("Could not upload to direct storage.") from None
-                finally:
-                    connection.close()
+                connection, target = self._storage(ticket.get("url"), _socket_timeout(deadline, lease))
+                _put_output(connection, target, clean, length, spool, check)
+            # No later phase reuses the spool. Release it before readback.
+            check()
+            ack = {"action": "ack", **declaration}
+            challenge = self._request_json("POST", path, payload=ack, lease=lease,
+                                           expect_no_content=True, allow_readback=True, latest_deadline=deadline)
+            if challenge:
                 check()
-                ack = {"action": "ack", **declaration}
-                challenge = self._request_json("POST", path, payload=ack, lease=lease,
-                                               expect_no_content=True, allow_readback=True)
-                if challenge:
-                    verified_etag, verified_modified = _verify_upload(self, challenge, declaration, check, timeout)
-                    if verified_etag is not None:
-                        ack["verifiedEtag"] = verified_etag
-                    if verified_modified is not None:
-                        ack["verifiedLastModified"] = verified_modified
-                    self._request_json("POST", path, payload=ack, lease=lease, expect_no_content=True)
-                check()
+                verified_etag, verified_modified = _verify_upload(self, challenge, declaration, check,
+                                                                   _socket_timeout(deadline, lease))
+                if verified_etag is not None:
+                    ack["verifiedEtag"] = verified_etag
+                if verified_modified is not None:
+                    ack["verifiedLastModified"] = verified_modified
+                self._request_json("POST", path, payload=ack, lease=lease,
+                                   expect_no_content=True, latest_deadline=deadline)
+            check()
 
     put_output = upload_output
 

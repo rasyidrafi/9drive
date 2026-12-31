@@ -33,14 +33,13 @@ const folderFields = {
   updatedAt: timestamp,
 }
 
-type Request = { params?: { id: string }; query?: { all: string }; body?: unknown }
+type Request = { params?: { id: string }; query?: Record<string, string>; body?: unknown }
 type Reply = { status: (code: number) => Reply; json: (body: unknown) => void }
 type Route = { path: string; methods: Record<string, boolean>; stack: { handle: Handler }[] }
 type Handler = (req: Request & { user: { id: string } }, res: Reply) => Promise<void>
 type FolderRead = { where: Prisma.FolderWhereInput }
 
-async function call(method: 'get' | 'post' | 'patch', request: Request = {}) {
-  const path = method === 'patch' ? '/:id' : '/'
+async function call(method: 'get' | 'post' | 'patch', request: Request = {}, path = method === 'patch' ? '/:id' : '/') {
   const layers = folderRouter.stack as { route?: Route }[]
   const handler = layers.find(({ route }) => route?.path === path && route.methods[method])?.route
     ?.stack.at(-1)?.handle
@@ -66,8 +65,8 @@ function stubDelegate<Args extends unknown[], Result>(
   return replacement
 }
 
-function stubEffects() {
-  const providerCreate = mock(async () => { throw new Error(providerFailure) })
+function stubEffects(createProvider = async (): Promise<{ data: { id: string } }> => { throw new Error(providerFailure) }) {
+  const providerCreate = mock(createProvider)
   const drive = stubDelegate({ delegate: google, method: 'drive', implementation: () => ({ files: { create: providerCreate } }) })
   const account = stubDelegate({ delegate: prisma.connectedAccount, method: 'findFirst', implementation: async () => ({ id: 'account' }) })
   const create = stubDelegate({
@@ -82,7 +81,7 @@ function stubEffects() {
     }),
   })
   const update = stubDelegate({ delegate: prisma.folder, method: 'update', implementation: async () => { throw new Error('Unexpected link write') } })
-  const updateMany = stubDelegate({ delegate: prisma.folder, method: 'updateMany', implementation: async () => { throw new Error('Unexpected folder update') } })
+  const updateMany = stubDelegate({ delegate: prisma.folder, method: 'updateMany', implementation: async (_args: Prisma.FolderUpdateManyArgs): Promise<{ count: number }> => { throw new Error('Unexpected folder update') } })
   const audit = stubDelegate({ delegate: prisma.auditLog, method: 'create', implementation: async () => ({}) })
   return { providerCreate, drive, account, create, update, updateMany, audit }
 }
@@ -156,23 +155,53 @@ test('provider creation failure still persists and returns a usable local folder
   assert.doesNotMatch(JSON.stringify(log.mock.calls), /private provider diagnostic|example\.invalid/)
 })
 
-test('listing already-linked folders does not look up an account or do provider work', async () => {
+test('both folder listings return local data without looking up an account or repairing links', async () => {
   const effects = stubEffects()
-  const folder = { ...folderFields, id: 'linked', name: 'Linked', providerFolderId: 'drive-id' }
-  const listing = stubDelegate({ delegate: prisma.folder, method: 'findMany', implementation: async (_args: FolderRead) => [folder] })
+  const folder = { ...folderFields, id: 'local', name: 'Local folder' }
+  const listing = stubDelegate({ delegate: prisma.folder, method: 'findMany', implementation: async (_args: Prisma.FolderFindManyArgs) => [folder] })
   const authCalls = getAuthedGoogleClient.mock.calls.length
   const appFolderCalls = ensureGoogleAppFolder.mock.calls.length
 
-  assert.deepEqual(await call('get'), {
-    status: 200,
-    body: { folders: [{ ...folder, createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString() }] },
-  })
+  for (const path of ['/', '/recent']) {
+    assert.deepEqual(await call('get', {}, path), {
+      status: 200,
+      body: { folders: [{ ...folder, createdAt: timestamp.toISOString(), updatedAt: timestamp.toISOString() }] },
+    })
+  }
   assert.deepEqual(listing.mock.calls[0][0]?.where, { userId: ownerId, deletedAt: null })
+  assert.equal(listing.mock.calls[1][0]?.take, 4)
   assert.equal(effects.account.mock.calls.length, 0)
   assert.equal(effects.drive.mock.calls.length, 0)
   assert.equal(effects.update.mock.calls.length, 0)
   assert.equal(getAuthedGoogleClient.mock.calls.length, authCalls)
   assert.equal(ensureGoogleAppFolder.mock.calls.length, appFolderCalls)
+})
+
+test('explicit link repair is owner-scoped and coalesces duplicate requests', async () => {
+  const effects = stubEffects(async () => ({ data: { id: 'drive-id' } }))
+  const folder = { ...folderFields, id: 'local', name: 'Local folder' }
+  const notFound = new Error('No matching folder')
+  const lookup = stubDelegate({ delegate: prisma.folder, method: 'findFirstOrThrow', implementation: async ({ where }: FolderRead) => {
+    if (where.id !== folder.id) throw notFound
+    return folder
+  } })
+  effects.updateMany.mockImplementation(async () => ({ count: 1 }))
+  const link = (id: string) => call('post', { params: { id } }, '/:id/provider-link')
+  await assert.rejects(link('foreign'), notFound)
+  assert.equal(effects.account.mock.calls.length, 0)
+  assert.deepEqual(await Promise.all([link(folder.id), link(folder.id)]), [
+    { status: 200, body: { providerFolderId: 'drive-id' } }, { status: 200, body: { providerFolderId: 'drive-id' } },
+  ])
+  assert.deepEqual(lookup.mock.calls.map(([args]) => args.where), [
+    { id: 'foreign', userId: ownerId, deletedAt: null },
+    { id: folder.id, userId: ownerId, deletedAt: null },
+    { id: folder.id, userId: ownerId, deletedAt: null },
+  ])
+  assert.equal(effects.providerCreate.mock.calls.length, 1)
+  assert.deepEqual(effects.updateMany.mock.calls[0]?.[0], {
+    where: { id: folder.id, userId: ownerId, deletedAt: null, name: folder.name, parentId: null, providerFolderId: null },
+    data: { providerFolderId: 'drive-id', connectedAccountId: 'account' },
+  })
 })
 
 afterEach(() => { mock.restore() })

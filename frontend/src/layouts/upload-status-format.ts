@@ -60,6 +60,7 @@ const uploadErrors = new Map<UploadProgressFile['errorCode'], string>([
   ['DIRECT_UPLOAD_PROVIDER', 'Storage provider rejected upload'],
   ['DUPLICATE_FILE', 'Already in your drive'],
   ['UPLOAD_IN_PROGRESS', 'Already uploading'],
+  ['UPLOAD_REQUEST_CONFLICT', 'Upload request changed. Select the file again.'],
 ])
 
 export function fileStatus(file: UploadProgressFile) {

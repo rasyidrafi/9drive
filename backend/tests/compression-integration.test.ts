@@ -7,11 +7,11 @@ import { outputName, acceptsOutputSize } from '../src/modules/compression/policy
 
 test('5% savings uses exact bytes even for large objects; names preserve basename', () => {
   for (const scale of [1n, 10n ** 15n]) {
-    assert.ok(acceptsOutputSize('image.compress', 100n * scale, 95n * scale))
-    assert.ok(!acceptsOutputSize('image.compress', 100n * scale, 95n * scale + 1n))
-    assert.ok(!acceptsOutputSize('image.compress', 100n * scale, 100n * scale))
+    assert.ok(acceptsOutputSize({ task: 'image.compress', input: 100n * scale, output: 95n * scale }))
+    assert.ok(!acceptsOutputSize({ task: 'image.compress', input: 100n * scale, output: 95n * scale + 1n }))
+    assert.ok(!acceptsOutputSize({ task: 'image.compress', input: 100n * scale, output: 100n * scale }))
   }
-  assert.ok(!acceptsOutputSize('image.compress', 11n, 0n))
+  assert.ok(!acceptsOutputSize({ task: 'image.compress', input: 11n, output: 0n }))
   assert.equal(outputName('a.b.JPEG', { mime: 'image/webp', collisionIndex: 1 }), 'a.b (1).webp')
   assert.equal(Array.from(outputName('🎥'.repeat(255), { mime: 'video/mp4' })).length, 255)
 })

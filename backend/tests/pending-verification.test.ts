@@ -26,7 +26,7 @@ async function fixture() {
     providerAccountId: randomUUID(), email: 'test@example.test', scopes: [] } })
   const file = await prisma.file.create({ data: { userId: owner.id, connectedAccountId: account.id, provider: 's3',
     providerFileId: randomUUID(), name: 'x', mimeType: 'application/octet-stream', sizeBytes: BigInt(original.length),
-    pendingSha256: digest, verifyAfter: new Date() } })
+    pendingSha256: digest, verifyAfter: new Date(Date.now() + 60_000) } })
   const worker = await prisma.registeredWorker.create({ data: { userId: owner.id, name: 'fixture', status: 'active',
     grants: [], credentialHash: 'credential', processingGrants: ['image.rendition'] } })
   const oldWorker = process.env.TRANSFER_REMOTE_WORKER_ID
@@ -175,22 +175,23 @@ test.skipIf(!database)('only the owning trusted verifier can bind an existing pr
     objectKey: key, digest, bytes: 27n, verifiedEtag: '"strong"', verifyAfter: new Date(1) } })
   const where = { id: row.id }
   onTestFinished(async () => { await prisma.privateArtifact.deleteMany({ where }) })
-  const next = () => claimOutputCheck(file.userId, new Date(Date.now() + 60000))
-  assert.equal(await claimOutputCheck('another-owner', new Date()), undefined)
+  const deadline = new Date(Date.now() + 60000)
+  const next = () => claimOutputCheck({ userId: file.userId, deadline, kind: 'private' })
+  assert.equal(await claimOutputCheck({ userId: 'another-owner', deadline, kind: 'private' }), undefined)
   const generation = { version: null, etag: '""', modifiedMs: 2000, mime: 'image/webp' }
   for (const result of [{ digest: '0'.repeat(64), generation }, { digest, generation: { ...generation, etag: '"other"' } },
     { digest, generation: { ...generation, version: 'changed' } }]) {
     const check = await next()
     assert.ok(check)
     assert.equal(await next(), undefined)
-    assert.equal(await finishOutputCheck(check, { pinned, ...result }), true)
+    assert.equal(await finishOutputCheck(check, { deadline, proof: { pinned, ...result } }), true)
     assert.equal((await prisma.privateArtifact.findUniqueOrThrow({ where })).verifiedModifiedAt, null)
     await prisma.privateArtifact.update({ where, data: { verifyAfter: new Date(1) } })
   }
   const check = await next()
   assert.ok(check)
-  assert.equal(await finishOutputCheck(check, { digest, generation, pinned: { ...pinned, workerId: 'revoked' } }), false)
-  assert.equal(await finishOutputCheck(check, { digest, generation, pinned }), true)
-  assert.equal(await finishOutputCheck(check, { digest, generation, pinned }), false)
+  assert.equal(await finishOutputCheck(check, { deadline, proof: { digest, generation, pinned: { ...pinned, workerId: 'revoked' } } }), false)
+  assert.equal(await finishOutputCheck(check, { deadline, proof: { digest, generation, pinned } }), true)
+  assert.equal(await finishOutputCheck(check, { deadline, proof: { digest, generation, pinned } }), false)
   assert.equal((await prisma.privateArtifact.findUniqueOrThrow({ where })).verifiedModifiedAt?.getTime(), generation.modifiedMs)
 })

@@ -12,8 +12,8 @@ import { createAuditLog } from '../../utils/audit.js'
 import { HTTP } from '../../utils/http-status.js'
 import {
   createProviderFolder,
-  ensureProviderFolderIds,
   findFolderAccount,
+  repairProviderFolder,
   updateProviderFolder,
 } from './folder-provider.js'
 
@@ -42,6 +42,9 @@ const updateSchema = createSchema.partial()
 const listingSchema = z.object({
   parentId: z.string().nullable().optional(),
   all: z.string().optional(),
+})
+const recentSchema = z.object({
+  limit: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).optional(),
 })
 
 const folderSelect = {
@@ -76,21 +79,35 @@ async function listFolders(req: AuthRequest, res: Response) {
     select: folderSelect,
     orderBy: { updatedAt: 'desc' },
   })
-  await ensureProviderFolderIds(folders, userId)
   return res.json({ folders: folders.map(serializeFolder) })
 }
 
 async function listRecentFolders(req: AuthRequest, res: Response) {
   const userId = authenticatedUser(req).id
-  const limit = Math.min(Number(req.query.limit ?? RECENT_FOLDER_LIMIT), RECENT_FOLDER_LIMIT)
+  const query = recentSchema.parse(req.query)
+  const limit = Math.min(query.limit ?? RECENT_FOLDER_LIMIT, RECENT_FOLDER_LIMIT)
   const folders = await prisma.folder.findMany({
     where: { userId, deletedAt: null },
     select: folderSelect,
     orderBy: { updatedAt: 'desc' },
     take: limit,
   })
-  await ensureProviderFolderIds(folders, userId)
   return res.json({ folders: folders.map(serializeFolder) })
+}
+
+async function repairFolder(req: AuthRequest, res: Response) {
+  const userId = authenticatedUser(req).id
+  const folder = await prisma.folder.findFirstOrThrow({
+    where: { id: String(req.params.id), userId, deletedAt: null },
+    select: { id: true, name: true, parentId: true, providerFolderId: true },
+  })
+  const providerFolderId = await repairProviderFolder(folder, userId)
+  if (providerFolderId === null) {
+    return res.status(HTTP.CONFLICT).json({
+      code: 'FOLDER_LINK_UNAVAILABLE', message: 'Could not link this folder. Check your Google Drive connection, then try again.',
+    })
+  }
+  return res.json({ providerFolderId })
 }
 
 function findActiveFolder(folderId: string, userId: string) {
@@ -100,22 +117,25 @@ function findActiveFolder(folderId: string, userId: string) {
   })
 }
 
+function findCreationParent(parentId: string | null | undefined, userId: string) {
+  if (typeof parentId !== 'string' || parentId === '') return null
+  return prisma.folder.findFirstOrThrow({
+    where: { id: parentId, userId, deletedAt: null },
+    select: { providerFolderId: true, connectedAccountId: true },
+  })
+}
+
 async function createFolder(req: AuthRequest, res: Response) {
   const body = createSchema.parse(req.body)
   const userId = authenticatedUser(req).id
-  const parent =
-    typeof body.parentId === 'string' && body.parentId !== ''
-      ? await prisma.folder.findFirstOrThrow({
-          where: { id: body.parentId, userId, deletedAt: null },
-        })
-      : null
+  const parent = await findCreationParent(body.parentId, userId)
   const account = await findFolderAccount(userId)
   const providerFolderId =
     account === null
       ? null
       : await createProviderFolder(account, {
           name: body.name,
-          parentProviderId: parent?.providerFolderId,
+          parentProviderId: parent?.connectedAccountId === account.id ? parent.providerFolderId : null,
         })
   const folder = await prisma.folder.create({
     data: {
@@ -235,5 +255,6 @@ folderRouter.use(requireAuth)
 folderRouter.get('/', listFolders)
 folderRouter.get('/recent', listRecentFolders)
 folderRouter.post('/', createFolder)
+folderRouter.post('/:id/provider-link', repairFolder)
 folderRouter.patch('/:id', updateFolder)
 folderRouter.delete('/:id', deleteFolder)

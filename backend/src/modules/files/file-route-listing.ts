@@ -5,6 +5,7 @@ import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { HTTP } from '../../utils/http-status.js'
 import { fileDto } from './file-dto.js'
+import { MAX_BATCH_FILE_IDS } from './file-route-batch.js'
 import {
   buildFileListCursorWhere,
   buildFileListOrder,
@@ -131,7 +132,13 @@ export async function listFiles(req: AuthRequest, res: Response) {
     searchTerm !== undefined && searchTerm !== '' ? await fileSearch(userId, searchTerm) : undefined
   const where = buildFileListWhere({ userId, query, search })
   if (query.idsOnly !== undefined) {
-    const rows = await prisma.file.findMany({ where, select: { id: true } })
+    const rows = await prisma.file.findMany({ where, select: { id: true }, take: MAX_BATCH_FILE_IDS + 1 })
+    if (rows.length > MAX_BATCH_FILE_IDS) {
+      return res.status(HTTP.BAD_REQUEST).json({
+        code: 'FILE_SELECTION_LIMIT',
+        message: `More than ${MAX_BATCH_FILE_IDS} files match. Narrow your filters or select files individually.`,
+      })
+    }
     return res.json({ ids: rows.map((row) => row.id) })
   }
   if (query.page !== undefined) {

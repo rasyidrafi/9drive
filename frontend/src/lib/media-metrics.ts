@@ -140,18 +140,22 @@ function resourceKind({ initiatorType, name }: PerformanceResourceTiming) {
     default: return null
   }
 }
+function resourceSample(resource: PerformanceResourceTiming) {
+  return {
+    bytes: typeof resource.transferSize === 'number' ? resource.transferSize : 0,
+    // WHY: Cross-origin timing restrictions also zero transferSize, but hide body size.
+    cached: resource.transferSize === 0 && resource.encodedBodySize > 0,
+    ttfb: resource.responseStart > 0 ? Math.max(0, resource.responseStart - resource.startTime) : null,
+    duration: Number.isFinite(resource.duration) ? resource.duration : null,
+  }
+}
+
 function sampleResources(entries: PerformanceEntryList, resources: ReturnType<typeof createResources>) {
   for (const entry of entries) {
     const resource = entry as PerformanceResourceTiming
     const kind = resourceKind(resource)
     if (!kind) continue
-    const sample = {
-      bytes: typeof resource.transferSize === 'number' ? resource.transferSize : 0,
-      // WHY: Cross-origin timing restrictions also zero transferSize, but hide body size.
-      cached: resource.transferSize === 0 && resource.encodedBodySize > 0,
-      ttfb: resource.responseStart > 0 ? Math.max(0, resource.responseStart - resource.startTime) : null,
-      duration: Number.isFinite(resource.duration) ? resource.duration : null,
-    }
+    const sample = resourceSample(resource)
     resources.total.add(sample)
     if (kind === 'image') resources.image.add(sample)
     else resources.video.add(sample)

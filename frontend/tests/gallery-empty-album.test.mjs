@@ -49,6 +49,7 @@ async function mountGallery(files = [], initialPath = '/gallery') {
   const album = { id: 'empty-album', name: 'Empty album', count: 0, coverFileId: null, coverThumbnailVersion: null }
   const galleryRequests = []
   const pageRequests = []
+  const seeks = []
   let failGallery = false
   const unexpected = []
   spyOn(globalThis, 'fetch').mockImplementation(async (input, options = {}) => {
@@ -58,9 +59,22 @@ async function mountGallery(files = [], initialPath = '/gallery') {
     if (method === 'GET' && url.pathname === '/gallery') {
       galleryRequests.push(url.searchParams.get('albumId'))
       if (failGallery) return Response.json({ message: 'Unavailable' }, { status: 500 })
+      const cursor = url.searchParams.get('cursor')
+      if (cursor !== null) {
+        const before = url.searchParams.has('before')
+        seeks.push({ cursor, before })
+        const anchor = files.findIndex(file => file.id === cursor)
+        const from = before ? Math.max(0, anchor - 40) : anchor + 1
+        const to = before ? anchor : Math.min(files.length, from + 40)
+        return Response.json({ files: files.slice(from, to), nextCursor: to < files.length ? files[to - 1].id : null,
+          previousCursor: from > 0 && from < to ? files[from].id : null })
+      }
       const page = Math.min(Number(url.searchParams.get('page') ?? 1), Math.max(1, Math.ceil(files.length / 40)))
       pageRequests.push(page)
-      return Response.json({ files: files.slice((page - 1) * 40, page * 40), total: files.length, page, nextCursor: null })
+      const from = (page - 1) * 40
+      const to = Math.min(page * 40, files.length)
+      return Response.json({ files: files.slice(from, to), total: files.length, page, nextCursor: null,
+        forwardCursor: to < files.length ? files[to - 1].id : null, previousCursor: from > 0 ? files[from].id : null })
     }
     unexpected.push(`${method} ${url.pathname}${url.search}`)
     throw new Error(`Unexpected request: ${unexpected.at(-1)}`)
@@ -88,7 +102,7 @@ async function mountGallery(files = [], initialPath = '/gallery') {
   await act(async () => root.render(createElement(MemoryRouter, { initialEntries: [initialPath] },
     createElement(UploadProvider, null, createElement(Location), createElement(GalleryPage)))))
 
-  return { container, act, album, galleryRequests, pageRequests, unexpected, setGalleryFailure: (value) => { failGallery = value } }
+  return { container, act, album, galleryRequests, pageRequests, seeks, unexpected, setGalleryFailure: (value) => { failGallery = value } }
 }
 
 test('gallery has no local search or empty header row and retains an accessible page heading', async () => {
@@ -142,11 +156,11 @@ test('gallery modifier clicks and select-all include unmounted items on the curr
   assert.match(container.textContent, /40 selected/)
 })
 
-test('gallery uses numbered pages, clears selection, and resets the page when sorting', async () => {
+test('gallery keeps numbered URLs and selection behavior while seeking to adjacent pages', async () => {
   const files = Array.from({ length: 105 }, (_, index) => ({
     id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
   }))
-  const { container, act, pageRequests } = await mountGallery(files)
+  const { container, act, pageRequests, seeks } = await mountGallery(files)
   const pager = container.querySelector('nav[aria-label="Gallery pages"]')
   assert.ok(pager)
   assert.match(pager.textContent, /1–40 of 105 · Page 1 of 3/)
@@ -155,13 +169,20 @@ test('gallery uses numbered pages, clears selection, and resets the page when so
   await act(async () => checkbox.click())
   assert.match(container.textContent, /1 selected/)
   await act(async () => control(pager, 'button', 'Next').click())
-  assert.deepEqual(pageRequests, [1, 2])
+  assert.deepEqual(pageRequests, [1])
+  assert.deepEqual(seeks, [{ cursor: '39', before: false }])
+  assert.equal(new URLSearchParams(container.querySelector('[data-test-location]').dataset.testLocation).get('page'), '2')
   assert.match(pager.textContent, /41–80 of 105 · Page 2 of 3/)
   assert.doesNotMatch(container.textContent, /1 selected/)
+  await act(async () => control(pager, 'button', 'Previous').click())
+  assert.deepEqual(pageRequests, [1])
+  assert.deepEqual(seeks.at(-1), { cursor: '40', before: true })
+  assert.match(pager.textContent, /1–40 of 105 · Page 1 of 3/)
+  await act(async () => control(pager, 'button', 'Next').click())
   const sort = container.querySelector('select[aria-label="Sort gallery"]')
   assert.ok(sort)
   await act(async () => { sort.value = 'Oldest first'; sort.dispatchEvent(new window.Event('change', { bubbles: true })) })
-  assert.equal(pageRequests.at(-1), 1)
+  assert.deepEqual(pageRequests, [1, 1])
   assert.match(pager.textContent, /1–40 of 105 · Page 1 of 3/)
 })
 
@@ -169,9 +190,25 @@ test('gallery clamps an out-of-range URL page and replaces the address', async (
   const files = Array.from({ length: 85 }, (_, index) => ({
     id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
   }))
-  const { container } = await mountGallery(files, '/gallery?page=9')
+  const { container, pageRequests } = await mountGallery(files, '/gallery?page=9')
   assert.match(container.querySelector('nav[aria-label="Gallery pages"]').textContent, /81–85 of 85 · Page 3 of 3/)
   assert.equal(new URLSearchParams(container.querySelector('[data-test-location]').dataset.testLocation).get('page'), '3')
+  assert.deepEqual(pageRequests, [3])
+})
+
+test('gallery falls back to a numbered refresh when a seek reaches a changed boundary', async () => {
+  const files = Array.from({ length: 85 }, (_, index) => ({
+    id: String(index), name: `${index}.jpg`, mimeType: 'image/jpeg', createdAt: '2026-01-01T00:00:00Z',
+  }))
+  const { container, act, pageRequests, seeks } = await mountGallery(files, '/gallery?page=2')
+  const pager = container.querySelector('nav[aria-label="Gallery pages"]')
+  assert.ok(pager)
+  files.splice(80)
+  await act(async () => control(pager, 'button', 'Next').click())
+  assert.deepEqual(seeks, [{ cursor: '79', before: false }])
+  assert.deepEqual(pageRequests, [2, 2])
+  assert.match(pager.textContent, /41–80 of 80 · Page 2 of 2/)
+  assert.equal(new URLSearchParams(container.querySelector('[data-test-location]').dataset.testLocation).get('page'), '2')
 })
 
 test('a failed gallery refresh keeps the current page and offers retry', async () => {

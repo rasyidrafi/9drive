@@ -1,6 +1,6 @@
 import { runUploadJob } from '@/lib/resumable-upload-runner'
 import {
-  type Batch, getUploadEntry, initialUploadProgress, resolveUploadWork, stopWatchingIfIdle,
+  type Batch, createBatch, getUploadEntry, resolveUploadWork, stopWatchingIfIdle,
   type UploadAttempt, type UploadJob, type UploadProgressFile, type UploadState,
 } from '@/lib/resumable-upload-state'
 import { getUploadOwner, isNonEmptyUploadString, type UploadIdentity } from '@/lib/upload-checkpoints'
@@ -13,9 +13,10 @@ export type UploadFilesOptions = UploadDestination & { files: File[]; identities
 
 function pump(state: UploadState, batch: Batch) {
   if (!state.isCurrent(batch)) return
-  while (batch.running.size < MAX_CONCURRENT_UPLOADS && batch.queue.length) {
-    const index = batch.queue.shift()
+  while (batch.running.size < MAX_CONCURRENT_UPLOADS && batch.queue.size) {
+    const index = batch.queue.values().next().value
     if (index === undefined) break
+    batch.queue.delete(index)
     const item = getUploadEntry(batch.items, index)
     const job = { batch, index, item }
     batch.running.set(index, item)
@@ -38,7 +39,7 @@ function enqueue(state: UploadState, { batch, index, item, mode }: UploadJob & {
   item.cancelRequested = mode === 'cancel'
   const promise = new Promise<void>(resolve => { item.resolve = resolve })
   item.work = promise
-  batch.queue.push(index)
+  batch.queue.add(index)
   state.watchOwner(batch)
   return promise
 }
@@ -48,7 +49,7 @@ function createAttempt(
   { owner, folderId, targetAccountId, identity }: UploadDestination & Pick<UploadAttempt, 'owner' | 'identity'>,
 ): UploadAttempt {
   return {
-    file, owner, identity: { ...identity },
+    file, owner, identity: { ...identity }, requestId: crypto.randomUUID(),
     folderId: isNonEmptyUploadString(folderId) ? folderId : null,
     targetAccountId: isNonEmptyUploadString(targetAccountId) ? targetAccountId : null,
     cancelRequested: false, committed: false,
@@ -56,16 +57,11 @@ function createAttempt(
   }
 }
 
-function appendProgress(batch: Batch, files: File[]) {
-  const progressFiles: UploadProgressFile[] = files.map(file => ({
+function progressFiles(files: File[]): UploadProgressFile[] {
+  return files.map(file => ({
     name: file.name, size: file.size, percent: 0, status: 'preparing', queued: true, canCancel: true,
     preview: /^image\/(jpeg|png|webp|gif|avif)$/i.test(file.type) ? file : undefined,
   }))
-  const allFiles = [...batch.progress.files, ...progressFiles]
-  batch.progress = {
-    ...batch.progress, open: true, fileName: allFiles.length === 1 ? allFiles[0].name : `${allFiles.length} files`,
-    files: allFiles, status: 'uploading',
-  }
 }
 
 export async function queueUploads(state: UploadState, { files, identities, folderId, targetAccountId }: UploadFilesOptions) {
@@ -76,16 +72,12 @@ export async function queueUploads(state: UploadState, { files, identities, fold
     folderId, targetAccountId, owner, identity: getUploadEntry(identities, index),
   }))
   if (state.current && state.current.owner !== owner) state.abandon(state.current)
-  const batch: Batch = state.current ?? {
-    owner, progress: { ...initialUploadProgress, files: [] }, items: [], queue: [], running: new Map(), abandoned: false,
-  }
+  const batch = state.current ?? createBatch(owner)
   state.current = batch
   const first = batch.items.length
-  batch.items.push(...items)
-  appendProgress(batch, files)
+  for (const item of items) batch.items.push(item)
   const promises = items.map((item, index) => enqueue(state, { batch, index: first + index, mode: 'upload', item }))
-  // WHY: Appending changes the byte-weighted denominator before a transfer starts.
-  state.updateFile({ batch, index: first }, {})
+  state.appendFiles(batch, progressFiles(files))
   pump(state, batch)
   await Promise.all(promises)
 }
@@ -101,7 +93,7 @@ function isRetryable(file: UploadProgressFile) {
 function selectJob(state: UploadState, index: number) {
   const batch = state.activeBatch()
   if (!batch || !Number.isInteger(index) || index < 0) return undefined
-  const file = batch.progress.files.at(index)
+  const file = batch.files.at(index)
   const item = batch.items.at(index)
   return file && item ? { batch, index, item, file } : undefined
 }
@@ -126,7 +118,7 @@ export async function retryFailedUpload(state: UploadState, index: number) {
 export async function retryFailedUploads(state: UploadState) {
   const batch = state.activeBatch()
   if (!batch) return
-  await Promise.all(batch.progress.files.flatMap((file, index) => isRetryable(file) ? [retryFailedUpload(state, index)] : []))
+  await Promise.all(batch.files.flatMap((file, index) => isRetryable(file) ? [retryFailedUpload(state, index)] : []))
 }
 
 function abortRunningUpload(state: UploadState, job: UploadJob) {
@@ -136,14 +128,14 @@ function abortRunningUpload(state: UploadState, job: UploadJob) {
   state.updateFile(job, { status: 'canceling', canCancel: false, bytesPerSecond: undefined })
 }
 
-function cancelQueuedUpload(state: UploadState, { job, queuedAt }: { job: UploadJob; queuedAt: number }) {
-  const { batch, item } = job
+function cancelQueuedUpload(state: UploadState, job: UploadJob) {
+  const { batch, index, item } = job
   item.cancelRequested = true
-  if (item.session) {
+  if (item.session || item.initUncertain) {
     item.mode = 'cancel'
     state.updateFile(job, { status: 'canceling', canCancel: false })
   } else {
-    batch.queue.splice(queuedAt, 1)
+    batch.queue.delete(index)
     state.finish(job, 'canceled')
     resolveUploadWork(item)
     stopWatchingIfIdle(batch)
@@ -162,9 +154,8 @@ export async function cancelUpload(state: UploadState, index: number) {
     abortRunningUpload(state, job)
     return
   }
-  const queuedAt = batch.queue.indexOf(index)
-  if (queuedAt !== -1) cancelQueuedUpload(state, { job, queuedAt })
-  else if (item.session) await requeue(state, { job, mode: 'cancel' })
+  if (batch.queue.has(index)) cancelQueuedUpload(state, job)
+  else if (item.session || item.initUncertain) await requeue(state, { job, mode: 'cancel' })
 }
 
 export async function cancelAllUploads(state: UploadState) {
@@ -173,7 +164,7 @@ export async function cancelAllUploads(state: UploadState) {
   // WHY: Logout waits for already-canceling work too, but an unresponsive init cannot block it forever.
   // WHY: The owner-change guard stops all further requests after timeout and logout.
   const inFlight = batch.items.map(item => item.work).filter(work => work !== undefined)
-  const requests = batch.progress.files.flatMap((file, index) =>
+  const requests = batch.files.flatMap((file, index) =>
     file.canCancel === true && file.status !== 'cancel_pending' ? [cancelUpload(state, index)] : [],
   )
   let timer: ReturnType<typeof setTimeout> | undefined

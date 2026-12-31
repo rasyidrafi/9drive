@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mock, onTestFinished, test } from 'bun:test'
+import type { Prisma } from '@prisma/client'
 import { DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 
 Object.assign(process.env, { DATABASE_URL: 'mysql://test:test@localhost/test', FRONTEND_URL: 'http://localhost',
@@ -29,15 +30,27 @@ const { prisma } = await import('../src/config/prisma.js')
 const { expireArchives } = await import('../src/modules/archive/expiry.js')
 
 test('archive expiry conditionally deletes only the verified generation or a checksum-proven interrupted write', async () => {
-  const jobs = ['first', 'absent', 'temporary', 'changed', 'version', 'size', 'checksum', 'interrupted', 'unproven'].map(id => ({
+  const jobs = ['first', 'absent', 'temporary', 'changed', 'version', 'size', 'checksum', 'interrupted', 'unproven', 'still-leased'].map(id => ({
     id, userId: 'owner', accountId: 'account', digest, outputBytes: 42n,
-    verifiedVersion: ['interrupted', 'unproven'].includes(id) ? null : 'version1',
-    verifiedEtag: ['interrupted', 'unproven'].includes(id) ? null : '"original"',
+    verifiedVersion: ['interrupted', 'unproven', 'still-leased'].includes(id) ? null : 'version1',
+    verifiedEtag: ['interrupted', 'unproven', 'still-leased'].includes(id) ? null : '"original"',
+    leaseUntil: id === 'still-leased' ? new Date(Date.now() + 60_000) : null,
+    expiresAt: new Date(0),
   }))
   const removed: string[] = []
   const deferred: string[] = []
   for (const [method, implementation] of Object.entries({
-    findMany: async () => jobs,
+    findMany: async ({ where }: { where: Prisma.ArchiveJobWhereInput }) => {
+      assert.equal(where.userId, 'owner')
+      const expiry = where.expiresAt
+      const lease = where.OR?.[1]?.leaseUntil
+      assert.ok(expiry && typeof expiry === 'object' && 'lt' in expiry && expiry.lt instanceof Date)
+      assert.ok(lease && typeof lease === 'object' && 'lt' in lease && lease.lt instanceof Date)
+      assert.equal(where.OR?.[0]?.leaseUntil, null)
+      const expiresBefore = expiry.lt
+      const leaseBefore = lease.lt
+      return jobs.filter(job => job.expiresAt < expiresBefore && (job.leaseUntil === null || job.leaseUntil < leaseBefore))
+    },
     deleteMany: async ({ where }: { where: { id: string } }) => { removed.push(where.id) },
     updateMany: async ({ where }: { where: { id: string } }) => { deferred.push(where.id) },
   })) {

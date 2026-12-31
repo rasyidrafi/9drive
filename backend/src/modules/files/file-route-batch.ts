@@ -6,7 +6,7 @@ import { prisma } from '../../config/prisma.js'
 import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middleware.js'
 import { createAuditLog } from '../../utils/audit.js'
 
-const MAX_BATCH_FILE_IDS = 100
+export const MAX_BATCH_FILE_IDS = 100
 
 export const batchFileSchema = z.object({
   fileIds: z.array(z.string().min(1)).min(1).max(MAX_BATCH_FILE_IDS),
@@ -57,6 +57,7 @@ export async function trashBatchFiles(req: AuthRequest, res: Response) {
   const body = batchFileSchema.parse(req.body)
   const files = await prisma.file.findMany({
     where: { id: { in: body.fileIds }, userId, status: ownerFileStatus },
+    select: { id: true, name: true },
   })
   const result = await prisma.$transaction(async tx => {
     const updated = await tx.file.updateMany({

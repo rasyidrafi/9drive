@@ -51,23 +51,23 @@ test('review helpers format formats, media kinds and exact savings', async () =>
   assert.equal(compressionMediaKind(undefined), null)
 
   // Exact 5% boundary: output * 100 <= original * 95.
-  assert.equal(compressionSavings('100', '95').meetsThreshold, true)
-  assert.equal(compressionSavings('100', '96').meetsThreshold, false)
-  assert.equal(compressionSavings('100', '95').savedBytes, 5n)
-  assert.equal(compressionSavings('100', '95').percent, 5)
-  assert.equal(compressionSavings('100', '100').meetsThreshold, false)
-  assert.equal(compressionSavings('100', '120').meetsThreshold, false)
-  assert.equal(compressionSavings('100', '99', 'video').meetsThreshold, true)
-  assert.equal(compressionSavings('100', '100', 'video').meetsThreshold, true)
-  assert.equal(compressionSavings('100', '101', 'video').meetsThreshold, false)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '95' }).meetsThreshold, true)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '96' }).meetsThreshold, false)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '95' }).savedBytes, 5n)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '95' }).percent, 5)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '100' }).meetsThreshold, false)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '120' }).meetsThreshold, false)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '99', kind: 'video' }).meetsThreshold, true)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '100', kind: 'video' }).meetsThreshold, true)
+  assert.equal(compressionSavings({ originalBytes: '100', outputBytes: '101', kind: 'video' }).meetsThreshold, false)
   // Beyond Number.MAX_SAFE_INTEGER stays exact.
   const hugeOriginal = '900719925474099300'
   const hugeOutput = '855683929200394335'
-  assert.equal(compressionSavings(hugeOriginal, hugeOutput).meetsThreshold, true)
-  assert.equal(compressionSavings(hugeOriginal, '855683929200394336').meetsThreshold, false)
+  assert.equal(compressionSavings({ originalBytes: hugeOriginal, outputBytes: hugeOutput }).meetsThreshold, true)
+  assert.equal(compressionSavings({ originalBytes: hugeOriginal, outputBytes: '855683929200394336' }).meetsThreshold, false)
   for (const [original, output] of [
     [null, '95'], ['100', null], ['0', '0'], ['100', '0'], ['abc', '95'], ['-100', '95'], ['1.5', '1'],
-  ]) assert.equal(compressionSavings(original, output), null)
+  ]) assert.equal(compressionSavings({ originalBytes: original, outputBytes: output }), null)
 
   assert.equal(relativeExpiry(null), '')
   assert.equal(relativeExpiry('not-a-date'), '')

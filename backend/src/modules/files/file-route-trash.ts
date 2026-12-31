@@ -11,6 +11,9 @@ import { fileDto } from './file-dto.js'
 import { batchFileSchema } from './file-route-batch.js'
 
 const MAX_TRASH_SEARCH_LENGTH = 255
+const MAX_TRASH_PAGE_SIZE = 100
+const DEFAULT_TRASH_PAGE_SIZE = 40
+const MAX_TRASH_CURSOR_LENGTH = 191
 type BatchFailure = { fileId: string; message: string }
 type RestoreFile = Prisma.FileGetPayload<{
   include: { connectedAccount: true; folder: { select: { deletedAt: true } } }
@@ -18,24 +21,64 @@ type RestoreFile = Prisma.FileGetPayload<{
 
 const trashQuerySchema = z.object({
   ['q']: z.string().trim().max(MAX_TRASH_SEARCH_LENGTH).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_TRASH_PAGE_SIZE).default(DEFAULT_TRASH_PAGE_SIZE),
+  cursor: z.string().min(1).max(MAX_TRASH_CURSOR_LENGTH).optional(),
+  sort: z.enum(['newest', 'oldest', 'name', 'name-desc', 'largest', 'smallest']).default('newest'),
 })
+
+type TrashSort = z.infer<typeof trashQuerySchema>['sort']
+const trashAnchorSelect = { id: true, name: true, sizeBytes: true, deletedAt: true } satisfies Prisma.FileSelect
+type TrashAnchor = Prisma.FileGetPayload<{ select: typeof trashAnchorSelect }>
+
+function trashSort(sort: TrashSort) {
+  const key = sort === 'name' || sort === 'name-desc' ? 'name'
+    : sort === 'largest' || sort === 'smallest' ? 'sizeBytes' : 'deletedAt'
+  const descending = sort === 'newest' || sort === 'name-desc' || sort === 'largest'
+  return { key, descending } as const
+}
+
+function trashAfter(anchor: TrashAnchor, { key, descending }: ReturnType<typeof trashSort>): Prisma.FileWhereInput {
+  const op = descending ? 'lt' : 'gt'
+  const value = key === 'name' ? anchor.name : key === 'sizeBytes' ? anchor.sizeBytes : anchor.deletedAt
+  const sameKey = { [key]: value, id: { [op]: anchor.id } }
+  if (value === null) {
+    // WHY: MySQL sorts NULLs first ascending and last descending.
+    return { OR: descending ? [sameKey] : [sameKey, { deletedAt: { not: null } }] }
+  }
+  const after = { [key]: { [op]: value } }
+  return { OR: key === 'deletedAt' && descending ? [sameKey, after, { deletedAt: null }] : [sameKey, after] }
+}
 
 export async function listTrash(req: AuthRequest, res: Response) {
   const userId = authenticatedUser(req).id
   const query = trashQuerySchema.parse(req.query)
+  res.set('Cache-Control', 'private, no-store')
+  const where: Prisma.FileWhereInput = {
+    userId, status: 'deleted',
+    ...(query.q !== undefined && query.q !== '' ? { name: { contains: query.q } } : {}),
+  }
+  const sort = trashSort(query.sort)
+  const anchor = query.cursor === undefined ? undefined : await prisma.file.findFirst({
+    where: { ...where, id: query.cursor }, select: trashAnchorSelect,
+  })
+  if (anchor === null) {
+    return res.status(HTTP.BAD_REQUEST).json({ code: 'INVALID_CURSOR', message: 'Trash changed. Return to the first page to continue.' })
+  }
+  const direction = sort.descending ? 'desc' : 'asc'
   const files = await prisma.file.findMany({
-    where: {
-      userId,
-      status: 'deleted',
-      ...(query.q !== undefined && query.q !== '' ? { name: { contains: query.q } } : {}),
-    },
+    where: anchor === undefined ? where : { AND: [where, trashAfter(anchor, sort)] },
     include: {
       connectedAccount: { select: { id: true, email: true, provider: true } },
       folder: { select: { id: true, name: true } },
     },
-    orderBy: { deletedAt: 'desc' },
+    orderBy: [{ [sort.key]: direction }, { id: direction }],
+    take: query.limit + 1,
   })
-  return res.json({ files: files.map((file) => fileDto(file)) })
+  const page = files.slice(0, query.limit)
+  return res.json({
+    files: page.map((file) => fileDto(file)),
+    nextCursor: files.length > query.limit ? page[page.length - 1].id : null,
+  })
 }
 
 async function restoreOneFile(input: {

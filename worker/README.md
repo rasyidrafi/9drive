@@ -30,7 +30,7 @@ Keep the 0600 credential outside the checkout. Use one process per credential wi
 PYTHONPATH="$PWD:$PWD/examples" python -m nine_drive_worker run --plugin local_tasks:process
 ```
 
-Use `--once` for one immediate claim (empty queue also exits 0). The runner renews leases and discards results on lease loss. Select **Try one image** to verify enrollment. Automatic processing and biometric storage require separate consent.
+Use `--once` for one immediate claim (empty queue also exits 0). The runner renews leases and discards results on lease loss. It waits at most two minutes for local admission and gives inference up to 20 minutes. The reusable plugin process is stopped on an inference timeout or lease loss; a timeout is reported as a temporary failure if the lease is still live. The server caps each attempt's lease at 30 minutes. Select **Try one image** to verify enrollment. Automatic processing and biometric storage require separate consent.
 
 AI uses `/worker/v2/ai`. Every bearer-authenticated AI request, including session exchange, requires `X-AI-Schema-Version: 4`. Discovery reports `namespaces.ai.aiSchemaVersion: 4`; registration and heartbeat require both `protocolVersion: 2` and `aiSchemaVersion: 4`. Claims and completion envelopes use `schemaVersion: 4`. Use the returned `leaseToken` only in the `X-Worker-Lease` header. `POST /jobs/:id/cancel` and `/retry` accept `{}`; cancel releases the lease and retry reports a temporary retryable failure. Older AI schema versions are not accepted.
 

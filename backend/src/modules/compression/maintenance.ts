@@ -1,7 +1,6 @@
 import { prisma } from '../../config/prisma.js'
 import { cleanPrivateArtifacts } from '../s3/private-artifacts.js'
 import { syncS3Quota } from '../s3/s3.service.js'
-import { coalesceQuotaScan, quotaRefreshCutoff, quotaScanInProgress } from '../uploads/quota-scan-plan.js'
 import { randomUUID } from 'node:crypto'
 import { reconcile } from './object-journal.js'
 import { decide, endAttempt } from './publication.js'
@@ -10,6 +9,7 @@ import { HttpError } from '../../utils/http-error.js'
 const JOURNAL_RETRY_MS = 120_000
 const PUBLICATION_RETRY_MS = 60_000
 const MAINTENANCE_INTERVAL_MS = 10_000
+const BUCKET_AUDIT_INTERVAL_MS = 3_600_000
 
 const refreshBatch = 2
 const recentSessionMs = 1_800_000
@@ -19,7 +19,7 @@ const recentSessionMs = 1_800_000
 async function queueExpiringQuotas(now: Date) {
   const due = await prisma.storageAccount.findMany({
     where: {
-      lastSyncedAt: { lte: quotaRefreshCutoff(now) },
+      OR: [{ lastSyncedAt: null }, { lastSyncedAt: { lte: new Date(now.getTime() - BUCKET_AUDIT_INTERVAL_MS) } }],
       connectedAccount: {
         status: 'connected', provider: 's3', compressionQuotaRefresh: null,
         s3StorageConfig: { status: 'active', quotaBytes: { not: null } },
@@ -52,9 +52,7 @@ async function refreshS3Quotas() {
     })
     if (!claimed.count) continue
     try {
-      // WHY: An existing foreground scan may predate this marker. Keep it for a later pass.
-      if (quotaScanInProgress(marker.accountId)) continue
-      await coalesceQuotaScan(marker.accountId, async () => { await syncS3Quota(marker.accountId, AbortSignal.timeout(JOURNAL_RETRY_MS)) })
+      await syncS3Quota(marker.accountId, AbortSignal.timeout(JOURNAL_RETRY_MS))
       // WHY: A concurrent reconciliation can dirty the account again while LIST is in flight.
       await prisma.compressionQuotaRefresh.deleteMany({ where: { ...marker, nextCheck } })
     } catch {

@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma.js'
 import { env } from '../../config/env.js'
 import { randomToken } from '../../utils/crypto.js'
 import { hashPassword } from '../../utils/password.js'
+import { createUserWithInviteAcceptance } from '../invites/invite-acceptance.js'
 
 export type UserRole = 'admin' | 'user'
 
@@ -31,5 +32,5 @@ export async function findOrCreateGoogleUser(email: string, name: string) {
   if (!(await isRegistrationOpen())) return null
   const passwordHash = await hashPassword(randomToken(placeholderPasswordTokenBytes))
   const role = await roleForNewUser()
-  return await prisma.user.create({ data: { email, name, passwordHash, role } })
+  return await createUserWithInviteAcceptance({ email, name, passwordHash, role })
 }

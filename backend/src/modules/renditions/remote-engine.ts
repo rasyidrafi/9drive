@@ -8,6 +8,7 @@ import { renderStoryboard } from './storyboard.js'
 import { renderVideo } from './video.js'
 import { configuredTiers } from './video-hls.js'
 import { videoOutputLimits } from './video-output-budget.js'
+import { guardScratchWrite, requireScratchOutput } from '../workers/scratch-capacity.js'
 
 const PRIVATE_DIRECTORY = 0o700
 const PRIVATE_FILE = 0o600
@@ -23,6 +24,7 @@ export type RemoteEngineOptions = {
   outputDir: string
   params: Record<string, unknown>
   signal: AbortSignal
+  scratchOutputBytes?: bigint
 }
 
 type VideoOptions = RemoteEngineOptions & { outputDir: string }
@@ -108,7 +110,7 @@ async function imageTask(options: RemoteEngineOptions): Promise<Record<string, u
   return await renderImage(options.input, { outputDir: options.outputDir, signal: options.signal })
 }
 
-async function assertVideoBudget(directory: string, signal: AbortSignal): Promise<void> {
+async function assertVideoBudget(directory: string, { signal, scratchOutputBytes }: VideoOptions): Promise<void> {
   const limits = videoOutputLimits()
   const entries = await readdir(directory, { withFileTypes: true })
   if (entries.length > limits.files) throw new Error('video output budget exceeded')
@@ -121,6 +123,7 @@ async function assertVideoBudget(directory: string, signal: AbortSignal): Promis
     total += info.size
     if (total > limits.totalBytes) throw new Error('video output budget exceeded')
   }
+  if (scratchOutputBytes !== undefined) requireScratchOutput({ plannedBytes: BigInt(total), outputLimit: scratchOutputBytes })
 }
 
 async function videoTask(options: VideoOptions): Promise<Record<string, unknown>> {
@@ -130,7 +133,8 @@ async function videoTask(options: VideoOptions): Promise<Record<string, unknown>
   configuredTiers(tiers)
   const result = await renderVideo(options.input, {
     outputDir: options.outputDir, signal: options.signal, tiers, compressed: options.params.compressed === true,
-    remoteBudget: { storyboard: options.params.storyboard === true },
+    remoteBudget: { storyboard: options.params.storyboard === true,
+      ...(options.scratchOutputBytes === undefined ? {} : { scratchOutputBytes: options.scratchOutputBytes }) },
   })
   const flattened: Record<string, unknown> = { ...result, ...(ratePolicy === VIDEO_PLAYBACK_POLICY && { ratePolicy }) }
   if (result.hls !== undefined) {
@@ -144,7 +148,7 @@ async function videoTask(options: VideoOptions): Promise<Record<string, unknown>
     })
     if (storyboard !== undefined) flattened.storyboard = storyboard
   }
-  await assertVideoBudget(options.outputDir, options.signal)
+  await assertVideoBudget(options.outputDir, options)
   return flattened
 }
 
@@ -186,7 +190,13 @@ export async function execute(options: RemoteEngineOptions): Promise<Record<stri
   assertAbsolutePath(options.outputDir, 'output')
   await mkdir(options.outputDir, { recursive: true, mode: PRIVATE_DIRECTORY })
   if (options.task === 'image.rendition') return await imageTask(options)
-  if (options.task === 'video.rendition') return await videoTask(options)
+  if (options.task === 'video.rendition') {
+    const limit = options.scratchOutputBytes
+    if (limit === undefined) return await videoTask(options)
+    return await guardScratchWrite({ workRoot: options.outputDir, parent: options.signal }, (signal, freeOutputBytes) => videoTask({
+      ...options, signal, scratchOutputBytes: limit < freeOutputBytes ? limit : freeOutputBytes,
+    }))
+  }
   if (options.task === 'video.frame') return await frameTask(options)
   throw new Error('unsupported remote task')
 }

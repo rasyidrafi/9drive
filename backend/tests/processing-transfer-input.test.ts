@@ -194,3 +194,31 @@ test('dispatch rejects a range source whose size differs from the source referen
     }
   })
 })
+
+test('a queued rendition gets one dispatch attempt while an inline producer can retry', async () => {
+  await fixture(async state => {
+    const created: { id: string; task: string; attempt: number }[] = []
+    const policy = spyOn(prisma.workerPolicy, 'findUnique').mockResolvedValue(null)
+    const insert = spyOn(prisma.processingJob, 'create').mockImplementation((async ({ data }) => {
+      created.push({ id: data.id!, task: data.task, attempt: data.attempt ?? 0 })
+      return job({ id: data.id })
+    }) as typeof prisma.processingJob.create)
+    const read = spyOn(prisma.processingJob, 'findUniqueOrThrow').mockResolvedValue(job({
+      status: 'failed', expiresAt: new Date(Date.now() + 60_000),
+    }))
+    const update = spyOn(prisma.processingJob, 'updateMany').mockResolvedValue({ count: 0 })
+    const packet = spyOn(prisma, '$queryRaw').mockResolvedValue([{ packet: 1_048_576n }])
+    try {
+      const { dispatch } = await import('../src/modules/workers/dispatch.js')
+      const options = { userId: state.current.userId, params: {}, signal: new AbortController().signal }
+      await assert.rejects(dispatch({ ...options, task: 'image.rendition', sourceRef: ref(state.current) }), /attempts exhausted/)
+      await assert.rejects(dispatch({ ...options, task: 'people.grouping' }), /attempts exhausted/)
+      assert.deepEqual(created.map(({ task, attempt }) => [task, attempt]), [
+        ['image.rendition', 0], ['people.grouping', 0], ['people.grouping', 1], ['people.grouping', 2],
+      ])
+      assert.equal(new Set(created.map(({ id }) => id)).size, created.length)
+    } finally {
+      packet.mockRestore(); update.mockRestore(); read.mockRestore(); insert.mockRestore(); policy.mockRestore()
+    }
+  })
+})

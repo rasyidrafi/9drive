@@ -143,6 +143,7 @@ export function BrowserFileMenu(props: FileMenuProps) {
 export function BrowserFolderMenu({ menus, actions, operations }: Omit<MenuProps, 'compression'>) {
   const { folderContextMenu, activeFolderForMenu: folder, closeFolderMenu } = menus
   const { folderRename, folderDelete, dialog, invites } = operations
+  const unlinkedFolderId = hasFolderId(folder) && (folder.providerFolderId ?? '') === '' ? folder.id : undefined
   return (
     <FolderContextMenu
       x={folderContextMenu.left}
@@ -164,6 +165,10 @@ export function BrowserFolderMenu({ menus, actions, operations }: Omit<MenuProps
         closeFolderMenu()
         void actions.copyFolderLink(folder)
       }}
+      onLinkProvider={unlinkedFolderId !== undefined && operations.canSync ? () => {
+        closeFolderMenu()
+        void operations.linkFolderToGoogle(unlinkedFolderId)
+      } : undefined}
       onDelete={() => {
         dialog.setDialogError('')
         folderDelete.setOpen(true)

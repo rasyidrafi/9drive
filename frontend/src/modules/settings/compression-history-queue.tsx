@@ -149,7 +149,7 @@ function CompressionBulkButtons({
 const ZERO_BYTES = 0n
 
 function CompressionReviewSizes({ job }: { job: CompressionJob }) {
-  const savings = compressionSavings(job.originalBytes, job.outputBytes)
+  const savings = compressionSavings({ originalBytes: job.originalBytes, outputBytes: job.outputBytes })
   const expiry = relativeExpiry(job.expiresAt)
   return (
     <span className="settings-review-sizes">

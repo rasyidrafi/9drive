@@ -28,6 +28,7 @@ async function persistPending(session: UploadSession | null): Promise<CancelResu
     if (!current) return { status: 'canceled' }
     assertUploadIntegrity(current)
     if (current.status === 'completed') return { status: 'completed' }
+    if (current.status === 'canceled') return { status: 'canceled' }
     if (current.cancelRequestedAt) return { status: 'pending', retryAfter: retryAfter(current) }
     const saved = await prisma.uploadSession.updateMany({
       where: { id: current.id, userId: current.userId, status: current.status, s3UpdatedAt: current.s3UpdatedAt },
@@ -42,13 +43,13 @@ async function persistPending(session: UploadSession | null): Promise<CancelResu
 
 /* DESIGN: Safe to call from both HTTP DELETE and the recovery worker. Once a provider
    result is ambiguous, persist the request and report pending, never canceled. */
-export async function requestUploadCancellation(session: UploadSession): Promise<CancelResult> {
+export async function requestUploadCancellation(session: UploadSession, requestSignal?: AbortSignal): Promise<CancelResult> {
   assertUploadIntegrity(session)
   if (session.s3PartSize == null)
     throw new HttpError(HTTP.BAD_REQUEST, 'UPLOAD_PROVIDER_UNSUPPORTED', 'Legacy upload sessions are not supported.')
   if (session.status === 'completed') return { status: 'completed' }
   try {
-    return { status: await abortS3Multipart(session) }
+    return { status: await abortS3Multipart(session, requestSignal) }
   } catch {
     /* WHY: The provider may still be processing the operation, or be temporarily
        unreachable. Retain recovery information and retry in the sweep. */

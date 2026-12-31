@@ -3,6 +3,7 @@ import { AI_SCHEMA_VERSION } from '../workers/v2.discovery.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { activeCompressionStatuses, compressionDelay } from './compression.js'
+import { notWaitingForCompression } from './compression-claim-sql.js'
 import { inputRendition } from './input-rendition.js'
 import { databaseTime, plusMs } from './job-transaction.js'
 import { eligibleMediaSql, videoGrantSql } from './media-task-policy-sql.js'
@@ -27,7 +28,9 @@ import { issueToken, tokenHash } from './worker-auth.js'
 
 export const LEASE_MS = 120_000
 export const MAX_ATTEMPTS = 3
-const CLAIM_PAGE = 64
+const CLAIM_PAGE = 16
+const MAX_CLAIM_CURSORS = 1024
+const CLAIM_CURSOR_TTL_MS = 60_000
 
 type Tx = Prisma.TransactionClient
 type Candidate = ResultSource & {
@@ -92,6 +95,7 @@ function claimRoute(worker: RegisteredWorker, routing: ResolvedRouting) {
 }
 
 type ClaimCursor = Pick<Candidate, 'priority' | 'availableAt' | 'jobId'>
+const claimCursors = new Map<string, { cursor: ClaimCursor; expiresAt: number }>()
 const PRIORITY_STEP_SECONDS = 60
 type ClaimSearch = { worker: RegisteredWorker; now: Date; signal: AbortSignal }
 type ClaimQuery = Omit<ClaimSearch, 'signal'> & { route: Prisma.Sql }
@@ -118,6 +122,7 @@ function candidatePage(
           AND f.status = 'active' AND f.deleted_at IS NULL AND f.provider = 's3' AND f.pending_sha256 IS NULL AND ${eligibleMediaSql()}
           AND (j.profile_id IS NULL OR EXISTS (SELECT 1 FROM ai_owner_profiles p
             WHERE p.user_id = j.user_id AND p.profile_id = j.profile_id AND p.disposition = 'available'))
+          AND ${notWaitingForCompression(now)}
           ${after}
         ORDER BY ${rank}, j.id LIMIT ${CLAIM_PAGE}
       `)
@@ -125,37 +130,26 @@ function candidatePage(
 
 async function findClaimCandidate(tx: Tx, { worker, now, signal, routing }: ClaimSearch & { routing: ResolvedRouting }) {
   const route = claimRoute(worker, routing)
-  // WHY: Page past delayed work without locking it or consuming attempts, so a long review backlog cannot starve later jobs.
-  let cursor: ClaimCursor | undefined
-  let more = true
-  while (more && !isAborted(signal)) {
-    const page = await candidatePage(tx, { worker, now, route, cursor })
-    if (page.length === 0) break
-    more = page.length >= CLAIM_PAGE
-    const candidate = await firstEligible(tx, { page, worker, now, route, signal })
+  const resume = claimCursors.get(worker.id)
+  claimCursors.delete(worker.id)
+  const cursor = resume && resume.expiresAt > now.getTime() ? resume.cursor : undefined
+  const page = await candidatePage(tx, { worker, now, route, cursor })
+  for (const row of page) {
+    if (isAborted(signal)) return null
+    const candidate = await lockClaimCandidate(tx, { worker, now, route, row })
     if (candidate !== null) return candidate
-    cursor = page.at(-1)
   }
-  return null
-}
-
-async function firstEligible(tx: Tx, { page, worker, now, route, signal }: ClaimSearch & {
-  page: Candidate[]; route: Prisma.Sql
-}) {
-  const compressions = await tx.compressionJob.findMany({
-      where: {
-        userId: worker.userId,
-        fileId: { in: page.map((row) => row.fileId) },
-        status: { in: [...activeCompressionStatuses] },
-      },
-      select: { fileId: true, userId: true, sourceVersion: true, status: true, createdAt: true },
-    })
-    for (const row of page) {
-      if (isAborted(signal)) break
-      if (compressionDelay({ file: row, compressions, job: row, now })) continue
-      const candidate = await lockClaimCandidate(tx, { worker, now, route, row })
-      if (candidate !== null) return candidate
+  /* WHY: Bound per-transaction work even when final checks fail.
+   * Resume on the next claim, then wrap at the end of the queue. */
+  const last = page.at(-1)
+  if (last && page.length === CLAIM_PAGE) {
+    if (claimCursors.size >= MAX_CLAIM_CURSORS) {
+      const oldest = claimCursors.keys().next().value
+      if (oldest !== undefined) claimCursors.delete(oldest)
     }
+    const { priority, availableAt, jobId } = last
+    claimCursors.set(worker.id, { cursor: { priority, availableAt, jobId }, expiresAt: now.getTime() + CLAIM_CURSOR_TTL_MS })
+  }
   return null
 }
 

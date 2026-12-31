@@ -9,6 +9,8 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -27,6 +29,7 @@ from nine_drive_processing import (
     process_job,
 )
 from nine_drive_processing.client import MAX_INPUT_BYTES
+from nine_drive_processing.scratch import FREE_MARGIN
 
 PREFIX = "/api/worker/v2/processing"
 JOB = "fb885c72-c2a9-4634-b26c-28606181e8ee"
@@ -191,7 +194,12 @@ class StorageApi(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        if getattr(owner, "stall_input", None) is not None:
+            self.wfile.write(data[:1])
+            owner.stall_input.set()
+            owner.release_input.wait(5)
+        else:
+            self.wfile.write(data)
 
     def do_PUT(self):
         length = int(self.headers["Content-Length"])
@@ -756,7 +764,7 @@ class ProcessingRunnerTests(unittest.TestCase):
                 },
             },
         )
-        self.assertEqual(self.calls("POST", "/claim")[0]["json"], {})
+        self.assertGreater(int(self.calls("POST", "/claim")[0]["json"]["maxInputBytes"]), 6)
         input_call = self.calls("GET", f"/jobs/{JOB}/input")[0]
         self.assertEqual(input_call["headers"]["x-worker-lease"], LEASE)
         renew_payloads = [call["json"] for call in self.calls("POST", f"/jobs/{JOB}/renew")]
@@ -853,6 +861,70 @@ class ProcessingRunnerTests(unittest.TestCase):
             self.assertFalse(observed["directory"].exists())
         self.assertEqual(self.calls("POST", f"/jobs/{JOB}/complete"), [])
         self.assertEqual(self.calls("POST", f"/jobs/{JOB}/fail"), [])
+
+    def test_shutdown_interrupts_blocked_input_and_cleans_scratch(self):
+        self.server.claim_responses = [self.job()]
+        self.server.stall_input = threading.Event()
+        self.server.release_input = threading.Event()
+        with tempfile.TemporaryDirectory() as workspace:
+            stop = threading.Event()
+            handler_called = threading.Event()
+            worker = ProcessingWorker(
+                self.client, {"image.rendition": lambda _: handler_called.set()},
+                workspace_root=workspace, scratch_output_bytes=32, shutdown_timeout=0.05,
+            )
+            thread = threading.Thread(target=worker.run, args=(stop,), daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(self.server.stall_input.wait(2))
+                self.assertTrue(list(Path(workspace).iterdir()))
+                stop.set()
+                thread.join(timeout=2)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(handler_called.is_set())
+                self.assertEqual(list(Path(workspace).iterdir()), [])
+                self.assertEqual(self.calls("POST", f"/jobs/{JOB}/fail"), [])
+            finally:
+                stop.set()
+                self.server.release_input.set()
+
+    def test_claim_reserves_output_and_spool_before_concurrent_claims(self):
+        worker = ProcessingWorker(
+            self.client, {"video.rendition": lambda _: {}}, concurrency=2,
+            scratch_bytes=4096, scratch_output_bytes=64,
+        )
+        claimed = threading.Event()
+        release = threading.Event()
+        limits = []
+        def claim(max_input_bytes):
+            limits.append(max_input_bytes)
+            claimed.set()
+            release.wait(3)
+            return None
+        with patch("nine_drive_processing.scratch.shutil.disk_usage", return_value=SimpleNamespace(free=FREE_MARGIN + 2048)), \
+             patch.object(self.client, "claim", side_effect=claim):
+            thread = threading.Thread(target=worker._claim_and_run, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(claimed.wait(2))
+                self.assertIsNone(worker._claim_and_run())
+                self.assertEqual(limits, ["1920"])
+            finally:
+                release.set()
+                thread.join(timeout=2)
+            self.assertFalse(thread.is_alive())
+            self.assertIsNone(worker._claim_and_run())
+            self.assertEqual(limits, ["1920", "1920"])
+
+    def test_oversized_claim_is_rejected_before_downloading(self):
+        self.server.claim_responses = [self.job(input_bytes=7)]
+        worker = ProcessingWorker(
+            self.client, {"image.rendition": lambda _: {}}, scratch_bytes=10, scratch_output_bytes=2,
+        )
+        self.assertEqual(worker.run_once(), 1)
+        self.assertEqual(self.calls("POST", "/claim")[0]["json"], {"maxInputBytes": "6"})
+        self.assertEqual(self.calls("GET", f"/jobs/{JOB}/input"), [])
+        self.assertTrue(self.calls("POST", f"/jobs/{JOB}/fail"))
 
     def test_runner_option_validation(self):
         with self.assertRaises(ValidationError):

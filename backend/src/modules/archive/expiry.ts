@@ -8,7 +8,8 @@ import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import { archiveArtifact } from './metadata.js'
 
 const batchSize = 8
-const downloadGraceMs = 120_000
+const transferGraceMs = 120_000
+const cleanupTimeoutMs = 30_000
 const retryMs = 300_000
 
 function validArchiveHead(job: ArchiveJob, head: HeadObjectCommandOutput) {
@@ -48,15 +49,19 @@ async function deleteArchive(job: ArchiveJob, signal: AbortSignal) {
 }
 
 export async function expireArchives(userId: string, signal: AbortSignal) {
-  const expiresAt = { lt: new Date(Date.now() - downloadGraceMs) }
-  const availableAt = { lte: new Date() }
-  const jobs = await prisma.archiveJob.findMany({ where: { userId, expiresAt, availableAt }, take: batchSize, orderBy: { expiresAt: 'asc' } })
+  const now = new Date()
+  const before = new Date(now.getTime() - transferGraceMs)
+  // WHY: Source deletion can shorten expiresAt, but cannot revoke a PUT already issued to S3.
+  const eligible = { userId, expiresAt: { lt: before }, availableAt: { lte: now },
+    OR: [{ leaseUntil: null }, { leaseUntil: { lt: before } }] }
+  const jobs = await prisma.archiveJob.findMany({ where: eligible, take: batchSize, orderBy: { expiresAt: 'asc' } })
   for (const job of jobs) {
     signal.throwIfAborted()
-    const where = { userId, id: job.id, accountId: job.accountId, expiresAt, digest: job.digest,
-      outputBytes: job.outputBytes, verifiedEtag: job.verifiedEtag, verifiedVersion: job.verifiedVersion }
+    const where = { ...eligible, id: job.id, accountId: job.accountId, leaseUntil: job.leaseUntil,
+      availableAt: job.availableAt, digest: job.digest, outputBytes: job.outputBytes,
+      verifiedEtag: job.verifiedEtag, verifiedVersion: job.verifiedVersion, verifiedModifiedAt: job.verifiedModifiedAt }
     try {
-      if (job.digest !== null) await deleteArchive(job, signal)
+      if (job.digest !== null) await deleteArchive(job, AbortSignal.any([signal, AbortSignal.timeout(cleanupTimeoutMs)]))
       await prisma.archiveJob.deleteMany({ where })
     } catch {
       signal.throwIfAborted()

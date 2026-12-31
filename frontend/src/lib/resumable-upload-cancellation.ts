@@ -47,22 +47,23 @@ export async function markCancelPending(state: UploadState, job: UploadJob) {
   publishCancelPending(state, job)
 }
 
-export async function cancelAttempt(state: UploadState, job: UploadJob) {
-  const { batch, item } = job
-  const { session } = item
-  if (!session) {
-    state.finish(job, 'canceled')
-    return
-  }
+function cancellationRequest({ item }: UploadJob) {
+  if (!item.session && !item.initUncertain) return undefined
   const controller = new AbortController()
   item.controller = controller
-  const request = { owner: item.owner, sessionId: session.sessionId, signal: controller.signal }
+  return { owner: item.owner, sessionId: item.session?.sessionId ?? item.requestId, signal: controller.signal, byRequest: !item.session }
+}
+
+export async function cancelAttempt(state: UploadState, job: UploadJob) {
+  const { batch, item: { session } } = job
+  const request = cancellationRequest(job)
+  if (!request) return state.finish(job, 'canceled')
   try {
     const result = await withLock(
       { name: sessionLock(request), signal: request.signal },
       async () => {
         const status = await deleteSession(request)
-        await removeCheckpoint(request)
+        if (session) await removeCheckpoint(request)
         return status
       },
     )
@@ -80,7 +81,7 @@ export async function cancelAttempt(state: UploadState, job: UploadJob) {
       })
     }
   } finally {
-    if (hasPartSize(session.partSize)) notifyCheckpointChange()
+    if (hasPartSize(session?.partSize)) notifyCheckpointChange()
   }
 }
 
@@ -99,7 +100,7 @@ function forIdleSessionJobs(
   batch.items.forEach((item, index) => {
     if (
       item.session?.sessionId === sessionId &&
-      !isPending(getUploadEntry(batch.progress.files, index))
+      !isPending(getUploadEntry(batch.files, index))
     ) {
       visit({ batch, index, item })
     }

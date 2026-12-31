@@ -10,6 +10,7 @@ import { hashPassword, verifyPassword } from '../../utils/password.js'
 import { hashToken, randomToken } from '../../utils/crypto.js'
 import { signAccessToken } from '../../utils/jwt.js'
 import { createOAuthClient } from '../google/google.service.js'
+import { createUserWithInviteAcceptance } from '../invites/invite-acceptance.js'
 import { isRegistrationOpen, roleForNewUser } from './registration.js'
 import { browserRefreshCredentials, isBrowserAuth, sessionResponse } from './browser-session.js'
 import { HttpError } from '../../utils/http-error.js'
@@ -18,6 +19,7 @@ export const authRouter = Router()
 
 const minPasswordLength = 8
 const msPerDay = 86_400_000
+const CAPTCHA_TIMEOUT_MS = 5_000
 
 const registerSchema = z.object({ name: z.string().min(2), email: z.string().email(), password: z.string().min(minPasswordLength), captchaToken: z.string().optional() })
 const loginSchema = z.object({ email: z.string().email(), password: z.string().min(1) })
@@ -43,9 +45,19 @@ async function verifyCaptcha(token: string | undefined) {
   if (env.RECAPTCHA_SECRET_KEY === undefined || env.RECAPTCHA_SECRET_KEY.length === 0) return true
   if (token === undefined || token.length === 0) return false
   const form = new URLSearchParams({ secret: env.RECAPTCHA_SECRET_KEY, response: token })
-  const response = await fetch('https://www.google.com/recaptcha/api/siteverify', { method: 'POST', body: form })
-  const data = await response.json() as { success?: boolean }
-  return data.success === true
+  try {
+    const response = await fetch('https://www.google.com/recaptcha/api/siteverify', {
+      method: 'POST', body: form, signal: AbortSignal.timeout(CAPTCHA_TIMEOUT_MS),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error('Captcha service unavailable')
+    }
+    const data = await response.json() as { success?: boolean }
+    return data.success === true
+  } catch {
+    throw new HttpError(HTTP.SERVICE_UNAVAILABLE, 'CAPTCHA_UNAVAILABLE', 'Captcha verification is unavailable. Try again shortly.')
+  }
 }
 
 authRouter.get('/registration', async (_req, res) => {
@@ -59,7 +71,7 @@ authRouter.post('/register', async (req, res) => {
   if (!(await verifyCaptcha(body.captchaToken))) return res.status(HTTP.BAD_REQUEST).json({ code: 'CAPTCHA_FAILED', message: 'Captcha verification failed.' })
   const existing = await prisma.user.findUnique({ where: { email: body.email } })
   if (existing !== null) return res.status(HTTP.CONFLICT).json({ code: 'AUTH_EMAIL_TAKEN', message: 'Email already registered.' })
-  const user = await prisma.user.create({ data: { name: body.name, email: body.email, passwordHash: await hashPassword(body.password), role: await roleForNewUser() } })
+  const user = await createUserWithInviteAcceptance({ name: body.name, email: body.email, passwordHash: await hashPassword(body.password), role: await roleForNewUser() })
   const tokens = await createSession(user.id, req)
   return res.status(HTTP.CREATED).json({ ...sessionResponse({ res, browser, tokens }), user: { id: user.id, name: user.name, email: user.email, role: user.role } })
 })

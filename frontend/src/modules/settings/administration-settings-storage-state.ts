@@ -40,11 +40,11 @@ export function useQuotaSync(report: (feedback: Feedback | null) => void) {
   async function sync(account: ConnectedAccount) {
     setSyncingId(account.id)
     try {
-      await apiFetch(`/connected-accounts/${encodeURIComponent(account.id)}/sync-quota`, {
+      const { auditQueued } = await apiFetch<{ auditQueued?: boolean }>(`/connected-accounts/${encodeURIComponent(account.id)}/sync-quota`, {
         method: 'POST',
       })
       storageChanged()
-      report({ text: `Quota synced for ${accountName(account)}.` })
+      report({ text: auditQueued ? `Quota audit queued for ${accountName(account)}.` : `Quota synced for ${accountName(account)}.` })
     } catch (reason) {
       report({
         text: errorMessage(reason, `Could not sync quota for ${accountName(account)}.`),

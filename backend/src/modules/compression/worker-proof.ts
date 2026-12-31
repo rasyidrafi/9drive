@@ -8,7 +8,10 @@ import { staged, completedDigest, leaseWhere, hasValue } from './transfer.js'
 
 type Proof = { sourceDigest: string; outputDigest: string; normalized: boolean; repaired: boolean; partialFrames?: number; credentialHash: string }
 
-export function validationFingerprint(job: Omit<Job, 'file'> & { file: Pick<Job['file'], 'contentSha256'> }, outputEtag: string) {
+type ValidationFingerprintInput = Pick<Job, 'id' | 'userId' | 'workerId' | 'sourceVersion' | 'partialFrames' |
+  'sourceEtag' | 'objectId' | 'outputBytes' | 'sha256' | 'outputMime'> & { file: Pick<Job['file'], 'contentSha256'> }
+
+export function validationFingerprint(job: ValidationFingerprintInput, outputEtag: string) {
   return createHash('sha256').update(JSON.stringify([job.id, job.userId, job.workerId, job.sourceVersion, job.partialFrames,
     job.file.contentSha256, job.sourceEtag, job.objectId, outputEtag, job.outputBytes?.toString(), job.sha256, job.outputMime])).digest('hex')
 }

@@ -1,89 +1,132 @@
+import type { Prisma, UploadSession } from '@prisma/client'
 import { prisma } from '../../config/prisma.js'
-import { abortS3Multipart } from './s3-multipart.js'
+import { abortS3Multipart } from './s3-multipart-completion.js'
+import { snapshot } from './s3-multipart-state.js'
 import { requestUploadCancellation } from './upload-cancellation.js'
 import { UPLOAD_EXPIRY_MS, UPLOAD_LEASE_MS } from './upload-state.js'
 
-const intervalMs = 900_000
-const cancelIntervalMs = 30_000
-const sweepBatchSize = 25
-let sweeping = false
-let after: string | undefined
-let cancelSweeping = false
-let cancelAfter: string | undefined
+const SWEEP_INTERVAL_MS = 30_000
+const SWEEP_BUDGET_MS = 20_000
+const CLEANUP_OPERATION_MS = 5_000
+const PAGE_SIZE = 25
+const MAX_PAGES_PER_SWEEP = 4
+const CLEANUP_CONCURRENCY = 4
 
-export async function sweepExpiredUploads() {
-  if (sweeping) return
-  sweeping = true
-  try {
-    const candidates = await prisma.uploadSession.findMany({
-      where: {
-        status: { in: ['s3_multipart', 's3_busy'] },
-        s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_EXPIRY_MS) },
-        ...cursorFilter(after),
-      },
-      orderBy: { id: 'asc' }, take: sweepBatchSize,
-    })
-    after = nextCursor(candidates)
-    let failures = 0
-    for (const session of candidates) {
-      try { await abortS3Multipart(session) } catch { failures++ }
-    }
-    if (failures) console.warn(JSON.stringify({ event: 'multipart_expiry_failed', failures }))
-  } catch {
-    console.warn(JSON.stringify({ event: 'multipart_expiry_unavailable' }))
-  } finally {
-    sweeping = false
-  }
-}
+type SweepState = { running: boolean; after?: string }
+type Cleanup = (session: UploadSession, signal: AbortSignal) => Promise<boolean>
+const expirySweep: SweepState = { running: false }
+const cancelSweep: SweepState = { running: false }
 
-function cursorFilter(cursor: string | undefined) {
-  return cursor !== undefined && cursor !== '' ? { id: { gt: cursor } } : {}
-}
-
-// WHY: Advance past unreachable accounts so they cannot starve later rows.
-function nextCursor(candidates: readonly { id: string }[]) {
-  return candidates.length === sweepBatchSize ? candidates.at(-1)?.id : undefined
-}
-
-export async function sweepPendingCancellations() {
-  if (cancelSweeping) return
-  cancelSweeping = true
-  try {
-    const candidates = await prisma.uploadSession.findMany({
-      where: {
-        cancelRequestedAt: { not: null },
-        OR: [
-          { status: 's3_busy', s3UpdatedAt: { lt: new Date(Date.now() - UPLOAD_LEASE_MS) } },
-          { status: 's3_multipart', OR: [{ s3UpdatedAt: null }, { s3UpdatedAt: { lt: new Date(Date.now() - cancelIntervalMs) } }] },
-        ],
-        ...cursorFilter(cancelAfter),
-      },
-      orderBy: { id: 'asc' }, take: sweepBatchSize,
-    })
-    cancelAfter = nextCursor(candidates)
-    let failures = 0
-    for (const session of candidates) {
+async function cleanPage(candidates: UploadSession[], { clean, budget }: { clean: Cleanup; budget: AbortSignal }) {
+  let started = 0
+  let failures = 0
+  const workers = Array.from({ length: Math.min(candidates.length, CLEANUP_CONCURRENCY) }, async () => {
+    while (!budget.aborted) {
+      const session = candidates.at(started)
+      if (!session) break
+      started++
+      const signal = AbortSignal.any([budget, AbortSignal.timeout(CLEANUP_OPERATION_MS)])
       try {
-        if ((await requestUploadCancellation(session)).status === 'pending') failures++
-      } catch { failures++ }
+        if (!(await clean(session, signal))) failures++
+      } catch {
+        failures++
+      }
     }
-    if (failures) console.warn(JSON.stringify({ event: 'upload_cancel_pending', failures }))
-  } catch {
-    console.warn(JSON.stringify({ event: 'upload_cancel_sweep_unavailable' }))
-  } finally {
-    cancelSweeping = false
+  })
+  await Promise.all(workers)
+  return { started, failures }
+}
+
+function advanceCursor(state: SweepState, { candidates, started }: { candidates: UploadSession[]; started: number }) {
+  if (started === candidates.length && candidates.length < PAGE_SIZE) {
+    state.after = undefined
+    return false
   }
+  // WHY: Continue after failed attempts but don't skip rows we never got time to start.
+  if (started > 0) state.after = candidates.at(started - 1)?.id
+  return true
+}
+
+async function sweep(state: SweepState, { where, clean, events, signal }: {
+  where: Prisma.UploadSessionWhereInput
+  clean: Cleanup
+  events: { unavailable: string; failed: string }
+  signal: AbortSignal | undefined
+}) {
+  if (state.running) return
+  state.running = true
+  const deadline = AbortSignal.timeout(SWEEP_BUDGET_MS)
+  const budget = signal ? AbortSignal.any([deadline, signal]) : deadline
+  let failures = 0
+  try {
+    for (let page = 0; page < MAX_PAGES_PER_SWEEP && !budget.aborted; page++) {
+      const candidates = await prisma.uploadSession.findMany({
+        where: { ...where, ...(state.after !== undefined && { id: { gt: state.after } }) },
+        orderBy: { id: 'asc' },
+        take: PAGE_SIZE,
+      })
+      const result = await cleanPage(candidates, { clean, budget })
+      failures += result.failures
+      if (!advanceCursor(state, { candidates, started: result.started })) break
+    }
+  } catch {
+    console.warn(JSON.stringify({ event: events.unavailable }))
+  } finally {
+    state.running = false
+    if (failures) console.warn(JSON.stringify({ event: events.failed, failures }))
+  }
+}
+
+export async function sweepExpiredUploads(signal?: AbortSignal) {
+  const now = Date.now()
+  const expiry = new Date(now - UPLOAD_EXPIRY_MS)
+  await sweep(expirySweep, {
+    where: {
+      cancelRequestedAt: null,
+      OR: [
+        { status: { in: ['s3_multipart', 's3_busy', 'canceled'] }, s3UpdatedAt: { lt: expiry } },
+        // WHY: Create with no recorded upload ID cannot make progress. Wait out its lease, not the full inactivity window.
+        {
+          status: { in: ['s3_multipart', 's3_busy'] },
+          s3UploadId: null,
+          s3UpdatedAt: { lt: new Date(now - UPLOAD_LEASE_MS) },
+        },
+      ],
+    },
+    clean: async (session, signal) => {
+      if (session.status === 'canceled') await prisma.uploadSession.deleteMany({ where: snapshot(session) })
+      else await abortS3Multipart(session, signal)
+      return true
+    },
+    events: { unavailable: 'multipart_expiry_unavailable', failed: 'multipart_expiry_failed' },
+    signal,
+  })
+}
+
+export async function sweepPendingCancellations(signal?: AbortSignal) {
+  const now = Date.now()
+  await sweep(cancelSweep, {
+    where: {
+      cancelRequestedAt: { not: null },
+      OR: [
+        { status: 's3_busy', s3UpdatedAt: { lt: new Date(now - UPLOAD_LEASE_MS) } },
+        {
+          status: 's3_multipart',
+          OR: [{ s3UpdatedAt: null }, { s3UpdatedAt: { lt: new Date(now - SWEEP_INTERVAL_MS) } }],
+        },
+      ],
+    },
+    clean: async (session, signal) => (await requestUploadCancellation(session, signal)).status !== 'pending',
+    events: { unavailable: 'upload_cancel_sweep_unavailable', failed: 'upload_cancel_pending' },
+    signal,
+  })
 }
 
 export function startExpirySweep() {
-  let nextExpiry = Date.now() + intervalMs
   const timer = setInterval(() => {
     void sweepPendingCancellations()
-    if (Date.now() >= nextExpiry) {
-      nextExpiry = Date.now() + intervalMs
-      void sweepExpiredUploads()
-    }
-  }, cancelIntervalMs)
+    void sweepExpiredUploads()
+  }, SWEEP_INTERVAL_MS)
   timer.unref()
   return timer
 }

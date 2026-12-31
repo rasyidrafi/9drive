@@ -1,5 +1,5 @@
-import { apiFetch } from '@/lib/api'
 import { getUploadOwner, isNonEmptyUploadString, MILLISECONDS_PER_SECOND } from '@/lib/upload-checkpoints'
+import { uploadApiFetch } from '@/lib/upload-request'
 
 export const MAX_RETRIES = 3
 const MAX_CANCEL_RETRIES = 5
@@ -18,7 +18,7 @@ export type ResumableSession = { sessionId: string; provider: 's3'; partSize?: n
 export type UploadReply = { status: string; offset?: string | number; partSize?: number }
 export type UploadRequest = { owner: string | null; signal: AbortSignal }
 export type SessionRequest = UploadRequest & { sessionId: string }
-export type UploadIdentityConflict = 'UPLOAD_DIGEST_MISMATCH' | 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS' | 'DIRECT_UPLOAD_UNSUPPORTED' | 'DIRECT_UPLOAD_NETWORK' | 'DIRECT_UPLOAD_PROVIDER'
+export type UploadIdentityConflict = 'UPLOAD_DIGEST_MISMATCH' | 'DUPLICATE_FILE' | 'UPLOAD_IN_PROGRESS' | 'UPLOAD_REQUEST_CONFLICT' | 'DIRECT_UPLOAD_UNSUPPORTED' | 'DIRECT_UPLOAD_NETWORK' | 'DIRECT_UPLOAD_PROVIDER'
 
 export function checkOwner(owner: string | null) {
   if (owner !== getUploadOwner()) throw new Error('Upload account changed')
@@ -60,7 +60,7 @@ export function isCancelPending(error: unknown) {
 
 export function uploadIdentityConflict(error: unknown): UploadIdentityConflict | undefined {
   const code = conflictCode(error)
-  return code === 'UPLOAD_DIGEST_MISMATCH' || code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' ? code : undefined
+  return code === 'UPLOAD_DIGEST_MISMATCH' || code === 'DUPLICATE_FILE' || code === 'UPLOAD_IN_PROGRESS' || code === 'UPLOAD_REQUEST_CONFLICT' ? code : undefined
 }
 
 export function uploadFailureCode(error: unknown): UploadIdentityConflict | undefined {
@@ -137,10 +137,11 @@ export function sessionLock({ owner, sessionId }: Pick<SessionRequest, 'owner' |
   return `9drive:upload-session:${encodeURIComponent(owner ?? '')}:${encodeURIComponent(sessionId)}`
 }
 
-export async function deleteSession({ owner, sessionId, signal }: SessionRequest) {
+export async function deleteSession({ owner, sessionId, signal, byRequest = false }: SessionRequest & { byRequest?: boolean }) {
   return await retryRequest(async () => {
     checkOwner(owner)
-    const reply = await apiFetch<{ status?: unknown } | null>(`/uploads/resumable/${encodeURIComponent(sessionId)}`, { method: 'DELETE', signal })
+    const target = `${byRequest ? 'request/' : ''}${encodeURIComponent(sessionId)}`
+    const reply = await uploadApiFetch<{ status?: unknown } | null>(`/uploads/resumable/${target}`, { method: 'DELETE', signal })
     checkOwner(owner)
     if (reply?.status !== 'completed' && reply?.status !== 'canceled') throw new Error('Invalid cancellation response')
     return reply.status

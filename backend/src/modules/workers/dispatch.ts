@@ -13,7 +13,7 @@ const PRODUCER_TTL_MS = 150_000
 const CHECK_MS = 1_000
 const RENEW_MS = 5_000
 const RESULT_POLL_MS = 250
-const MAX_ATTEMPTS = 3
+const MAX_INLINE_ATTEMPTS = 3
 const DEFAULT_PRIORITY = 2
 const MAX_PRIORITY = 4
 const rule = z.object({ mode: z.enum(['external-only', 'specific']), workerId: z.string().uuid().optional() })
@@ -170,14 +170,15 @@ async function submit(submission: Submission) {
   }
 }
 
-// WHY: Each retry receives a fresh private workspace, so a late upload cannot overwrite a newer attempt.
 export async function dispatch(options: Dispatch): Promise<Record<string, unknown>> {
   const route = await processingRoute(options)
-  if (['image.rendition', 'video.rendition', 'video.frame'].includes(options.task)
-      && !options.sourceRef) {
+  const queuedRendition = ['image.rendition', 'video.rendition', 'video.frame'].includes(options.task)
+  if (queuedRendition && !options.sourceRef) {
     throw new Error('Renditions require a direct source and external executor')
   }
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  // WHY: Rendition queues already back off attempts; only inline producers retry here with a fresh workspace.
+  const attempts = queuedRendition ? 1 : MAX_INLINE_ATTEMPTS
+  for (let attempt = 0; attempt < attempts; attempt++) {
     await checkSource(options)
     const result = await submit({ id: randomUUID(), options, route, attempt })
     if (result !== false) return result

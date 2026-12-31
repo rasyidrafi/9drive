@@ -10,13 +10,15 @@ let dom, vite, act, h, createRoot, MemoryRouter, Routes, Route, Outlet, useLocat
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'development'
-  dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test' })
+  dom = new JSDOM('<!doctype html><body></body>', { url: 'https://9drive.test', pretendToBeVisual: true })
   const { window } = dom
   Object.assign(globalThis, {
     window, document: window.document, localStorage: window.localStorage,
     Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
     Event: window.Event, EventTarget: window.EventTarget, IS_REACT_ACT_ENVIRONMENT: true,
     AbortController: window.AbortController, AbortSignal: window.AbortSignal,
+    getComputedStyle: window.getComputedStyle.bind(window),
+    requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   })
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
   window.HTMLDialogElement.prototype.close = function () { this.open = false }
@@ -353,6 +355,19 @@ test('modifier clicks extend selection in display order and select-all leaves ed
   assert.equal(await selectAll(boxes[0]), true)
   assert.equal(await selectAll(document.body), true)
   assert.deepEqual(checked(), [true, true, true, true, true])
+})
+
+test('select-all on a large folder leaves the current selection intact and explains the bulk limit', async () => {
+  const { container, folderFiles, listings } = await mount()
+  for (let index = 0; index < 100; index++) folderFiles.push(file(`extra-${index}`, `Extra ${index}.pdf`, 'reports'))
+  await click(container, 'button[title="Reports"]')
+  await click(container, 'input[aria-label="Select Draft.pdf"]')
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent('keydown', {
+    key: 'a', ctrlKey: true, bubbles: true, cancelable: true,
+  })))
+  assert.match(container.textContent, /More than 100 files match/)
+  assert.match(container.textContent, /1 selected/)
+  assert.ok(listings().every(({ url }) => !url.searchParams.has('idsOnly')))
 })
 
 test('clearing file selection permits opening and closing a URL-backed document preview', async () => {

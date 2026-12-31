@@ -4,6 +4,8 @@ import { prisma } from '../../config/prisma.js'
 import { ensureGoogleAppFolder, getAuthedGoogleClient } from '../google/google.service.js'
 
 type ProviderFolder = Pick<Folder, 'id' | 'name' | 'parentId' | 'providerFolderId'>
+const MAX_CONCURRENT_REPAIRS = 16
+const pendingRepairs = new Map<string, Promise<string | null>>()
 
 function hasProviderFolderId(id: string | null | undefined): id is string {
   return typeof id === 'string' && id !== ''
@@ -32,7 +34,7 @@ async function createDriveFolder(
     },
     fields: 'id',
   })
-  return folder.data.id ?? null
+  return hasProviderFolderId(folder.data.id) ? folder.data.id : null
 }
 
 export async function createProviderFolder(
@@ -41,10 +43,9 @@ export async function createProviderFolder(
 ) {
   try {
     const drive = await folderDrive(account)
-    const appFolderId = await ensureGoogleAppFolder(account)
     const parentId = hasProviderFolderId(folder.parentProviderId)
       ? folder.parentProviderId
-      : appFolderId
+      : await ensureGoogleAppFolder(account)
     return await createDriveFolder(drive, { name: folder.name, parentId })
   } catch {
     console.error('Failed to create folder on Google Drive.')
@@ -52,49 +53,43 @@ export async function createProviderFolder(
   }
 }
 
-async function findParentProviderId(parentId: string | null, userId: string) {
+async function findParentProviderId({ parentId, userId, accountId }: { parentId: string | null; userId: string; accountId: string }) {
   if (parentId === null || parentId === '') return null
-  const parent = await prisma.folder.findFirst({ where: { id: parentId, userId } })
+  const parent = await prisma.folder.findFirst({
+    where: { id: parentId, userId, deletedAt: null, connectedAccountId: accountId },
+    select: { providerFolderId: true },
+  })
   return hasProviderFolderId(parent?.providerFolderId) ? parent.providerFolderId : null
 }
 
-async function healProviderFolder(
-  folder: ProviderFolder,
-  context: {
-    drive: Awaited<ReturnType<typeof folderDrive>>
-    appFolderId: string
-    accountId: string
-    userId: string
-  },
-) {
-  try {
-    const parentId =
-      (await findParentProviderId(folder.parentId, context.userId)) ?? context.appFolderId
-    const providerFolderId = await createDriveFolder(context.drive, { name: folder.name, parentId })
-    if (!hasProviderFolderId(providerFolderId)) return
-    await prisma.folder.update({
-      where: { id: folder.id, userId: context.userId },
-      data: { providerFolderId, connectedAccountId: context.accountId },
-    })
-    folder.providerFolderId = providerFolderId
-  } catch {
-    console.error('Failed to repair a Google Drive folder link.')
-  }
+async function healProviderFolder(folder: ProviderFolder, userId: string) {
+  const account = await findFolderAccount(userId)
+  if (account === null) return null
+  const parentProviderId = await findParentProviderId({ parentId: folder.parentId, userId, accountId: account.id })
+  const providerFolderId = await createProviderFolder(account, { name: folder.name, parentProviderId })
+  if (providerFolderId === null) return null
+  const updated = await prisma.folder.updateMany({
+    where: {
+      id: folder.id, userId, deletedAt: null, name: folder.name, parentId: folder.parentId,
+      providerFolderId: folder.providerFolderId,
+    },
+    data: { providerFolderId, connectedAccountId: account.id },
+  })
+  return updated.count === 0 ? null : providerFolderId
 }
 
-export async function ensureProviderFolderIds(folders: ProviderFolder[], userId: string) {
-  const missing = folders.filter((folder) => !hasProviderFolderId(folder.providerFolderId))
-  if (missing.length === 0) return
-  const account = await findFolderAccount(userId)
-  if (account === null) return
+export async function repairProviderFolder(folder: ProviderFolder, userId: string) {
+  if (hasProviderFolderId(folder.providerFolderId)) return folder.providerFolderId
+  const key = `${userId}:${folder.id}`
+  const pending = pendingRepairs.get(key)
+  if (pending !== undefined) return await pending
+  if (pendingRepairs.size >= MAX_CONCURRENT_REPAIRS) return null
+  const repair = healProviderFolder(folder, userId)
+  pendingRepairs.set(key, repair)
   try {
-    const drive = await folderDrive(account)
-    const appFolderId = await ensureGoogleAppFolder(account)
-    for (const folder of missing) {
-      await healProviderFolder(folder, { drive, appFolderId, accountId: account.id, userId })
-    }
-  } catch {
-    console.error('Failed to prepare Google Drive folder repair.')
+    return await repair
+  } finally {
+    pendingRepairs.delete(key)
   }
 }
 
@@ -113,7 +108,7 @@ async function moveProviderFolder(folder: LinkedFolder, parentId: string | null)
   try {
     const drive = await folderDrive(folder.connectedAccount)
     const appFolderId = await ensureGoogleAppFolder(folder.connectedAccount)
-    const addParents = (await findParentProviderId(parentId, folder.userId)) ?? appFolderId
+    const addParents = (await findParentProviderId({ parentId, userId: folder.userId, accountId: folder.connectedAccount.id })) ?? appFolderId
     const fileInfo = await drive.files.get({ fileId: folder.providerFolderId, fields: 'parents' })
     await drive.files.update({
       fileId: folder.providerFolderId,

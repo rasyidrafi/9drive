@@ -13,12 +13,13 @@ test('returns false when no work is available', async () => {
   expect(await runArchive({ url: 'https://coordinator.test', token: 'secret', root: '/not-used', signal: new AbortController().signal })).toBe(false);
 });
 
-test('writes a verified ZIP, uploads it and completes the lease', async () => {
+test.each([200, 412])('writes a verified ZIP and completes its lease after PUT status %i', async (putStatus) => {
   const root = await mkdtemp(join(tmpdir(), 'archive-test-'));
   const content = Buffer.from('hello');
   const digest = createHash('sha256').update(content).digest('hex');
   let archive = Buffer.alloc(0);
   let proof: { bytes: number; digest: string } | undefined;
+  let verified = false;
   globalThis.fetch = (async (request, init) => {
     const url = String(request);
     expect(init?.redirect).toBe('error');
@@ -33,15 +34,28 @@ test('writes a verified ZIP, uploads it and completes the lease', async () => {
     }
     if (url.endsWith('/archive/sign')) {
       proof = JSON.parse(String(init?.body));
-      return Response.json({ url: 'https://storage.test/output', headers: {} });
+      return Response.json({ url: 'https://storage.test/output', headers: { 'if-none-match': '*' } });
     }
     if (url.endsWith('/output')) {
       const chunks: Buffer[] = [];
       for await (const chunk of init?.body as unknown as AsyncIterable<Buffer>) chunks.push(Buffer.from(chunk));
       archive = Buffer.concat(chunks);
-      return new Response(null, { status: 200 });
+      return new Response(null, { status: putStatus });
+    }
+    if (url.startsWith('https://storage.test/readback?')) {
+      expect((init?.headers as Record<string, string>)['if-match']).toBe('"stored"');
+      verified = true;
+      return new Response(archive, { headers: { ETag: '"stored"', 'content-length': String(archive.length) } });
     }
     if (url.endsWith('/archive/complete')) {
+      if (putStatus === 412) {
+        if (verified) {
+          expect(JSON.parse(String(init?.body))).toEqual({ ...proof, verifiedEtag: '"stored"' });
+          return new Response(null, { status: 204 });
+        }
+        const ticket = JSON.stringify({ etag: '"stored"', url: 'https://storage.test/readback?X-Amz-SignedHeaders=if-match&X-Amz-Signature=test' });
+        return new Response(ticket, { status: 202, headers: { 'content-length': String(ticket.length) } });
+      }
       expect(JSON.parse(String(init?.body))).toEqual(proof);
       return new Response(null, { status: 204 });
     }
@@ -55,6 +69,7 @@ test('writes a verified ZIP, uploads it and completes the lease', async () => {
     expect(archive.includes(Buffer.from('../'))).toBe(false);
     expect(archive.readUInt32LE(0)).toBe(0x04034b50);
     expect(archive.readUInt32LE(archive.length - 22)).toBe(0x06054b50);
+    expect(verified).toBe(putStatus === 412);
     expect(await readdir(root)).toEqual([]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

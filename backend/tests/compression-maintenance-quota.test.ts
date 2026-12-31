@@ -30,6 +30,7 @@ function fixture(accounts: string[]) {
   const markers = new Map<string, Marker>()
   const events: string[] = []
   const charges: Array<{ account: string; bytes: bigint }> = []
+  let lockedStorage: string | undefined
   let duringList: (() => void | Promise<void>) | undefined
   const match = (where: Marker) => {
     const marker = markers.get(where.accountId)
@@ -56,14 +57,15 @@ function fixture(accounts: string[]) {
   })
   stub(prisma.compressionObject, 'deleteMany', async ({ where }) => {
     const index = rows.findIndex(row => row.id === where.id && row.state === where.state)
+    if (rows[index]?.state === 'promote') assert.equal(lockedStorage, rows[index]?.accountId)
     return { count: index < 0 ? 0 : rows.splice(index, 1).length }
   })
-  const candidates = new Map<string, Date>()
+  const candidates = new Map<string, Date | null>()
   stub(prisma.storageAccount, 'findMany', async ({ where, take }) => {
     assert.equal(where.connectedAccount.status, 'connected')
     assert.equal(where.connectedAccount.user.sessions.some.revokedAt, null)
     assert.equal(where.connectedAccount.s3StorageConfig.quotaBytes.not, null)
-    return [...candidates].filter(([id, sync]) => !markers.has(id) && sync <= where.lastSyncedAt.lte)
+    return [...candidates].filter(([id, sync]) => !markers.has(id) && (sync === null || sync <= where.OR[1].lastSyncedAt.lte))
       .slice(0, take).map(([connectedAccountId]) => ({ connectedAccountId }))
   })
   stub(prisma.compressionQuotaRefresh, 'createMany', async ({ data, skipDuplicates }) => {
@@ -85,8 +87,14 @@ function fixture(accounts: string[]) {
     if (match(where)) markers.delete(where.accountId)
   })
   stub(prisma, '$transaction', async run => run(prisma))
+  stub(prisma, '$queryRaw', async (sql: TemplateStringsArray, accountId: string) => {
+    assert.match(sql.join(''), /FROM storage_accounts\s+WHERE .* FOR UPDATE/)
+    lockedStorage = accountId
+    return [{ id: accountId }]
+  })
   stub(prisma.storageAccount, 'updateMany', async ({ where, data }) => {
     charges.push({ account: where.connectedAccountId, bytes: data.usedBytes.increment })
+    lockedStorage = undefined
     return { count: 1 }
   })
   stub(prisma.storageAccount, 'findUnique', async () => null)
@@ -160,27 +168,22 @@ test('a quota scan cannot clear a newer reconciliation marker for the same accou
   assert.equal(markers.size, 0)
 })
 
-test('proactive refresh is bounded, starts before expiry and preserves an existing deferred marker', async () => {
+test('provider audits are bounded, skip recent audits and preserve an existing deferred marker', async () => {
   const { markers, events, candidates } = fixture([])
   const now = Date.now()
   const retry = { accountId: 'retry', revision: 'keep', nextCheck: new Date(now + 120000) }
   markers.set('retry', retry)
-  candidates.set('recent', new Date(now - 10000))
-  for (const id of ['retry', 'a', 'b', 'c']) candidates.set(id, new Date(now - 250000))
+  candidates.set('recent', new Date(now - 300_000))
+  for (const id of ['retry', 'a', 'b', 'c']) candidates.set(id, new Date(now - 3_700_000))
   await maintainCompression()
   assert.deepEqual(events, [...scan('a'), ...scan('b')])
   assert.deepEqual(markers.get('retry'), retry)
 })
 
-test('concurrent upload admission joins the proactive scan without another LIST', async () => {
-  const { coalesceQuotaScan } = await import('../src/modules/uploads/quota-scan-plan.js')
-  const { events, candidates, onList } = fixture([])
-  candidates.set('bucket', new Date(Date.now() - 245000))
-  let join: Promise<void> | undefined
-  onList(() => { join = coalesceQuotaScan('bucket', async () => { throw Error('duplicate scan') }) })
+test('a newly connected bucket gets its first audit in maintenance', async () => {
+  const { events, candidates } = fixture([])
+  candidates.set('bucket', null)
   await maintainCompression()
-  assert.ok(join)
-  await join
   assert.deepEqual(events, scan('bucket'))
 })
 

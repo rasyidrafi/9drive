@@ -71,7 +71,7 @@ Every API request authenticates with `Authorization: Bearer <token>`. Job reques
 | Operation | Request | Body / response |
 |---|---|---|
 | Heartbeat | `POST /heartbeat` | `{ protocolVersion: 2, capabilities: { tasks: string[], concurrency: 1..8, resources?: object, capabilities?: object } }` → `{}` |
-| Claim | `POST /claim` | `{}` → `{ job: null \| { id, task, leaseToken, params, inputBytes: string } }` |
+| Claim | `POST /claim` | `{}` or `{ maxInputBytes: string }` → `{ job: null \| { id, task, leaseToken, params, inputBytes: string } }` |
 | Input | `GET /jobs/:id/input` | signed HTTPS ticket, followed by a direct GET with exact `inputBytes` |
 | Output | `POST /jobs/:id/output/:name` | JSON sign request, direct conditional S3 PUT, JSON acknowledgement |
 | Renew | `POST /jobs/:id/renew` | `{ progressPercent?: 0..100, etaSeconds?: 1..604800 }` → `{}` |
@@ -95,7 +95,8 @@ Resource keys are all optional: `cpuPercent`, `memoryBytes`, `memoryLimitBytes`,
 
 - Each job gets a private `0700` scratch directory from `mkdtemp` under the configured work root (system temporary directory by default).
 - Inputs are written once with exclusive create (`wx`) and mode `0600`, checking declared length and actual bytes. Partial files and scratch directories are removed on abort or failure.
-- Engines receive `{ task, input, outputDir, params, signal }`. They write flat regular files directly into `outputDir` and return a plain result object.
+- `runProcessingWorker` checks filesystem capacity before each claim and sets `maxInputBytes`. It leaves a 256 MiB filesystem margin, splits the optional total `scratchBytes` (`bigint`) across slots, and accounts for in-flight reservations until cleanup. If no room remains for both input and output, it does not claim. With no explicit `scratchBytes` it budgets from free workspace space.
+- Engines receive `{ task, input, outputDir, params, signal, scratchOutputBytes }`. They must keep all output and temporary files within this per-job budget. It defaults to 1 GiB, or 32 GiB when advertising `video.rendition`, and can be set explicitly (`bigint`). The runner checks aggregate output size before upload. Admission cannot constrain arbitrary encoder writes or coordinate multiple processes; provision private scratch with hard filesystem limits.
 - Output names must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,190}$`. Directories, symlinks and path escapes are rejected. Files upload in deterministic order with their real byte length and raw stream body; zero-byte or unreadable files fail the job.
 - The backend route accepts at most 64 files, 1 GiB per file and 4 GiB total, except `video.rendition` (7,300 files, up to 16 GiB per file and 32 GiB total).
 
@@ -165,6 +166,9 @@ await runProcessingWorker(client, {
   tasks: ['image.rendition'],
   concurrency: 2,
   engines,
+  workRoot: '/path/to/private/scratch',
+  scratchBytes: 4n * 1024n ** 3n,
+  scratchOutputBytes: 64n * 1024n ** 2n,
   // Optional shared host budget for external workers:
   acquireSlot: async ({ task, signal }) => {
     signal.throwIfAborted()

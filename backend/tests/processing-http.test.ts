@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import * as filesystem from 'node:fs/promises'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -81,12 +82,14 @@ function applyData(job: Row, data: Row) {
 }
 
 const db = {
+  s3StorageConfig: { findFirst: async () => ({ quotaBytes: null }) },
   file: {
     findFirst: async ({ where }: Row) => sourceFile?.id === where.id && sourceFile?.userId === where.userId &&
       sourceFile?.connectedAccountId === where.connectedAccountId && sourceFile?.providerFileId === where.providerFileId ? sourceFile : null,
   },
   privateArtifact: {
-    upsert: async ({ create }: Row) => ({ ...create, deleteAfter: null }),
+    findUnique: async () => null,
+    create: async ({ data }: Row) => ({ ...data, deleteAfter: null }),
     updateMany: async () => ({ count: 1 }),
   },
   registeredWorker: {
@@ -460,6 +463,7 @@ test('video receipts support more than 64 files and enforce file and total byte 
     assert.equal(verified.names.length, 70)
     assert.equal((await ticket(lease, 'large.mp4', 4)).status, 413)
     assert.equal((await ticket(lease, 'last.m4s', 2, 'ack')).status, 204)
+    assert.equal((await ticket(lease, 'last.m4s', 2, 'ack')).status, 204)
     assert.equal((await ticket(lease, 'extra.m4s', 1)).status, 413)
     assert.equal((await ticket(lease, 'last.m4s', 1, 'ack')).status, 204)
     assert.equal((await ticket(lease, 'extra.m4s', 1, 'ack')).status, 204)
@@ -467,6 +471,38 @@ test('video receipts support more than 64 files and enforce file and total byte 
     delete process.env.VIDEO_OUTPUT_FILE_BYTES
     delete process.env.VIDEO_OUTPUT_TOTAL_BYTES
   }
+})
+
+test('video receipts import legacy files once and recover interrupted acknowledgements', async () => {
+  const job = jobs.get(JOB_ID)!
+  job.task = 'video.rendition'
+  currentWorker.processingGrants = ['video.rendition']
+  process.env.VIDEO_OUTPUT_TOTAL_BYTES = '4'
+  onTestFinished(() => { delete process.env.VIDEO_OUTPUT_TOTAL_BYTES })
+  const workspace = join(root, 'processing-v2', JOB_ID)
+  const output = join(workspace, 'output')
+  const pending = join(workspace, '.output-pending.json')
+  const receipt = { key: 'fixture', bytes: 2, digest, mime: 'video/iso.segment' }
+  const scans = spyOn(filesystem, 'opendir')
+  onTestFinished(() => scans.mockRestore())
+  await writeFile(join(output, 'legacy.m4s'), JSON.stringify(receipt))
+  assert.equal((await heartbeat({ tasks: ['video.rendition'] })).status, 200)
+  const lease = (await claim()).json().job.leaseToken as string
+  assert.equal((await ticket(lease, 'new.m4s', 3)).status, 413)
+
+  // A crash after persisting the intent but before writing either receipt or totals.
+  const intent = { name: 'new.m4s', receipt, totals: { bytes: 4, files: 2 } }
+  await writeFile(pending, JSON.stringify(intent))
+  assert.equal((await ticket(lease, 'extra.m4s', 1)).status, 413)
+  assert.deepEqual(JSON.parse(await readFile(join(output, intent.name), 'utf8')), receipt)
+  await assert.rejects(readFile(pending), { code: 'ENOENT' })
+
+  // A crash after writing receipt and totals but before removing the intent.
+  await writeFile(pending, JSON.stringify(intent))
+  assert.equal((await ticket(lease, 'new.m4s', 2)).status, 200)
+  assert.equal((await ticket(lease, 'extra.m4s', 1)).status, 413)
+  assert.deepEqual(JSON.parse(await readFile(join(workspace, '.output-totals.json'), 'utf8')), intent.totals)
+  assert.equal(scans.mock.calls.length, 1)
 })
 
 test('non-video output retains the 64-receipt limit and rejects malformed receipt files', async () => {

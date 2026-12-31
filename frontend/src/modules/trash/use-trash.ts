@@ -2,6 +2,7 @@ import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { useLayoutCount } from '@/components/ui/layout-counts'
 import { useToast } from '@/components/ui/toast'
 import { apiFetch } from '@/lib/api'
+import { fileSort } from '@/lib/file-pages'
 import { discardThumbnails } from '@/lib/thumbnail-session'
 import { runTrashBatch } from '@/lib/trash-batch'
 import { useDriveListing } from '@/lib/use-drive-listing'
@@ -20,11 +21,10 @@ type Operation = 'restore' | 'permanent'
 type Failure = { fileId: string }
 type Notice = { text: string; error: boolean }
 const initialTrashSlots = 3
+type TrashPage = { files: TrashFile[]; nextCursor?: string | null }
 
 function loadTrash(path: string, signal: AbortSignal) {
-  return apiFetch<{ files: TrashFile[] }>(path, { signal, cache: 'no-store' }).then(
-    ({ files }) => files,
-  )
+  return apiFetch<TrashPage>(path, { signal, cache: 'no-store' })
 }
 
 function trashNotice(action: Operation, result: Awaited<ReturnType<typeof runTrashBatch>>): Notice {
@@ -108,16 +108,46 @@ function restoreTrashFocus(heading: RefObject<HTMLHeadingElement | null>) {
   })
 }
 
+function useTrashPage(heading: RefObject<HTMLHeadingElement | null>) {
+  const [order, setOrder] = useState('Newest first')
+  const [cursors, setCursors] = useState<string[]>([])
+  const params = new URLSearchParams({ sort: fileSort(order) })
+  const cursor = cursors.at(-1)
+  if (cursor !== undefined) params.set('cursor', cursor)
+  const listing = useDriveListing({ path: `/files/trash?${params}`, load: loadTrash, fallbackError: 'Could not load Trash.' })
+  const selection = useTrashSelection(listing.data?.files)
+  const nextCursor = listing.data?.nextCursor ?? null
+  const hasNextPage = nextCursor !== null && nextCursor !== cursor
+
+  function navigatePage(next: string[]) {
+    selection.clearSelection()
+    setCursors(next)
+    heading.current?.focus()
+  }
+
+  function changeOrder(next: string) {
+    if (next === order) return
+    setOrder(next)
+    navigatePage([])
+  }
+
+  return {
+    listing, selection, order, changeOrder, page: cursors.length + 1, hasNextPage,
+    goNext: () => { if (hasNextPage) navigatePage([...cursors, nextCursor]) },
+    goPrevious: () => navigatePage(cursors.slice(0, -1)),
+    goFirst: () => navigatePage([]),
+  }
+}
+
 export function useTrash() {
-  const listing = useDriveListing({ path: '/files/trash', load: loadTrash, fallbackError: 'Could not load Trash.' })
-  const selection = useTrashSelection(listing.data)
+  const listHeadingRef = useRef<HTMLHeadingElement>(null)
+  const { listing, selection, ...paging } = useTrashPage(listHeadingRef)
   const [operation, setOperation] = useState<Operation | null>(null)
   const inFlight = useRef(false)
   const [toDelete, setToDelete] = useState<TrashFile[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
   const { toast, notify } = useToast()
   const [deleteError, setDeleteError] = useState('')
-  const listHeadingRef = useRef<HTMLHeadingElement>(null)
   const slots = useLayoutCount(
     'trash',
     { resolved: listing.data ? selection.files.length : undefined, fallback: initialTrashSlots },
@@ -171,6 +201,7 @@ export function useTrash() {
     deleteError,
     toDelete,
     slots,
+    ...paging,
     closeDelete,
     run,
     setToDelete,
