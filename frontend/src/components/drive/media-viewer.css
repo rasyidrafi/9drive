@@ -108,14 +108,16 @@
   backdrop-filter: blur(12px);
   box-shadow: inset 0 0 0 1px #ffffff24;
   touch-action: manipulation;
+}
+.media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host) > :is(.media-prev, .media-next) {
   --media-nav-fade: 50ms;
   transition-property: background, filter, opacity, scale, visibility;
   transition-duration: 100ms, var(--media-nav-fade), var(--media-nav-fade), var(--media-nav-fade), var(--media-nav-fade);
   transition-timing-function: cubic-bezier(0, 0, .2, 1);
   @media (prefers-reduced-motion: reduce) { --media-nav-fade: 25ms; }
 }
-/* WHY: Match the Video.js center controls' fade and use the skin's own visibility state. */
-.media-viewer .media-player-host:fullscreen:has(.folio-video-media:is(:not([data-controls-visible]), [data-controls-disabled]) video.folio-video-native) > :is(.media-prev, .media-next) {
+/* WHY: Follow the rendered control bar for both video and canvas-backed animation. */
+.media-viewer :is(.media-player-host:fullscreen, :root:fullscreen .media-player-host):has(.folio-video-media .video-controls-content:not([data-visible])) > :is(.media-prev, .media-next) {
   --media-nav-fade: 100ms;
   opacity: 0;
   scale: .95;
