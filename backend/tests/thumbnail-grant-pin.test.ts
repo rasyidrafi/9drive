@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'bun:test'
 let headResult: { ETag?: string; ContentLength?: number; LastModified?: Date } = {}
 let headError: Error | undefined
 let headCalls = 0
+let lastResponseContentType: string | undefined
 
 mock.module('../src/modules/s3/s3-pool.js', () => ({
   acquireS3Client: () => ({
@@ -18,7 +19,8 @@ mock.module('../src/modules/s3/s3-pool.js', () => ({
 }))
 
 mock.module('@aws-sdk/s3-request-presigner', () => ({
-  getSignedUrl: async (_client: unknown, command: { input: { IfMatch?: string; VersionId?: string } }) => {
+  getSignedUrl: async (_client: unknown, command: { input: { IfMatch?: string; VersionId?: string; ResponseContentType?: string } }) => {
+    lastResponseContentType = command.input.ResponseContentType
     const signed = command.input.IfMatch !== undefined ? 'host;if-match' : 'host'
     const version = command.input.VersionId !== undefined ? `&versionId=${command.input.VersionId}` : ''
     return `https://storage.test/bucket/key?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=x&X-Amz-Date=20260101T000000Z` +
@@ -58,6 +60,7 @@ function reset() {
   headResult = {}
   headError = undefined
   headCalls = 0
+  lastResponseContentType = undefined
 }
 
 describe('storage pin rebinding', () => {
@@ -68,6 +71,7 @@ describe('storage pin rebinding', () => {
     const result = grants.get(item) as { url: string; ifMatch?: string; verifiedModifiedMs?: number }
     expect(result.ifMatch).toBeUndefined()
     expect(result.verifiedModifiedMs).toBe(headModified.getTime())
+    expect(lastResponseContentType).toBe('image/webp')
     expect(headCalls).toBe(1)
   })
 

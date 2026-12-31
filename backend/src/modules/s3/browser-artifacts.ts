@@ -71,8 +71,9 @@ async function grant(config: S3StorageConfig, { item, pin, worker }: { item: Bro
   const store = acquireS3Client(config)
   try {
     const bound = worker ? await reboundPin({ client: store.client, bucket: config.bucket, receipt, pin }) : pin
+    // WHY: Gateways may lose the stored content type (serving octet-stream for extensionless keys), so the response type always comes from the receipt; the worker rejects any other mime.
     const command = new GetObjectCommand({ Bucket: config.bucket, Key: receipt.key, VersionId: bound.version,
-      IfMatch: bound.ifMatch, ResponseContentType: worker ? undefined : receipt.mime,
+      IfMatch: bound.ifMatch, ResponseContentType: receipt.mime,
       ResponseCacheControl: worker ? undefined : 'private, no-store' })
     const url = signedStorageUrl(await getSignedUrl(store.client, command, {
       ...signingWindow(undefined), signableHeaders: new Set(['if-match']),
