@@ -1,12 +1,18 @@
+import { lstat } from 'node:fs/promises'
+import { maxCompressionOutputBytes } from '../compression/policy.js'
 import { input, maxReport, movie, videoFilters, type Movie } from '../compression/movie-source.js'
 import type { Asset } from '../compression/validate.js'
 import { decodeView } from '../compression/validate-video-container.js'
-import { runProcess } from '../compression/validate-video-process.js'
+import { runCappedEncode, runProcess } from '../compression/validate-video-process.js'
 import { unsafe } from '../compression/validate-io.js'
 import type { CompressionEngineOptions } from './engine.js'
 import { videoProgress } from './video-progress.js'
+import { cappedVideoRate, VIDEO_MAX_FPS, VIDEO_SEGMENT_SECONDS } from '../media/video-rate.js'
 
 const AOM = 'libaom-av1'
+const COMPRESSION_VIDEO_MAX_BPS = 2_400_000
+const EMPTY_BYTES = 0n
+const FIRST_EXCESS_BYTE = 1n
 
 export type VideoEncoder = 'libx264' | 'libsvtav1' | typeof AOM | 'av1_nvenc' | 'h264_nvenc' | 'hevc_nvenc'
 export type VideoSettings = { encoder: VideoEncoder; preset: string; crf: number; threads: number; preserveAac?: boolean }
@@ -62,12 +68,18 @@ function defaultQuality(encoder: VideoEncoder) {
   return encoder === AOM ? AOM_DEFAULT_CRF : DEFAULT_CRF
 }
 
+function videoQuality(encoder: VideoEncoder, configured: string | undefined): number {
+  // WHY: Lossless x264 disables VBV rather than honoring the max rate.
+  return integer(configured, { fallback: defaultQuality(encoder), min: encoder === 'libx264' ? 1 : 0,
+    max: encoder === 'libsvtav1' || encoder === AOM ? MAX_CRF : H26X_OR_NVENC_MAX_CRF, name: 'VIDEO_CRF' })
+}
+
 export function videoSettings(env: NodeJS.ProcessEnv): VideoSettings {
   const encoder = env.VIDEO_ENCODER ?? 'libsvtav1'
   if (encoder !== 'libx264' && encoder !== 'libsvtav1' && encoder !== AOM && encoder !== 'av1_nvenc' &&
       encoder !== 'hevc_nvenc' && encoder !== 'h264_nvenc') throw new Error('Invalid VIDEO_ENCODER configuration.')
   return { encoder, preset: videoPreset(encoder, env.VIDEO_PRESET),
-    crf: integer(env.VIDEO_CRF, { fallback: defaultQuality(encoder), min: 0, max: encoder === 'libsvtav1' || encoder === AOM ? MAX_CRF : H26X_OR_NVENC_MAX_CRF, name: 'VIDEO_CRF' }),
+    crf: videoQuality(encoder, env.VIDEO_CRF),
     threads: integer(env.VIDEO_THREADS, { fallback: 2, min: 1, max: MAX_THREADS, name: 'VIDEO_THREADS' }) }
 }
 
@@ -96,6 +108,21 @@ export async function requireVideoEncoders(encoder: VideoEncoder) {
   }
 }
 
+function rateArgs(encoder: VideoEncoder): string[] {
+  // WHY: libaom's unconstrained quality mode ignores VBV; capped CQ requires a nonzero target.
+  if (encoder === AOM) return ['-b:v', String(COMPRESSION_VIDEO_MAX_BPS), ...cappedVideoRate(COMPRESSION_VIDEO_MAX_BPS)]
+  // WHY: SVT uses capped CRF with a zero target. Its default initial buffer needs at least one second.
+  if (encoder === 'libsvtav1') return ['-b:v', '0', '-maxrate', String(COMPRESSION_VIDEO_MAX_BPS), '-bufsize', String(COMPRESSION_VIDEO_MAX_BPS)]
+  return ['-b:v', '0', ...cappedVideoRate(COMPRESSION_VIDEO_MAX_BPS)]
+}
+
+function h264Keyframes(encoder: VideoEncoder): string[] {
+  if (encoder !== 'libx264' && encoder !== 'h264_nvenc') return []
+  return ['-g', String(VIDEO_MAX_FPS * VIDEO_SEGMENT_SECONDS), '-sc_threshold', '0', '-flags', '+cgop',
+    '-force_key_frames', `expr:gte(t,n_forced*${VIDEO_SEGMENT_SECONDS})`,
+    ...(encoder === 'h264_nvenc' ? ['-forced-idr', '1'] : ['-x264-params', 'open-gop=0:scenecut=0'])]
+}
+
 function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) {
   const { audio: audioEncoder, mime } = videoOutput(settings.encoder)
   const mp4 = mime === 'video/mp4'
@@ -107,7 +134,7 @@ function conversionArgs({ video, audio, rate }: Movie, settings: VideoSettings) 
     ...(audio ? ['-map', `0:${audio.index}`, ...audioArgs] : []),
     '-map_metadata', '-1', '-map_chapters', '-1', '-vf', videoFilters(rate), '-fps_mode', 'passthrough',
     // WHY: Use the WebM clock rather than rounding variable timestamps to whole average frames.
-    ...(mp4 ? [] : ['-enc_time_base:v', '1:1000']), ...encoderArgs(settings), '-threads:v', String(settings.threads), '-b:v', '0', ...mux]
+    ...(mp4 ? [] : ['-enc_time_base:v', '1:1000']), ...encoderArgs(settings), ...rateArgs(settings.encoder), ...h264Keyframes(settings.encoder), '-threads:v', String(settings.threads), ...mux]
 }
 
 export async function normalizeVideo(source: Asset, { signal, output, settings, onProgress, onRemux }: CompressionEngineOptions & { settings: VideoSettings }) {
@@ -115,10 +142,18 @@ export async function normalizeVideo(source: Asset, { signal, output, settings, 
   const original = await movie(view, signal)
   onProgress?.(undefined)
   const progress = onProgress ? ['-nostats', '-stats_period', '5', '-progress', 'pipe:1'] : []
-  const result = await runProcess({ program: 'ffmpeg', args: [...progress, ...conversionArgs(original, settings), '-fs', String(source.size), '-n', output],
+  const maxBytes = maxCompressionOutputBytes('video.compress', source.size)
+  const result = await runCappedEncode(view, {
+    args: [...progress, ...conversionArgs(original, settings), '-fs', String(maxBytes + FIRST_EXCESS_BYTE), '-n', output],
     // WHY: Suppress SVT startup banners, not errors. Other processes keep their clean environment.
     logSettings: settings.encoder === 'libsvtav1' ? { SVT_LOG: '1' } : undefined,
     consume: onProgress ? videoProgress(original.duration, onProgress) : undefined,
-    assets: [view], signal, outputLimit: onProgress ? MAX_PROGRESS_BYTES : maxReport })
-  if (result.stderr.trim() || result.hashes[0] !== original.hash) unsafe()
+    signal, outputLimit: onProgress ? MAX_PROGRESS_BYTES : maxReport })
+  const hash = result.hashes.at(0)
+  if (result.stderr.trim() || (hash !== undefined && hash !== original.hash)) unsafe()
+  const candidate = await lstat(output, { bigint: true })
+  if (!candidate.isFile() || candidate.size <= EMPTY_BYTES) unsafe()
+  if (candidate.size > maxBytes) return 'insufficient'
+  if (hash === undefined) unsafe()
+  return 'encoded'
 }

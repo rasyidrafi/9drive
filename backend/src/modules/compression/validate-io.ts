@@ -55,8 +55,15 @@ async function* exactBytes(source: AsyncIterable<unknown>, expected: bigint): As
   if (count !== expected) unsafe()
 }
 
+type Transfer = { dest: Writable; signal: AbortSignal }
+
+export function isInputPipeClosure(error: unknown) {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false
+  return error.code === 'EPIPE' || error.code === 'ERR_STREAM_PREMATURE_CLOSE'
+}
+
 // WHY: Count and hash actual bytes, not provider size or checksum headers.
-export async function transfer(asset: Asset, { dest, signal }: { dest: Writable; signal: AbortSignal }): Promise<string> {
+async function hashTransfer(asset: Asset, { dest, signal, capped }: Transfer & { capped: boolean }): Promise<string | null> {
   const stream = await open(asset, { start: EMPTY_BYTES, end: asset.size - INCLUSIVE_RANGE_ADJUSTMENT, signal })
   const hash = createHash('sha256')
   try {
@@ -66,9 +73,21 @@ export async function transfer(asset: Asset, { dest, signal }: { dest: Writable;
         yield chunk
       }
     }, dest, { signal })
-  } catch (error) { throw capacityFailure(error) ?? unsafe() }
+  } catch (error) {
+    check(signal)
+    if (capped && isInputPipeClosure(error)) return null
+    throw capacityFailure(error) ?? unsafe()
+  }
   check(signal)
   return hash.digest('hex')
+}
+
+export async function transfer(asset: Asset, options: Transfer) {
+  return await hashTransfer(asset, { ...options, capped: false }) ?? unsafe()
+}
+
+export function transferToCappedEncoder(asset: Asset, options: Transfer) {
+  return hashTransfer(asset, { ...options, capped: true })
 }
 
 async function collectRange(asset: Asset, options: ReadRange & { hash?: Hash }): Promise<Buffer> {

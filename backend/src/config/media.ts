@@ -16,6 +16,9 @@ export const mediaConfig = {
   get storyboard() {
     return process.env.RENDITION_STORYBOARD === 'true'
   },
+  get videoBackfillOnce() {
+    return process.env.RENDITION_VIDEO_BACKFILL_ONCE === 'true'
+  },
   get backfill() {
     return process.env.RENDITION_IMAGE_BACKFILL === 'true'
   },

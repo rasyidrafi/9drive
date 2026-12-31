@@ -77,6 +77,7 @@ export async function renderRemoteVideo(options: RemoteRenderOptions): Promise<R
   const context = await createRemote(options)
   try {
     const result = await dispatch(context)
+    if (options.params.ratePolicy !== undefined && result.ratePolicy !== options.params.ratePolicy) throw new Error('unexpected video playback policy')
     const { rendered, names } = await validateVideoResult({
       directory: context.remote,
       result,

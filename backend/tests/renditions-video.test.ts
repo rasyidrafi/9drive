@@ -4,11 +4,15 @@ import * as childProcess from 'node:child_process'
 import { ChildProcess, execFile, execFileSync, type SpawnOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
+import { VIDEO_PLAYBACK_POLICY } from '../src/modules/media/video-rate.js'
+import { normalizeVideo, videoSettings } from '../src/modules/compressor/normalize-video.js'
+import { execute } from '../src/modules/renditions/remote-engine.js'
 import { renderVideo, runVideoTool } from '../src/modules/renditions/video.js'
 
 const exec = promisify(execFile)
@@ -84,7 +88,7 @@ test.skipIf(!available)('compatible fast-start original gets a real poster witho
     const input = join(dir, 'original ; safe.mp4'), out = join(dir, 'out')
     await fixture(input, { compatible: true, audio: true, faststart: true })
     const before = await hash(input)
-    assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal() }), { state: 'original', poster: 'poster.webp' })
+    assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal() }), { state: 'original', safeOriginal: true, poster: 'poster.webp' })
     assert.equal(await hash(input), before)
     const image = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
     assert.equal(image.format, 'webp'); assert.equal(image.width, 320); assert.equal(image.height, 180)
@@ -115,17 +119,20 @@ test.skipIf(!available)('tail-moov MP4 and compatible Matroska are copied to fas
 test.skipIf(!available)('real fMP4 HLS ladder has aligned keyframes, audio, playable segments and relative resources', async () => {
   await temporary(async dir => {
     const input = join(dir, 'unsupported.mp4'), out = join(dir, 'out')
-    await fixture(input, { width: 426, height: 720, duration: 9, audio: true })
+    await fixture(input, { width: 800, height: 1280, duration: 9, audio: true })
     const before = await hash(input)
-    assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal() }), { state: 'ready', hls: 'hls/master.m3u8', poster: 'poster.webp' })
+    assert.deepEqual(await renderVideo(input, { outputDir: join(dir, 'pending'), signal: signal() }), {
+      state: 'original', poster: 'poster.webp',
+    })
+    assert.deepEqual(await renderVideo(input, { outputDir: out, signal: signal(), compressed: true }), { state: 'ready', hls: 'hls/master.m3u8', poster: 'poster.webp' })
     assert.equal(await hash(input), before)
     const master = await readFile(join(out, 'hls/master.m3u8'), 'utf8')
-    assert.deepEqual(parts(master).names, ['720p/playlist.m3u8'])
-    assert.match(master, /RESOLUTION=426x720/)
+    assert.deepEqual(parts(master).names, ['720p/playlist.m3u8', '1080p/playlist.m3u8'])
+    assert.match(master, /RESOLUTION=720x1152/)
     assert.match(master, /#EXT-X-INDEPENDENT-SEGMENTS/)
     assert.match(master, /CODECS="avc1\.[0-9a-f]{6},mp4a\.40\.2"/)
     const boundaries: number[][] = [], keys: number[][] = []
-    for (const height of [720]) {
+    for (const height of [720, 1080]) {
       const path = join(out, `hls/${height}p/playlist.m3u8`), playlist = await readFile(path, 'utf8')
       assert.match(playlist, /#EXT-X-MAP:URI="init.mp4"/); assert.match(playlist, /#EXT-X-ENDLIST/)
       const { names, durations } = parts(playlist)
@@ -135,43 +142,45 @@ test.skipIf(!available)('real fMP4 HLS ladder has aligned keyframes, audio, play
       const report = await inspect(path)
       assert.deepEqual(report.streams.map((s: any) => s.codec_name), ['h264', 'aac'])
       const v = report.streams[0]
-      assert.equal(v.height, height); assert.equal(v.pix_fmt, 'yuv420p')
+      assert.equal(v.width, height === 720 ? 720 : 800); assert.equal(v.pix_fmt, 'yuv420p')
       boundaries.push(durations); keys.push(await keyframes(path))
       await ffmpeg(['-protocol_whitelist', 'file,pipe', '-i', path, '-ss', '4', '-map', '0', '-f', 'null', '-'])
     }
+    assert.deepEqual(boundaries[0], boundaries[1])
+    assert.deepEqual(keys[0], keys[1])
     assert.ok(keys[0].length >= 3)
     assert.ok(Math.abs(keys[0][1] - keys[0][0] - 4) < 0.11)
     await noWork(out)
   })
 }, 120_000)
 
-test.skipIf(!available)('modest-bitrate long MP4 stays original but a real high-bitrate long MP4 gets HLS', async () => {
+test.skipIf(!available)('lightweight small MP4 stays original but a high-bitrate small MP4 gets one capped preview', async () => {
   await temporary(async dir => {
     const low = join(dir, 'low.mp4'), high = join(dir, 'high.mp4')
     await fixture(low, { width: 80, height: 60, duration: 31, compatible: true, faststart: true })
-    assert.deepEqual(await renderVideo(low, { outputDir: join(dir, 'low-out'), signal: signal() }), { state: 'original', poster: 'poster.webp' })
+    assert.deepEqual(await renderVideo(low, { outputDir: join(dir, 'low-out'), signal: signal() }), { state: 'original', safeOriginal: true, poster: 'poster.webp' })
     await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=80x60:rate=10:duration=31', '-c:v', 'libx264', '-threads:v', '1',
       '-preset', 'ultrafast', '-b:v', '5M', '-minrate', '5M', '-maxrate', '5M', '-bufsize', '5M',
       '-x264-params', 'nal-hrd=cbr:force-cfr=1', '-movflags', '+faststart', high])
     assert.ok(Number((await inspect(high)).format.bit_rate) > 4_000_000)
     const result = await renderVideo(high, { outputDir: join(dir, 'high-out'), signal: signal() })
-    assert.equal(result.state, 'ready'); assert.equal(result.hls, 'hls/master.m3u8'); assert.equal(result.remux, undefined)
-    assert.deepEqual(parts(await readFile(join(dir, 'high-out/hls/master.m3u8'), 'utf8')).names, ['60p/playlist.m3u8'])
+    assert.equal(result.state, 'ready'); assert.equal(result.hls, undefined); assert.equal(result.remux, 'preview.mp4')
+    assert.ok(Number((await inspect(join(dir, 'high-out', 'preview.mp4'))).format.bit_rate) < 1_750_000)
   })
 }, 120_000)
 
 test.skipIf(!available)('variable-frame-rate video retains frame timing, aligned variants, and audio sync', async () => {
   await temporary(async dir => {
     const input = join(dir, 'variable.mp4'), out = join(dir, 'out')
-    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=426x720:rate=10:duration=9',
+    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=800x1280:rate=10:duration=9',
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=9', '-map', '0:v', '-map', '1:a',
       '-vf', 'select=not(mod(n\\,3))+not(mod(n\\,11))', '-fps_mode:v', 'vfr',
       '-c:v', 'mpeg4', '-c:a', 'aac', '-threads:v', '1', input])
-    await renderVideo(input, { outputDir: out, signal: signal() })
+    await renderVideo(input, { outputDir: out, signal: signal(), compressed: true })
     const before = await frameTimes(input), originalAudioOffset = (await firstAudioTime(input)) - before[0]
     assert.ok(before.length > 20)
     const keys: number[][] = []
-    for (const height of [720]) {
+    for (const height of [720, 1080]) {
       const playlist = join(out, `hls/${height}p/playlist.m3u8`)
       const after = await frameTimes(playlist)
       assert.equal(after.length, before.length)
@@ -183,25 +192,18 @@ test.skipIf(!available)('variable-frame-rate video retains frame timing, aligned
   })
 }, 120_000)
 
-test.skipIf(!available)('optional tiers are filtered to source size; tiny silent sources get one non-upscaled variant', async () => {
-  const previous = process.env.RENDITION_TIERS
-  process.env.RENDITION_TIERS = '1080,720,720'
-  try {
-    await temporary(async dir => {
-      for (const [height, expected] of [[600, ['600p/playlist.m3u8']], [120, ['120p/playlist.m3u8']]] as const) {
-        const input = join(dir, `${height}.mp4`), out = join(dir, `${height}-out`)
-        await fixture(input, { width: height === 600 ? 400 : 160, height, duration: 1 })
-        const result = await renderVideo(input, { outputDir: out, signal: signal() })
-        assert.equal(result.state, 'ready'); assert.equal(result.hls, 'hls/master.m3u8')
-        assert.deepEqual(parts(await readFile(join(out, result.hls!), 'utf8')).names, expected)
-        for (const name of expected) {
-          const report = await inspect(join(out, 'hls', name))
-          assert.equal(report.streams.length, 1); assert.equal(report.streams[0].codec_name, 'h264')
-          assert.ok(report.streams[0].height <= height)
-        }
-      }
-    })
-  } finally { if (previous === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = previous }
+test.skipIf(!available)('unsupported sources at or below the 720p box use one compatible non-upscaled MP4', async () => {
+  await temporary(async dir => {
+    for (const [width, height] of [[720, 1280], [160, 120]]) {
+      const input = join(dir, `${height}.mp4`), out = join(dir, `${height}-out`)
+      await fixture(input, { width, height, duration: 1 })
+      const result = await renderVideo(input, { outputDir: out, signal: signal() })
+      assert.equal(result.state, 'ready'); assert.equal(result.hls, undefined)
+      const report = await inspect(join(out, 'preview.mp4'))
+      assert.equal(report.streams.length, 1); assert.equal(report.streams[0].codec_name, 'h264')
+      assert.equal(report.streams[0].width, width); assert.equal(report.streams[0].height, height)
+    }
+  })
 }, 120_000)
 
 test.skipIf(!available)('720p and 1080p tiers are produced when the source supports them', async () => {
@@ -210,21 +212,84 @@ test.skipIf(!available)('720p and 1080p tiers are produced when the source suppo
   try {
     await temporary(async dir => {
       const input = join(dir, 'source.mp4'), out = join(dir, 'out')
-      await fixture(input, { width: 640, height: 1080, duration: 0.5 })
-      await renderVideo(input, { outputDir: out, signal: signal() })
+      await fixture(input, { width: 1440, height: 2560, duration: 0.5 })
+      await renderVideo(input, { outputDir: out, signal: signal(), compressed: true })
       const expected = [720, 1080]
       assert.deepEqual(parts(await readFile(join(out, 'hls/master.m3u8'), 'utf8')).names,
         expected.map(height => `${height}p/playlist.m3u8`))
       for (const height of expected) {
         const stream = (await inspect(join(out, `hls/${height}p/playlist.m3u8`))).streams[0]
-        assert.equal(stream.height, height)
-        assert.ok(stream.width <= 640)
+        assert.equal(stream.width, height)
+        assert.equal(stream.height, height === 720 ? 1280 : 1920)
       }
     })
   } finally { if (previous === undefined) delete process.env.RENDITION_TIERS; else process.env.RENDITION_TIERS = previous }
 }, 120_000)
 
-test.skipIf(!available)('one-frame sources get a poster, and anamorphic posters and HLS keep display aspect', async () => {
+async function compressFixture(input: string, output: string) {
+  const size = (await stat(input, { bigint: true })).size
+  await normalizeVideo({ size, mimeType: 'video/mp4',
+    open: async (start, end) => createReadStream(input, { start: Number(start), end: Number(end) }) },
+  { output, signal: signal(), settings: videoSettings({ VIDEO_ENCODER: 'libx264' }) })
+}
+
+async function highBitrateFixture(output: string, shape: string, duration: number) {
+  await ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=${shape}:rate=10:duration=${duration}`,
+    '-c:v', 'libx264', '-threads:v', '2', '-preset', 'ultrafast', '-b:v', '5M', '-minrate', '5M', '-maxrate', '5M',
+    '-bufsize', '2M', '-x264-params', 'nal-hrd=cbr:force-cfr=1', '-movflags', '+faststart', output])
+}
+
+async function packetHashes(path: string): Promise<string[]> {
+  const { stdout } = await exec('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-select_streams', 'v:0',
+    '-show_packets', '-show_data_hash', 'sha256', '-show_entries', 'packet=data_hash', '-of', 'json', path])
+  return (JSON.parse(stdout).packets as { data_hash: string }[]).map(packet => packet.data_hash)
+}
+
+test.skipIf(!available)('Compression preserves video above 1080p and enables a capped portrait remote ladder', async () => {
+  await temporary(async dir => {
+    const input = join(dir, 'source.mp4'), output = join(dir, 'capped.mp4'), out = join(dir, 'out')
+    await highBitrateFixture(input, '1440x2560', 4.5)
+    assert.ok(Number((await inspect(input)).format.bit_rate) > 2_600_000)
+    const unprepared = await renderVideo(input, { outputDir: join(dir, 'unprepared'), signal: signal() })
+    assert.equal(unprepared.hls, undefined)
+    assert.equal(unprepared.safeOriginal, undefined)
+    await compressFixture(input, output)
+    const report = await inspect(output)
+    assert.equal(report.streams[0].width, 1440); assert.equal(report.streams[0].height, 2560)
+    assert.ok(Number(report.format.bit_rate) < 2_600_000)
+    const result = await execute({ task: 'video.rendition', input: output, outputDir: out,
+      params: { compressed: true, ratePolicy: VIDEO_PLAYBACK_POLICY }, signal: signal() })
+    assert.equal(result.hls, 'master.m3u8'); assert.equal(result.ratePolicy, VIDEO_PLAYBACK_POLICY)
+    const master = await readFile(join(out, 'master.m3u8'), 'utf8')
+    assert.deepEqual(parts(master).names, ['720p-playlist.m3u8', '1080p-playlist.m3u8'])
+    assert.match(master, /RESOLUTION=720x1280/); assert.match(master, /RESOLUTION=1080x1920/)
+    const lower = parts(await readFile(join(out, '720p-playlist.m3u8'), 'utf8')).durations
+    const upper = parts(await readFile(join(out, '1080p-playlist.m3u8'), 'utf8')).durations
+    assert.deepEqual(lower, upper)
+  })
+}, 120_000)
+
+test.skipIf(!available)('reuses the capped 1080p track but re-encodes an old GOP that cannot align', async () => {
+  await temporary(async dir => {
+    const input = join(dir, 'source.mp4'), capped = join(dir, 'capped.mp4'), old = join(dir, 'old.mp4')
+    await highBitrateFixture(input, '1920x1080', 8.5)
+    await compressFixture(input, capped)
+    await ffmpeg(['-i', capped, '-an', '-c:v', 'libx264', '-threads:v', '2', '-preset', 'ultrafast', '-crf', '32', '-g', '250', '-sc_threshold', '0', old])
+    for (const [file, copy] of [[capped, true], [old, false]] as const) {
+      const dirName = join(dir, copy ? 'reuse' : 'fallback')
+      const result = await renderVideo(file, { outputDir: dirName, signal: signal(), compressed: true })
+      assert.equal(result.hls, 'hls/master.m3u8')
+      const top = join(dirName, 'hls/1080p/playlist.m3u8')
+      const lower = join(dirName, 'hls/720p/playlist.m3u8')
+      assert.deepEqual(parts(await readFile(top, 'utf8')).durations, parts(await readFile(lower, 'utf8')).durations)
+      const encoded = await packetHashes(top), original = await packetHashes(file)
+      if (copy) assert.deepEqual(encoded, original)
+      else assert.notDeepEqual(encoded, original)
+    }
+  })
+}, 120_000)
+
+test.skipIf(!available)('one-frame sources get a poster, and small anamorphic previews and posters keep display aspect', async () => {
   await temporary(async dir => {
     const single = join(dir, 'one.mp4'), singleOut = join(dir, 'one-out')
     await fixture(single, { duration: 0.1 })
@@ -236,7 +301,7 @@ test.skipIf(!available)('one-frame sources get a poster, and anamorphic posters 
     await renderVideo(input, { outputDir: out, signal: signal() })
     const poster = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
     assert.equal(poster.width, 400); assert.equal(poster.height, 150)
-    const video = (await inspect(join(out, 'hls/300p/playlist.m3u8'))).streams[0]
+    const video = (await inspect(join(out, 'preview.mp4'))).streams[0]
     assert.equal(video.width, 400); assert.equal(video.height, 300); assert.equal(video.sample_aspect_ratio, '2:1')
   })
 }, 120_000)
@@ -250,8 +315,8 @@ test.skipIf(!available)('unsupported audio is converted to AAC even when the H.2
     const before = await inspect(input)
     assert.deepEqual(before.streams.map((stream: any) => stream.codec_name), ['h264', 'mp2'])
     const result = await renderVideo(input, { outputDir: out, signal: signal() })
-    assert.equal(result.hls, 'hls/master.m3u8'); assert.equal(result.remux, undefined)
-    const after = await inspect(join(out, 'hls/180p/playlist.m3u8'))
+    assert.equal(result.hls, undefined); assert.equal(result.remux, 'preview.mp4')
+    const after = await inspect(join(out, 'preview.mp4'))
     assert.deepEqual(after.streams.map((stream: any) => stream.codec_name), ['h264', 'aac'])
   })
 }, 120_000)
@@ -264,8 +329,8 @@ test.skipIf(!available || !rotationSupported)('rotated silent video is physicall
     const source = await inspect(input)
     assert.equal(source.streams[0].side_data_list[0].rotation, 90)
     await renderVideo(input, { outputDir: out, signal: signal() })
-    assert.deepEqual(parts(await readFile(join(out, 'hls/master.m3u8'), 'utf8')).names, ['640p/playlist.m3u8'])
-    const video = (await inspect(join(out, 'hls/640p/playlist.m3u8'))).streams[0]
+    assert.ok(!(await readdir(out)).includes('hls'))
+    const video = (await inspect(join(out, 'preview.mp4'))).streams[0]
     assert.equal(video.width, 360); assert.equal(video.height, 640)
     assert.ok(!video.side_data_list?.some((side: any) => side.rotation))
     const image = await sharp(await readFile(join(out, 'poster.webp'))).metadata()
@@ -276,17 +341,17 @@ test.skipIf(!available || !rotationSupported)('rotated silent video is physicall
 test.skipIf(!available)('failed NVENC is cleaned up and CPU encodes all tiers', async () => {
   await temporary(async dir => {
     const input = join(dir, 'source.mp4'), out = join(dir, 'out'), bin = join(dir, 'bin'), log = join(dir, 'calls')
-    await fixture(input, { width: 426, height: 720, duration: 1 })
+    await fixture(input, { width: 800, height: 1280, duration: 1 })
     await mkdir(bin)
     const script = `#!/bin/sh\nprintf '%s\n' "$*" >> '${log}'\ncase " $* " in *' h264_nvenc '*) for last; do :; done; d=\$(dirname "$last"); printf junk > "$d/segment-9999.m4s"; exit 1;; esac\nexec '${realFfmpeg}' "$@"\n`
     await writeFile(join(bin, 'ffmpeg'), script, { mode: 0o755 })
     const oldPath = process.env.PATH, oldGpu = process.env.RENDITION_GPU
     process.env.PATH = `${bin}:${oldPath ?? ''}`; process.env.RENDITION_GPU = 'nvenc'
     try {
-      assert.equal((await renderVideo(input, { outputDir: out, signal: signal() })).state, 'ready')
+      assert.equal((await renderVideo(input, { outputDir: out, signal: signal(), compressed: true })).state, 'ready')
       const calls = (await readFile(log, 'utf8')).trim().split('\n')
       assert.equal(calls.filter(line => line.includes('h264_nvenc')).length, 1)
-      assert.equal(calls.filter(line => line.includes('libx264')).length, 1)
+      assert.equal(calls.filter(line => line.includes('libx264')).length, 2)
       assert.ok(!(await readdir(join(out, 'hls/720p'))).includes('segment-9999.m4s'))
       await noWork(out)
     } finally {
@@ -299,7 +364,7 @@ test.skipIf(!available)('failed NVENC is cleaned up and CPU encodes all tiers', 
 test.skipIf(!available)('pre-abort, invalid tiers, output collisions and malformed inputs do not publish', async () => {
   await temporary(async dir => {
     const input = join(dir, 'input.mp4'), out = join(dir, 'out'), invalid = join(dir, 'invalid.mp4')
-    await fixture(input, { duration: 1 }); await writeFile(invalid, 'not a movie')
+    await fixture(input, { width: 800, height: 1280, duration: 1 }); await writeFile(invalid, 'not a movie')
     const controller = new AbortController(); controller.abort()
     await assert.rejects(renderVideo(input, { outputDir: out, signal: controller.signal }), /aborted/)
     await assert.rejects(renderVideo(invalid, { outputDir: out, signal: signal() }), /probe failed/)
@@ -313,7 +378,7 @@ test.skipIf(!available)('pre-abort, invalid tiers, output collisions and malform
     const hlsOut = join(dir, 'hls-collision')
     await mkdir(join(hlsOut, 'hls'), { recursive: true })
     await writeFile(join(hlsOut, 'hls', 'master.m3u8'), 'existing master')
-    await assert.rejects(renderVideo(input, { outputDir: hlsOut, signal: signal() }), { code: 'EEXIST' })
+    await assert.rejects(renderVideo(input, { outputDir: hlsOut, signal: signal(), compressed: true }), { code: 'EEXIST' })
     assert.equal(await readFile(join(hlsOut, 'hls', 'master.m3u8'), 'utf8'), 'existing master')
     assert.deepEqual(await readdir(hlsOut), ['hls'])
   })

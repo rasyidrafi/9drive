@@ -105,6 +105,26 @@ const cases = [
   ['AVI', 'video/x-msvideo', ['-c:v', 'mpeg4', '-q:v', '1', '-c:a', 'pcm_s16le', '-f', 'avi']],
 ] as const
 const encoders = await exec('ffmpeg', ['-hide_banner', '-encoders']).catch(() => null)
+test.skipIf(!encoders?.stdout.includes('libx264'))('a size-limited video encode skips for savings without accepting a truncated source', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'normalize-size-limit-'))
+  try {
+    const input = join(dir, 'source.mp4')
+    await exec('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=24:d=30',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads:v', '1', '-b:v', '110k', '-maxrate', '110k', '-bufsize', '110k',
+      '-movflags', '+faststart', input])
+    const engine = bestEffort('video', videoSettings({ VIDEO_ENCODER: 'libx264', VIDEO_PRESET: 'veryfast', VIDEO_CRF: '10' }))
+    const signal = AbortSignal.timeout(20_000)
+    const skips: string[] = []
+    const output = join(dir, 'capped.mp4')
+    assert.equal(await engine(input, { output, signal, onSkip: reason => skips.push(reason) }), 'insufficient')
+    assert.equal(skips.length, 0)
+    const original = await readFile(input)
+    const truncated = join(dir, 'truncated.mp4')
+    await writeFile(truncated, original.subarray(0, 128))
+    assert.equal(await engine(truncated, { output: join(dir, 'unsafe.mp4'), signal }), 'unsupported')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+}, 30_000)
+
 for (const [name, mime, options] of cases) {
   test.skipIf(!encoders?.stdout.includes(options[1]) || !encoders.stdout.includes('libx264'))(`normalizes and independently verifies ${name}`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'normalize-movie-'))
@@ -119,7 +139,7 @@ for (const [name, mime, options] of cases) {
 }
 
 for (const [codec, tag] of [['libx264', 'avc1'], ['libx265', 'hvc1']] as const) {
-  test.skipIf(!encoders?.stdout.includes(codec))(`normalized MP4 accepts independently generated ${tag}/AAC and rejects mismatched content`, async () => {
+  test.skipIf(!encoders?.stdout.includes(codec))(`normalized MP4 accepts independently generated ${tag}/AAC independent of visual similarity while checking timing and audio`, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'normalized-mp4-'))
     try {
       const input = join(dir, 'source.avi'), output = join(dir, 'candidate.mp4')
@@ -127,16 +147,20 @@ for (const [codec, tag] of [['libx264', 'avc1'], ['libx265', 'hvc1']] as const) 
         '-c:v', 'rawvideo', '-threads:v', '1', '-c:a', 'pcm_s16le', input])
       if (codec === 'libx264') await checkConversion(input, 'video/x-msvideo', 'video/mp4', codec)
       const source = await asset(input, 'video/x-msvideo')
-      const encode = async (filter: string) => exec('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', filter,
+      const encode = async (filter: string, extra: string[] = []) => exec('ffmpeg', ['-y', '-v', 'error', '-i', input, '-vf', filter,
         '-c:v', codec, '-threads:v', '1', '-crf', '18', '-bsf:v', tag === 'hvc1' ? 'filter_units=remove_types=39|40' : 'filter_units=remove_types=6', '-tag:v', tag, '-movflags', '+faststart',
         ...(codec === 'libx265' ? ['-x265-params', 'pools=1:frame-threads=1'] : []),
-        '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '160k', output])
+        '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '160k', ...extra, output])
       const verify = async (mime = 'video/mp4') => validate({ source, output: await asset(output, mime),
         signal: AbortSignal.timeout(30_000), normalized: true, expectedHash: createHash('sha256').update(await readFile(output)).digest('hex') })
       await encode('format=yuv420p')
       await verify()
       await assert.rejects(verify('video/webm'))
       await encode('negate')
+      await verify()
+      await encode('negate', ['-t', '1'])
+      await assert.rejects(verify())
+      await encode('negate', ['-af', 'volume=0'])
       await assert.rejects(verify())
     } finally { await rm(dir, { recursive: true, force: true }) }
   }, 60_000)

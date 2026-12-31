@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -183,8 +183,8 @@ async function makeFixtures() {
     const video = join(dir, 'fixture.mp4')
     const direct = join(dir, 'direct.mp4')
     // Synthetic silent MP4/MPEG-4 Part 2 requires an H.264 HLS rendition;
-    // compatible H.264 would intentionally take the direct/original path.
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=15',
+    // the source must exceed the 720p box to produce two playable tiers.
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=15',
       '-t', '10', '-an', '-c:v', 'mpeg4', '-threads', '2', '-q:v', '4',
       '-pix_fmt', 'yuv420p', '-g', '30', '-sc_threshold', '0', '-movflags', '+faststart', video], { timeout: 120_000 })
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
@@ -403,6 +403,11 @@ beforeAll(async () => {
   state.video = files.find(file => file.name === 'media-e2e.mp4')
   state.direct = files.find(file => file.name === 'media-direct.mp4')
   assert.ok(state.image && state.video && state.direct, 'all browser uploads must be published')
+  await waitFor(async () => {
+    const [[row]] = await state.db.execute('SELECT COUNT(*) AS done FROM files WHERE id IN (?, ?, ?) AND pending_sha256 IS NULL',
+      [state.image.id, state.video.id, state.direct.id])
+    return Number(row.done) === 3
+  }, 'worker verified fixtures before authorizing shares')
   state.imagePrivate = await previewUrl(state.image.id)
   state.videoPrivate = await previewUrl(state.video.id)
   state.directPrivate = await previewUrl(state.direct.id)
@@ -504,7 +509,28 @@ test('private and anonymous public viewers display a ready medium without fetchi
   } finally { state.publicPage.off('request', publicOriginal) }
 }, 180_000)
 
+test('both inline Original routes reject unprepared video without issuing an S3 redirect', async () => {
+  const token = await json(`/files/${state.video.id}/preview-token`, state.owner, 'POST', undefined, 201)
+  assert.equal(token.directUrl, undefined)
+  for (const url of [apiUrl(token.path), state.videoShare.preview]) {
+    const response = await fetch(url, { redirect: 'manual' })
+    assert.equal(response.status, 409)
+    assert.equal(response.headers.get('location'), null)
+    assert.equal((await response.json()).code, 'VIDEO_PREVIEW_NOT_READY')
+  }
+  // The fixture stands in for an already-published Compression result. Use
+  // the current generation, never a blanket marker or a filename condition.
+  const [[file]] = await state.db.execute(`SELECT user_id, id, provider, connected_account_id, provider_file_id, checksum,
+    CAST(size_bytes AS CHAR) AS size, LOWER(mime_type) AS mime FROM files WHERE id = ?`, [state.video.id])
+  const version = createHash('sha256').update(JSON.stringify([
+    file.user_id, file.id, file.provider, file.connected_account_id, file.provider_file_id, file.checksum, file.size, file.mime,
+  ])).digest('hex')
+  await state.db.execute('UPDATE files SET compressedVersion = ? WHERE id = ?', [version, state.video.id])
+})
+
 test('private and public original video support bounded, open, suffix and unsatisfiable ranges', async () => {
+  await manifest(state.videoPrivate, 'hls')
+  await waitFor(async () => (await (await get(`${state.directPrivate}/media.json`)).json()).safeOriginal === true, 'direct video inspection')
   await checkRanges(state.videoPrivate, state.fixtures.video, 'private original')
   await checkRanges(state.videoShare.preview, state.fixtures.video, 'public original')
   await checkRanges(state.directPrivate, state.fixtures.direct, 'private compatible original')
@@ -767,21 +793,25 @@ test('private and anonymous public video play a frame, seek, and continue with w
   await inspectHls(state.videoPrivate)
   await state.page.goto(origin + '/gallery')
   let privateHlsRequests = 0
-  const privateRequests = request => { if (/\.m3u8(?:\?|$)/.test(request.url())) privateHlsRequests++ }
+  const privateRequests = request => { if (/\.(m3u8|m4s)(?:\?|$)|\/segments\//.test(request.url())) privateHlsRequests++ }
   state.page.on('request', privateRequests)
   try {
     await state.page.getByRole('button', { name: 'Preview video: media-e2e.mp4' }).click()
     await verifyVideo(state.page, 'dialog video', 'private video')
-    assert.ok(await state.page.locator('dialog select[aria-label="Video quality"] option').count() >= 3, 'Auto and both HLS tiers are selectable')
     const quality = state.page.locator('dialog select[aria-label="Video quality"]')
-    await state.page.locator('dialog video').hover()
+    const video = state.page.locator('dialog video')
+    assert.deepEqual(await quality.locator('option').allTextContents(), ['1080p', '720p', 'Original'])
+    assert.equal(await video.evaluate(element => element.videoHeight), 1080)
+    await video.hover()
     await state.page.locator('dialog .video-controls-primary .folio-video-actions [aria-label=Settings]').click()
-    await quality.selectOption({ label: '480p' })
-    assert.notEqual(await quality.inputValue(), '-1')
-    await quality.selectOption({ label: 'Auto' })
+    const before = await video.evaluate(element => element.currentTime)
+    await quality.selectOption({ label: '720p' })
+    await waitFor(() => video.evaluate(element => element.videoHeight === 720), 'manual 720p frame', 20_000)
+    assert.ok(await video.evaluate((element, time) => element.currentTime >= time - 0.25, before), 'quality change preserves playback position')
+    await quality.selectOption({ label: '1080p' })
     await state.page.keyboard.press('Escape')
     await quality.waitFor({ state: 'hidden' })
-    assert.ok(privateHlsRequests > 0, 'warm private Auto playback should request HLS')
+    assert.ok(privateHlsRequests > 0, 'warm private 1080p playback should request HLS')
     await state.page.keyboard.press('Escape')
   } finally { state.page.off('request', privateRequests) }
   let publicHlsRequests = 0
@@ -790,7 +820,7 @@ test('private and anonymous public video play a frame, seek, and continue with w
   try {
     await state.publicPage.goto(state.videoShare.page)
     await verifyVideo(state.publicPage, 'video', 'public video')
-    assert.ok(publicHlsRequests > 0, 'warm public Auto playback should request HLS')
+    assert.ok(publicHlsRequests > 0, 'warm public 1080p playback should request HLS')
   } finally { state.publicPage.off('request', publicRequests) }
 }, 180_000)
 

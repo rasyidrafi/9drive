@@ -3,6 +3,7 @@ import {
   Component, Suspense, lazy, useEffect, useRef, useState,
   type ChangeEvent, type ComponentPropsWithRef, type ErrorInfo, type KeyboardEvent, type ReactNode, type RefObject,
 } from 'react'
+import { video1080, video720 } from '@/lib/video-quality'
 import { Skeleton } from '../ui/skeleton'
 import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 import { useHlsPlayback } from './video-player-hls'
@@ -10,42 +11,20 @@ import { useStoryboard } from './video-storyboard'
 import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
 import type { VideoPlayerSession } from './video-player-lifecycle'
 import {
-  hasText, type EngineProps, type Preference, type Quality, type Settings, type SourceChoice, type VideoPlayerProps,
+  hasText, type EngineProps, type VideoPlayerProps,
 } from './video-player-utils'
 
 const MediaControls = lazy(() => import('./MediaControls'))
 
-function levelKey(level: Quality): string {
-  return `${level.width}x${level.height}:${level.bitrate ?? 'unknown'}`
-}
-
-type QualitySelectProps = {
-  levels: Quality[]
-  quality: number
-  hlsRef: EngineProps['hlsRef']
-  onQuality: (value: number) => void
-}
-
-function QualitySelect({ levels, quality, hlsRef, onQuality }: QualitySelectProps) {
-  return <label>Quality <Select variant="bare" width="fit" aria-label="Video quality" value={quality} onChange={event => {
-    const index = Number(event.currentTarget.value)
-    if (hlsRef.current) hlsRef.current.nextLevel = index
-    onQuality(index)
-  }}>
-    <option value={-1}>Auto</option>
-    {levels.map((level, index) => <option key={levelKey(level)} value={index}>{level.height}p</option>)}
-  </Select></label>
-}
-
 export function Playback(props: EngineProps & { fallback?: boolean; handledSeek: RefObject<number | null> }) {
-  const { nativeRef, hlsRef, url, kind, saveBandwidth, fallback, handledSeek } = props
+  const { nativeRef, hlsRef, url, kind, tier, fallback, handledSeek } = props
   const storyboard = useStoryboard(props.storyboard, { playback: props.playback, spriteGrant: props.spriteGrant })
   const frames = useVideoFrameControls({ nativeRef, source: `${kind}:${url}`, handled: handledSeek })
   const thumbnailAction = useThumbnailActions(nativeRef, {
     onAction: props.onThumbnailAction, sourceKey: `${kind}:${url}`, captureRef: props.captureRef,
   })
-  const { levels, quality, setQuality } = useHlsPlayback({
-    nativeRef, hlsRef, url, kind, saveBandwidth, playback: props.playback, onError: props.onError, onQualities: props.onQualities,
+  useHlsPlayback({
+    nativeRef, hlsRef, url, kind, tier, playback: props.playback, onError: props.onError, startPosition: props.startPosition,
   })
   const { volume, muted, rate } = props.settings
   useEffect(() => {
@@ -82,7 +61,6 @@ export function Playback(props: EngineProps & { fallback?: boolean; handledSeek:
   return <MediaControls downloadUrl={props.downloadUrl} onDownloadOriginal={props.onDownloadOriginal} title={props.title} video={{ ...video, children: tracks }}
     subtitleTools={props.subtitleTools} nativeRef={nativeRef} rate={props.settings.rate} onThumbnailAction={thumbnailAction}
     overlay={frames.overlay} timeline={frames.timeline}>
-    {levels.length > 0 && <QualitySelect levels={levels} quality={quality} hlsRef={hlsRef} onQuality={setQuality} />}
     {props.tools}
   </MediaControls>
 }
@@ -114,55 +92,45 @@ function NavigationTools({ onPrevious, onNext }: Pick<VideoPlayerProps, 'onPrevi
   </>
 }
 
-type SourceSelectInput = {
-  hls?: string
-  embed?: string
-  directUrl?: string
-  choice: SourceChoice
-  onChoose: (choice: SourceChoice) => void
+function videoQualities({ props, sources }: VideoPlayerSession) {
+  return hasText(sources.hlsUrl) ? props.qualities ?? props.playback?.variants?.map(variant => variant.height) ?? [] : []
 }
 
-function SourceSelect({ hls, embed, directUrl, choice, onChoose }: SourceSelectInput) {
-  if (!hasText(hls) && !hasText(embed) && !hasText(directUrl)) return null
-  return <label>Source <Select variant="bare" width="fit" value={choice} onChange={event => onChoose(event.currentTarget.value as SourceChoice)}>
-    <option value="auto">Auto</option><option value="player">9Drive player</option>
-    {(hasText(hls) || hasText(directUrl)) && <option value="original">Original</option>}
-    {hasText(embed) && <option value="drive">Google Drive player</option>}
-  </Select></label>
+function topQualityLabel(tiers: number[]): string {
+  if (tiers.includes(video1080)) return '1080p'
+  return tiers.includes(video720) ? '720p' : 'Preview'
 }
 
-function preferenceValue(settings: Settings, availability: { hasHls: boolean; hasEmbed: boolean }): Preference {
-  if (settings.preference === 'drive' && !availability.hasEmbed) return 'auto'
-  if (settings.preference === 'bandwidth' && !availability.hasHls) return 'auto'
-  return settings.preference
+function canSelect720(tiers: number[]): boolean {
+  return tiers.includes(video1080) && tiers.includes(video720)
 }
 
-type PreferenceSelectInput = {
-  accountId?: string
-  settings: Settings
-  hls?: string
-  embed?: string
-  onChange: (preference: Preference) => void
+function isQualityChoice(value: string) {
+  return value === 'preview' || value === '720' || value === 'original' || value === 'drive'
 }
 
-function PreferenceSelect({ accountId, settings, hls, embed, onChange }: PreferenceSelectInput) {
-  if (!hasText(accountId)) return null
-  const hasHls = hasText(hls)
-  const hasEmbed = hasText(embed)
-  return <label>Preference <Select variant="bare" width="fit" value={preferenceValue(settings, { hasHls, hasEmbed })} onChange={event => onChange(event.currentTarget.value as Preference)}>
-    <option value="auto">Auto</option>{hasHls && <option value="bandwidth">Save bandwidth</option>}<option value="original">Original quality</option>
-    {hasEmbed && <option value="drive">Google Drive player</option>}
+function QualitySelect({ session }: { session: VideoPlayerSession }) {
+  const { selection, sources, sourceActions } = session
+  if (sources.blocked || (!hasText(sources.hlsUrl) && !hasText(sources.remuxUrl) && !hasText(sources.embed) && selection.choice === 'preview')) return null
+  const tiers = videoQualities(session)
+  return <label>Quality <Select variant="bare" width="fit" aria-label="Video quality" value={selection.choice} onChange={event => {
+    const choice = event.currentTarget.value
+    if (isQualityChoice(choice)) sourceActions.choose(choice)
+  }}>
+    <option value="preview">{topQualityLabel(tiers)}</option>
+    {canSelect720(tiers) && <option value="720">720p</option>}
+    <option value="original">Original</option>
+    {hasText(sources.embed) && <option value="drive">Google Drive player</option>}
   </Select></label>
 }
 
 function VideoTools({ session, loop, onToggleLoop }: { session: VideoPlayerSession; loop: boolean; onToggleLoop: () => void }) {
-  const { props, settings, selection, assets, sources, settingsActions, sourceActions } = session
+  const { sources } = session
   const embed = sources.embed
   return <>
-    {!sources.showDrive && <LoopButton loop={loop} onToggle={onToggleLoop} />}
-    {hasText(embed) && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
-    <SourceSelect hls={assets.resolvedHls} embed={embed} directUrl={props.directUrl} choice={selection.choice} onChoose={sourceActions.choose} />
-    <PreferenceSelect accountId={props.accountId} settings={settings.settings} hls={assets.resolvedHls} embed={embed} onChange={settingsActions.updatePreference} />
+    {!sources.showDrive && !sources.blocked && <LoopButton loop={loop} onToggle={onToggleLoop} />}
+    <QualitySelect session={session} />
+    {!sources.blocked && hasText(embed) && <a href={embed.replace(/\/preview$/, '/view')} target="_blank" rel="noopener noreferrer">Open in Drive</a>}
   </>
 }
 
@@ -175,35 +143,44 @@ function DrivePanel({ embed, title, onPlayer }: { embed: string; title: string; 
   </div>
 }
 
-function LoadingFallback({ poster }: { poster?: string }) {
+function LoadingFallback({ poster, status }: { poster?: string; status?: string }) {
+  const label = status ?? 'Loading video player…'
   return <div className="folio-video-loading">
-    {hasText(poster) ? <>
-      <img src={poster} alt="" referrerPolicy="no-referrer" />
-      <span className="sr-only" role="status">Loading video player…</span>
-    </> : <Skeleton variant="preview" label="Loading video player…" />}
+    {hasText(poster) ? <img src={poster} alt="" referrerPolicy="no-referrer" /> : <Skeleton variant="preview" label={label} />}
+    {hasText(status) ? <span className="folio-video-preview-status" role="status">{status}</span>
+      : hasText(poster) && <span className="sr-only" role="status">{label}</span>}
   </div>
 }
 
 type VideoMessageInput = {
   error: string
   refreshing: boolean
-  processing: boolean
   embed?: string
   base?: string
   title: string
   onRetry: () => void
+  onOriginal?: () => void
+  on720?: () => void
   onDrive: () => void
   onDownloadOriginal?: () => void
 }
 
-function VideoMessage({ error, refreshing, processing, embed, base, title, onRetry, onDrive, onDownloadOriginal }: VideoMessageInput) {
+function RecoveryOptions({ embed, base, title, onOriginal, on720, onDrive, onDownloadOriginal }: Omit<VideoMessageInput, 'error' | 'refreshing' | 'onRetry'>) {
+  return <>
+    {on720 !== undefined && <button type="button" onClick={on720}>Try 720p</button>}
+    {onOriginal !== undefined && <button type="button" onClick={onOriginal}>Play Original</button>}
+    {hasText(embed) && <button type="button" onClick={onDrive}>Google Drive player</button>}
+    {onDownloadOriginal ? <button type="button" onClick={onDownloadOriginal}>Download original</button>
+      : hasText(base) && <a href={base} download={title} referrerPolicy="no-referrer">Download original</a>}
+  </>
+}
+
+function VideoMessage({ error, refreshing, onRetry, ...options }: VideoMessageInput) {
   const hasError = hasText(error)
   if (!hasError && !refreshing) return null
   return <div className="folio-video-message" role={hasError ? 'alert' : 'status'}>
-    <p>{processing ? 'Preparing a compatible video…' : hasError ? error : 'Renewing video access…'}</p>
-    {hasError && <><button type="button" onClick={onRetry} disabled={refreshing}>Retry</button>
-      {hasText(embed) && <button type="button" onClick={onDrive}>Google Drive player</button>}
-      {onDownloadOriginal ? <button type="button" onClick={onDownloadOriginal}>Download original</button> : hasText(base) && <a href={base} download={title} referrerPolicy="no-referrer">Download original</a>}</>}
+    <p>{hasError ? error : 'Renewing video access…'}</p>
+    {hasError && <><button type="button" onClick={onRetry} disabled={refreshing}>Retry</button><RecoveryOptions {...options} /></>}
   </div>
 }
 
@@ -221,8 +198,42 @@ function handlePlayerKeys(event: KeyboardEvent<HTMLElement>) {
   event.stopPropagation()
 }
 
+function waitingForPreview({ props }: VideoPlayerSession): boolean {
+  return props.manifestState === 'loading' || props.manifestState === 'pending'
+}
+
+function SessionPlayback({ session, engine, handledSeek }: { session: VideoPlayerSession; engine: EngineProps; handledSeek: RefObject<number | null> }) {
+  const { props, sources, sourceActions, progress } = session
+  if (sources.showDrive && hasText(sources.embed)) return <DrivePanel embed={sources.embed} title={props.title} onPlayer={() => sourceActions.choose('preview')} />
+  if (sources.blocked) return <LoadingFallback poster={sources.posterUrl} status={waitingForPreview(session)
+    ? 'Video is preparing…' : props.manifestState === 'failed' ? 'Video preparation failed.' : 'Video preview is unavailable.'} />
+  return <PlayerBoundary key={progress.revision} fallback={<Playback {...engine} handledSeek={handledSeek} fallback />}>
+    <Suspense fallback={<LoadingFallback poster={sources.posterUrl} />}>
+      <Playback key={progress.revision} {...engine} handledSeek={handledSeek} />
+    </Suspense>
+  </PlayerBoundary>
+}
+
+function SessionMessage({ session, downloadUrl }: { session: VideoPlayerSession; downloadUrl?: string }) {
+  const { props, selection, sources, progress, renewal, failures, sourceActions } = session
+  const canLower = selection.choice === 'preview' && canSelect720(videoQualities(session))
+  return <VideoMessage error={progress.error} refreshing={renewal.refreshing} embed={sources.blocked ? undefined : sources.embed}
+    base={sources.blocked ? undefined : downloadUrl} title={props.title} onDownloadOriginal={props.onDownloadOriginal} onRetry={() => void failures.retry()}
+    onOriginal={!sources.blocked && selection.choice !== 'original' ? () => sourceActions.choose('original') : undefined}
+    on720={!sources.blocked && canLower ? () => sourceActions.choose('720') : undefined} onDrive={() => sourceActions.choose('drive')} />
+}
+
+function StandaloneTools({ session, navigation, tools }: { session: VideoPlayerSession; navigation: ReactNode; tools: ReactNode }) {
+  const { sources, props } = session
+  if (!sources.showDrive && !sources.blocked) return null
+  const retry = sources.blocked && !waitingForPreview(session) ? props.onRetryPreview : undefined
+  return <div className="folio-video-tools">{navigation}{tools}
+    {retry !== undefined && <button type="button" onClick={retry}>Check preview</button>}
+  </div>
+}
+
 export function PlayerSessionView({ session }: { session: VideoPlayerSession }) {
-  const { props, settings, captions, refs, progress, events, selection, sources, renewal, failures, sourceActions, settingsActions, processing } = session
+  const { props, settings, captions, refs, progress, events, selection, sources, failures, settingsActions } = session
   const [loop, setLoop] = useState(false)
   const handledSeek = useRef<number | null>(null)
   const toggleLoop = () => setLoop(value => !value)
@@ -235,23 +246,17 @@ export function PlayerSessionView({ session }: { session: VideoPlayerSession }) 
     navigation, tools, subtitleTools, loop, onThumbnailAction: props.onThumbnailAction, onDownloadOriginal: props.onDownloadOriginal, captureRef: props.captureRef,
     url: sources.currentUrl, kind: sources.kind, captions: captions.captions, poster: sources.posterUrl, title: props.title,
     playback: props.playback, spriteGrant: props.spriteGrant,
-    storyboard: sources.storyboardUrl, downloadUrl, saveBandwidth: sources.effective === 'bandwidth',
+    storyboard: sources.storyboardUrl, downloadUrl, tier: selection.choice === '720' ? video720 : video1080,
     settings: settings.settings, hlsRef: refs.hlsEngine, nativeRef: refs.native, onReady: events.ready, onProgress: events.onProgress,
     onPause: events.paused, onEnded: () => { if (progress.revision === refs.revisionRef.current) progress.saveProgress(true) },
-    onSettings: settingsActions.updateSettings, onError: code => void failures.failed(code, sources.kind), onQualities: events.restoreQuality,
+    startPosition: () => refs.pending.current?.time ?? -1,
+    onSettings: settingsActions.updateSettings, onError: code => void failures.failed(code, sources.kind),
   }
   return <section className="folio-video" aria-label={`Video player: ${props.title}`} onKeyDown={handlePlayerKeys}>
     <div className="folio-video-screen">
-      {sources.showDrive && hasText(sources.embed)
-        ? <DrivePanel embed={sources.embed} title={props.title} onPlayer={() => sourceActions.choose('player')} />
-        : <PlayerBoundary key={progress.revision} fallback={<Playback {...engine} handledSeek={handledSeek} fallback />}>
-          <Suspense fallback={<LoadingFallback poster={sources.posterUrl} />}>
-            <Playback key={progress.revision} {...engine} handledSeek={handledSeek} />
-          </Suspense>
-        </PlayerBoundary>}
-      <VideoMessage error={progress.error} refreshing={renewal.refreshing} processing={processing} embed={sources.embed}
-        base={downloadUrl} title={props.title} onDownloadOriginal={props.onDownloadOriginal} onRetry={() => void failures.retry()} onDrive={() => sourceActions.choose('drive')} />
+      <SessionPlayback session={session} engine={engine} handledSeek={handledSeek} />
+      <SessionMessage session={session} downloadUrl={downloadUrl} />
     </div>
-    {sources.showDrive && <div className="folio-video-tools">{navigation}{tools}</div>}
+    <StandaloneTools session={session} navigation={navigation} tools={tools} />
   </section>
 }

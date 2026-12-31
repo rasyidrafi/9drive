@@ -1,15 +1,15 @@
-import { useEffect, useEffectEvent, useState, type RefObject } from 'react'
+import { useEffect, useEffectEvent, type RefObject } from 'react'
 import type Hls from 'hls.js'
 import type { PlaybackIndex } from '@/lib/video-index'
+import type { PlaybackTier } from '@/lib/video-quality'
 import { fragmentLoader } from './video-fragment-loader'
 import { indexedPlaylists } from './video-playlist-index'
 import { playlistLoader } from './video-playlist-loader'
 import {
-  bandwidthCapIndex,
+  fixedLevelIndex,
   hlsFatalError,
   hlsNativeError,
   hlsNetworkError,
-  type Quality,
   type SourceKind,
 } from './video-player-utils'
 
@@ -19,9 +19,9 @@ type HlsPlaybackInput = {
   url: string
   kind: SourceKind
   playback?: PlaybackIndex
-  saveBandwidth: boolean
+  tier: PlaybackTier
   onError: (code?: number) => void
-  onQualities: () => void
+  startPosition: () => number
 }
 
 type AttachOptions = {
@@ -29,14 +29,9 @@ type AttachOptions = {
   hlsRef: RefObject<Hls | null>
   url: string
   playback?: PlaybackIndex
-  saveBandwidth: boolean
+  getTier: () => PlaybackTier
+  startPosition: () => number
   fail: (code: number) => void
-  restore: () => void
-  updateLevels: (engine: Hls) => void
-}
-
-function engineLevels(engine: Hls): Quality[] {
-  return engine.levels.map(({ width, height, bitrate }) => ({ width, height, bitrate }))
 }
 
 function attachHlsEngine({
@@ -44,10 +39,9 @@ function attachHlsEngine({
   hlsRef,
   url,
   playback,
-  saveBandwidth,
+  getTier,
+  startPosition,
   fail,
-  restore,
-  updateLevels,
 }: AttachOptions): () => void {
   let disposed = false
   let engine: Hls | undefined
@@ -63,15 +57,18 @@ function attachHlsEngine({
       const loader = Hls.DefaultConfig.loader
       engine = new Hls({
         enableWorker: true,
+        autoStartLoad: false,
         pLoader: playlistLoader(loader, playlists),
         ...(playlists && playback && { fLoader: fragmentLoader(loader, { url: master, playback }) }),
       })
       hlsRef.current = engine
       engine.on(Hls.Events.MANIFEST_PARSED, () => {
         if (!engine || disposed) return
-        if (saveBandwidth) engine.autoLevelCapping = bandwidthCapIndex(engine.levels)
-        updateLevels(engine)
-        restore()
+        const index = fixedLevelIndex(engine.levels, getTier())
+        if (index < 0) { fail(hlsNativeError); return }
+        engine.startLevel = index
+        engine.loadLevel = index
+        engine.startLoad(startPosition())
       })
       engine.on(Hls.Events.LEVEL_SWITCHED, () => {
         if (!disposed) video.dispatchEvent(new Event('quality-change'))
@@ -99,31 +96,25 @@ export function useHlsPlayback({
   url,
   kind,
   playback,
-  saveBandwidth,
+  tier,
   onError,
-  onQualities,
+  startPosition,
 }: HlsPlaybackInput) {
-  const [levels, setLevels] = useState<Quality[]>([])
-  const [quality, setQuality] = useState(-1)
+  const getTier = useEffectEvent(() => tier)
+  const getStartPosition = useEffectEvent(() => startPosition())
   const fail = useEffectEvent((code: number) => onError(code))
-  const restore = useEffectEvent(() => onQualities())
   useEffect(() => {
     const video = nativeRef.current
     if (!video || kind !== 'hls') return
-    return attachHlsEngine({
-      video,
-      hlsRef,
-      url,
-      playback,
-      saveBandwidth,
-      fail,
-      restore,
-      updateLevels: (engine) => {
-        setLevels(engineLevels(engine))
-        restore()
-        setQuality(engine.manualLevel)
-      },
-    })
-  }, [url, kind, nativeRef, hlsRef, saveBandwidth, playback])
-  return { levels, quality, setQuality }
+    return attachHlsEngine({ video, hlsRef, url, playback, getTier, startPosition: getStartPosition, fail })
+  }, [url, kind, nativeRef, hlsRef, playback])
+  useEffect(() => {
+    if (kind !== 'hls') return
+    const engine = hlsRef.current
+    if (engine === null || engine.levels.length === 0) return
+    const index = fixedLevelIndex(engine.levels, tier)
+    if (index < 0) fail(hlsNativeError)
+    // WHY: A fully buffered short clip may never request another fragment.
+    else if (engine.manualLevel !== index) engine.currentLevel = index
+  }, [kind, tier, hlsRef])
 }

@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import './shared-video.css'
 import './video-player.css'
+import { hasText } from './video-player-utils'
 import type { VideoPlayerProps as SharedVideoProps } from './VideoPlayer'
 import { useVideoPoster } from './video-poster'
 import { LoopButton, useVideoFrameControls } from './video-player-frame-controls'
@@ -8,7 +9,19 @@ import { thumbnailActionLabels, useThumbnailActions } from './video-thumbnail'
 
 const VideoPlayer = lazy(() => import('./VideoPlayer'))
 
-function NativeFallback({ src, poster, title, onRefresh, onThumbnailAction, captureRef }: SharedVideoProps) {
+function NativeFallback(props: SharedVideoProps) {
+  const [original, setOriginal] = useState(false)
+  const { hls, remux, manifestState, safeOriginal } = props
+  if (original) return <NativePlayback {...props} />
+  if (hasText(remux)) return <NativePlayback {...props} src={remux} onRefresh={undefined} />
+  if (!hasText(hls) && (safeOriginal === true || manifestState === undefined)) return <NativePlayback {...props} />
+  return <div className="shared-video-fallback">
+    <p role="status">Unable to open the preview player.</p>
+    <button type="button" onClick={() => setOriginal(true)}>Play Original</button>
+  </div>
+}
+
+function NativePlayback({ src, poster, title, onRefresh, onThumbnailAction, captureRef }: SharedVideoProps) {
   const [renewed, setRenewed] = useState<{ original: string; url: string }>()
   const url = renewed?.original === src ? renewed.url : src
   const [failed, setFailed] = useState(false)

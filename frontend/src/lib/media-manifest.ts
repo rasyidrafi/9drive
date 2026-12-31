@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { readPlaybackTiers, type PlaybackTier } from './video-quality'
 import { privateAssets, type PreviewAssets } from './video-index'
 
 export type MediaManifest = PreviewAssets & {
@@ -9,6 +10,8 @@ export type MediaManifest = PreviewAssets & {
   remux?: string
   storyboard?: string
   poster?: string
+  safeOriginal?: true
+  qualities?: PlaybackTier[]
 }
 export type ManifestResult = MediaManifest | { state: 'loading' | 'unavailable' }
 
@@ -16,8 +19,8 @@ const MAX_POLL_ATTEMPTS = 8
 const DEFAULT_POLL_ATTEMPTS = 4
 const REQUEST_TIMEOUT_MS = 8000
 const MAX_RETRY_DELAY_MS = 4000
+const PENDING_RECHECK_MS = 10_000
 const INITIAL_RETRY_DELAY_MS = 1000
-const INITIAL_SOURCE_WAIT_MS = 200
 const HTTP_CONFLICT = 409
 
 function directory(previewUrl: string): URL {
@@ -46,11 +49,17 @@ export function mediaManifestUrl(previewUrl: string): string {
   return result.href
 }
 
+function playbackPolicy({ safeOriginal, qualities }: Record<string, unknown>): Pick<MediaManifest, 'safeOriginal' | 'qualities'> {
+  const tiers = readPlaybackTiers(qualities)
+  return { ...(safeOriginal === true && { safeOriginal }), ...(tiers.length > 0 && { qualities: tiers }) }
+}
+
 function parseManifest(previewUrl: string, value: unknown): MediaManifest {
   if (value === null || typeof value !== 'object' || !('state' in value)) {
     throw new Error('Invalid media manifest')
   }
-  const { state, image, hls, remux, storyboard, poster } = value as Record<string, unknown>
+  const record = value as Record<string, unknown>
+  const { state, image, hls, remux, storyboard, poster } = record
   if (state !== 'pending' && state !== 'ready' && state !== 'failed' && state !== 'original') {
     throw new Error('Invalid media manifest')
   }
@@ -59,7 +68,7 @@ function parseManifest(previewUrl: string, value: unknown): MediaManifest {
   >(([key, path]) =>
     typeof path === 'string' && path !== '' ? [[key, resolveMediaResource(previewUrl, path)]] : [],
   )
-  return { state, ...Object.fromEntries(resources), ...privateAssets(directory(previewUrl), value) }
+  return { state, ...Object.fromEntries(resources), ...privateAssets(directory(previewUrl), value), ...playbackPolicy(record) }
 }
 
 function delay(ms: number, signal: AbortSignal) {
@@ -187,51 +196,45 @@ export async function pollMediaManifest({
     try {
       const current = await readManifest(previewUrl, request)
       if (current === undefined || signal.aborted) return
-      const result = { ...previous, ...current }
+      const result = { ...current, poster: current.poster ?? previous.poster }
       previous = result
       onUpdate(result)
-      if (result.state !== 'pending') return
+      if (result.state !== 'pending') return result.state
     } catch {
       if (!signal.aborted) onUpdate(manifestFailure(previous))
       return
     }
     if (!(await waitForRetry(attempt, retry))) return
   }
-  if (!signal.aborted) onUpdate({ ...previous, state: 'failed' })
+  return previous.state
 }
 
-export function useMediaManifest(
-  previewUrl?: string,
-  posterVersion?: string | null,
-): ManifestResult {
-  const [current, setCurrent] = useState<{ url: string; posterVersion?: string | null; result: ManifestResult }>()
+type ManifestIdentity = { posterVersion?: string | null; attempt?: number }
+
+export function useMediaManifest(previewUrl?: string, { posterVersion, attempt = 0 }: ManifestIdentity = {}): ManifestResult {
+  const [current, setCurrent] = useState<{ url: string; posterVersion?: string | null; attempt: number; result: ManifestResult }>()
   useEffect(() => {
     if (previewUrl === undefined || previewUrl === '') return
     const controller = new AbortController()
-    void pollMediaManifest({
-      previewUrl,
-      signal: controller.signal,
-      onUpdate: (result) => setCurrent({ url: previewUrl, posterVersion, result }),
-    })
+    const { signal } = controller
+    async function followPreparation(url: string) {
+      while (!signal.aborted) {
+        const state = await pollMediaManifest({ previewUrl: url, signal, onUpdate: result => {
+          setCurrent({ url, posterVersion, attempt, result })
+        } })
+        if (state !== 'pending') return
+        await delay(PENDING_RECHECK_MS, signal).catch(() => undefined)
+      }
+    }
+    void followPreparation(previewUrl)
     return () => controller.abort()
-  }, [previewUrl, posterVersion])
-  return current && current.url === previewUrl && current.posterVersion === posterVersion ? current.result : { state: 'loading' }
+  }, [previewUrl, posterVersion, attempt])
+  return current && current.url === previewUrl && current.posterVersion === posterVersion && current.attempt === attempt
+    ? current.result : { state: 'loading' }
 }
 
-export function useInitialVideoSources(previewUrl: string | undefined, manifest: ManifestResult) {
-  const [selected, setSelected] = useState<{ url: string; hls?: string; remux?: string }>()
-  useEffect(() => {
-    if (previewUrl === undefined || previewUrl === '' || selected?.url === previewUrl) return
-    const choose = () => {
-      const sources = manifest as Partial<MediaManifest>
-      setSelected({ url: previewUrl, hls: sources.hls, remux: sources.remux })
-    }
-    if (manifest.state !== 'loading') {
-      choose()
-      return
-    }
-    const timer = setTimeout(choose, INITIAL_SOURCE_WAIT_MS)
-    return () => clearTimeout(timer)
-  }, [previewUrl, manifest, selected])
-  return selected?.url === previewUrl ? selected : undefined
+export function useVideoManifest(previewUrl?: string, posterVersion?: string | null) {
+  const [attempt, setAttempt] = useState(0)
+  const manifest = useMediaManifest(previewUrl, { posterVersion, attempt })
+  return { manifest, retry: () => setAttempt(previous => previous + 1) }
 }

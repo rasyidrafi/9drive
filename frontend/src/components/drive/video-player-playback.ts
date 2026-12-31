@@ -4,7 +4,7 @@ import { useTimedDetections } from './timed-detections'
 import {
   hasText, maxCaptionBytes, positionKey, progressSaveIntervalMs, readInitialPosition, readVideoSettings,
   recoveryPositionToleranceSeconds, resumePosition, settingsKey, writeStorage,
-  type Quality, type Snapshot, type VideoPlayerProps,
+  type Snapshot, type VideoPlayerProps,
 } from './video-player-utils'
 
 export function usePersistedSettings(accountId?: string) {
@@ -58,30 +58,24 @@ export function usePlayerRefs({ accountId, resumeKey, src, directUrl }: Pick<Vid
   const recoveryPosition = useRef(0)
   const lastProgress = useRef<{ time: number; duration: number } | null>(null)
   const pending = useRef<Snapshot | null>(initialPosition)
-  const pendingQuality = useRef<Quality | undefined>(undefined)
   const originalProp = useRef(src)
   const oldDirect = useRef<string | undefined>(directUrl)
   return {
     hlsEngine, native, revisionRef, mounted, refreshInFlight, recoveryAttempted, lastWrite, recoveryPosition,
-    lastProgress, pending, pendingQuality, originalProp, oldDirect,
+    lastProgress, pending, originalProp, oldDirect,
   }
 }
 export type PlayerRefs = ReturnType<typeof usePlayerRefs>
 
 export function usePlaybackProgress({ accountId, resumeKey }: Pick<VideoPlayerProps, 'accountId' | 'resumeKey'>, refs: PlayerRefs) {
-  const { native, hlsEngine, revisionRef, mounted, pending, pendingQuality, lastProgress } = refs
+  const { native, revisionRef, mounted, pending, lastProgress } = refs
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const snapshot = useCallback((): Snapshot | null => {
     const element = native.current
     if (!element || !Number.isFinite(element.currentTime)) return null
-    const engine = hlsEngine.current
-    const selected = engine?.levels[engine.manualLevel]
-    return {
-      time: element.currentTime, playing: !element.paused,
-      quality: selected ? { width: selected.width, height: selected.height, bitrate: selected.bitrate } : undefined,
-    }
-  }, [native, hlsEngine])
+    return { time: element.currentTime, playing: !element.paused }
+  }, [native])
   const saveProgress = useCallback((ended = false) => {
     if (!hasText(accountId) || !hasText(resumeKey) || pending.current) return
     const element = native.current
@@ -92,11 +86,10 @@ export function usePlaybackProgress({ accountId, resumeKey }: Pick<VideoPlayerPr
   }, [accountId, resumeKey, native, pending, lastProgress])
   const advance = useCallback((preserve = true) => {
     if (preserve) pending.current = pending.current ?? snapshot()
-    pendingQuality.current = pending.current?.quality
     revisionRef.current += 1
     setRevision(previous => previous + 1)
     setError(previous => previous === '' ? previous : '')
-  }, [pending, pendingQuality, revisionRef, snapshot])
+  }, [pending, revisionRef, snapshot])
   useEffect(() => {
     mounted.current = true
     const pagehide = () => saveProgress()
@@ -108,28 +101,19 @@ export function usePlaybackProgress({ accountId, resumeKey }: Pick<VideoPlayerPr
 export type PlaybackProgress = ReturnType<typeof usePlaybackProgress>
 
 export function usePlaybackEvents(refs: PlayerRefs, progress: Pick<PlaybackProgress, 'revision' | 'saveProgress'>) {
-  const { native, hlsEngine, revisionRef, pending, pendingQuality, lastWrite, lastProgress, recoveryAttempted, recoveryPosition } = refs
+  const { native, revisionRef, pending, lastWrite, lastProgress, recoveryAttempted, recoveryPosition } = refs
   const { revision, saveProgress } = progress
-  function restoreQuality() {
-    const value = pendingQuality.current, instance = hlsEngine.current
-    if (!value || !instance) return
-    const index = instance.levels.findIndex(item => item.height === value.height && item.width === value.width && item.bitrate === value.bitrate)
-    if (index < 0) return
-    pendingQuality.current = undefined
-    instance.nextLevel = index
-  }
   function ready() {
     if (revision !== revisionRef.current) return
     const element = native.current
     const next = pending.current
     if (element && next) {
       const duration = element.duration
-      const time = Number.isFinite(duration) && duration > 0 && next.time >= duration - 1 ? 0 : next.time
-      try { element.currentTime = Math.max(0, time) } catch { /* WHY: A stream can be temporarily unseekable. */ }
+      const limit = Number.isFinite(duration) && duration > 0 ? duration : Infinity
+      try { element.currentTime = Math.max(0, Math.min(next.time, limit)) } catch { /* WHY: A stream can be temporarily unseekable. */ }
       pending.current = null
       if (next.playing) void element.play().catch(() => undefined) // WHY: Autoplay policy leaves the controls usable.
     }
-    restoreQuality()
   }
   function progressChanged() {
     if (revision !== revisionRef.current || pending.current) return
@@ -148,5 +132,5 @@ export function usePlaybackEvents(refs: PlayerRefs, progress: Pick<PlaybackProgr
     progressChanged()
     if (revision === revisionRef.current) saveProgress()
   }
-  return { restoreQuality, ready, onProgress: progressChanged, paused }
+  return { ready, onProgress: progressChanged, paused }
 }

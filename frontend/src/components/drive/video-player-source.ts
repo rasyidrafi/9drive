@@ -2,36 +2,34 @@ import { useEffect, useState } from 'react'
 import type { PlayerRefs, PlaybackProgress } from './video-player-playback'
 import { useAssetOrigin } from './video-player-playback'
 import {
-  googlePreviewUrl, hasText, resolveVideoAsset, selectSource, type Preference, type SourceChoice, type SourceKind,
+  googlePreviewUrl, hasText, resolveVideoAsset, selectSource, type SourceChoice, type SourceKind,
   type VideoPlayerProps, type Settings,
 } from './video-player-utils'
 
 export function useSourceSelection({ src, directUrl }: Pick<VideoPlayerProps, 'src' | 'directUrl'>) {
-  const [prepared, setPrepared] = useState<string>()
   const [base, setBase] = useState(src)
   const [liveDirect, setLiveDirect] = useState(directUrl)
-  const [choice, setChoice] = useState<SourceChoice>('auto')
-  const [noHls, setNoHls] = useState(false)
+  const [choice, setChoice] = useState<SourceChoice>('preview')
   const [noDirect, setNoDirect] = useState(false)
   return {
-    prepared, setPrepared, base, setBase, liveDirect, setLiveDirect,
-    choice, setChoice, noHls, setNoHls, noDirect, setNoDirect,
+    base, setBase, liveDirect, setLiveDirect, choice, setChoice, noDirect, setNoDirect,
   }
 }
 export type SourceSelection = ReturnType<typeof useSourceSelection>
 
-type SourceAssetsInput = Pick<VideoPlayerProps, 'src' | 'hls' | 'poster' | 'storyboard' | 'driveUrl'> & { selection: SourceSelection }
+type SourceAssetsInput = Pick<VideoPlayerProps, 'src' | 'hls' | 'remux' | 'poster' | 'storyboard' | 'driveUrl'> & { selection: SourceSelection }
 
-export function useSourceAssets({ src, hls, poster, storyboard, driveUrl, selection }: SourceAssetsInput) {
-  const { prepared, base, liveDirect, noHls } = selection
-  const resolvedHls = hls ?? prepared
-  const hlsOrigin = useAssetOrigin(resolvedHls, hasText(prepared) ? base : src)
+export function useSourceAssets({ src, hls, remux, poster, storyboard, driveUrl, selection }: SourceAssetsInput) {
+  const { base, liveDirect } = selection
+  const hlsOrigin = useAssetOrigin(hls, src)
+  const remuxOrigin = useAssetOrigin(remux, src)
   const directOrigin = useAssetOrigin(liveDirect, src)
   const posterOrigin = useAssetOrigin(poster, src)
   const storyboardOrigin = useAssetOrigin(storyboard, src)
   return {
-    resolvedHls, directOrigin, embed: googlePreviewUrl(driveUrl),
-    hlsUrl: noHls ? undefined : resolveVideoAsset({ asset: resolvedHls, originalSrc: hlsOrigin, currentSrc: base }),
+    directOrigin, embed: googlePreviewUrl(driveUrl),
+    hlsUrl: resolveVideoAsset({ asset: hls, originalSrc: hlsOrigin, currentSrc: base }),
+    remuxUrl: resolveVideoAsset({ asset: remux, originalSrc: remuxOrigin, currentSrc: base }),
     directSource: resolveVideoAsset({ asset: liveDirect, originalSrc: directOrigin, currentSrc: base }),
     storyboardUrl: resolveVideoAsset({ asset: storyboard, originalSrc: storyboardOrigin, currentSrc: base }),
     posterUrl: resolveVideoAsset({ asset: poster, originalSrc: posterOrigin, currentSrc: base }),
@@ -42,20 +40,19 @@ export type SourceAssets = ReturnType<typeof useSourceAssets>
 type ResolvedSourcesInput = {
   selection: SourceSelection
   assets: SourceAssets
-  preference: Preference
+  safeOriginal: boolean
+  manifestState?: VideoPlayerProps['manifestState']
 }
 
-export function useResolvedSources({ selection, assets, preference }: ResolvedSourcesInput) {
+export function useResolvedSources({ selection, assets, safeOriginal, manifestState }: ResolvedSourcesInput) {
   const { choice, noDirect, base } = selection
-  const effective = choice === 'auto' ? preference : choice
   const source = selectSource({
-    effective, embed: assets.embed, hlsUrl: assets.hlsUrl, directSource: assets.directSource, noDirect, base,
+    choice, embed: assets.embed, hlsUrl: assets.hlsUrl, remuxUrl: assets.remuxUrl,
+    directSource: assets.directSource, noDirect, safeOriginal, manifestState, base,
   })
-  return {
-    effective, hlsUrl: assets.hlsUrl, directSource: assets.directSource, storyboardUrl: assets.storyboardUrl,
-    posterUrl: assets.posterUrl, embed: assets.embed, directOrigin: assets.directOrigin, ...source,
-  }
+  return { ...assets, ...source }
 }
+
 export type ResolvedSources = ReturnType<typeof useResolvedSources>
 
 type SourceSyncInput = {
@@ -90,52 +87,44 @@ export function useSourceSync({ src, directUrl, kind, selection, progress, refs 
 
 type SettingsActionsInput = {
   progress: PlaybackProgress
-  selection: SourceSelection
   refs: PlayerRefs
   setSettings: (value: Settings | ((previous: Settings) => Settings)) => void
 }
 
-export function useSettingsActions({ progress, selection, refs, setSettings }: SettingsActionsInput) {
+export function useSettingsActions({ progress, refs, setSettings }: SettingsActionsInput) {
   const { revision } = progress
-  const { advance } = progress
-  const { native, revisionRef, pending, pendingQuality } = refs
-  const { setChoice, setNoHls } = selection
+  const { native, revisionRef } = refs
   function updateSettings() {
     if (revision !== revisionRef.current) return
     const element = native.current
     if (!element) return
     const { volume, muted, playbackRate: rate } = element
     setSettings(previous => previous.volume === volume && previous.muted === muted && previous.rate === rate
-      ? previous : { ...previous, volume, muted, rate })
+      ? previous : { volume, muted, rate })
   }
-  function updatePreference(preference: Preference) {
-    advance()
-    if (preference === 'bandwidth') {
-      if (pending.current) pending.current.quality = undefined
-      pendingQuality.current = undefined
-    }
-    setChoice('auto')
-    setNoHls(false)
-    setSettings(previous => previous.preference === preference ? previous : { ...previous, preference })
-  }
-  return { updateSettings, updatePreference }
+  return { updateSettings }
 }
 
 type SourceActionsInput = {
+  isHls: boolean
   selection: SourceSelection
   progress: PlaybackProgress
   refs: PlayerRefs
 }
 
-export function useSourceActions({ selection, progress, refs }: SourceActionsInput) {
-  const { choice, setChoice, setNoHls, noHls, noDirect } = selection
+export function useSourceActions({ isHls, selection, progress, refs }: SourceActionsInput) {
+  const { choice, setChoice, setNoDirect, noDirect } = selection
   const { advance, error } = progress
   const { recoveryAttempted } = refs
   function choose(next: SourceChoice) {
-    if (next === choice && !hasText(error) && !noHls && !noDirect) return
+    if (next === choice && !hasText(error) && !noDirect) return
+    if (isHls && !hasText(error) && (next === '720' || next === 'preview')) {
+      setChoice(next)
+      return
+    }
     advance()
     setChoice(next)
-    setNoHls(false)
+    setNoDirect(false)
     recoveryAttempted.current = false
   }
   return { choose }

@@ -57,6 +57,9 @@ test('review helpers format formats, media kinds and exact savings', async () =>
   assert.equal(compressionSavings('100', '95').percent, 5)
   assert.equal(compressionSavings('100', '100').meetsThreshold, false)
   assert.equal(compressionSavings('100', '120').meetsThreshold, false)
+  assert.equal(compressionSavings('100', '99', 'video').meetsThreshold, true)
+  assert.equal(compressionSavings('100', '100', 'video').meetsThreshold, true)
+  assert.equal(compressionSavings('100', '101', 'video').meetsThreshold, false)
   // Beyond Number.MAX_SAFE_INTEGER stays exact.
   const hugeOriginal = '900719925474099300'
   const hugeOutput = '855683929200394335'

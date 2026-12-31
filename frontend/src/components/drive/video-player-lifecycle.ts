@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useState } from 'react'
-import { mediaManifestUrl, pollMediaManifest, type ManifestResult } from '../../lib/media-manifest'
+import { mediaManifestUrl } from '../../lib/media-manifest'
 import {
   useCaptionTrack, usePersistedSettings, usePlaybackEvents, usePlaybackProgress, usePlayerRefs,
   type PlaybackProgress, type PlayerRefs,
@@ -10,7 +10,7 @@ import {
 } from './video-player-source'
 import {
   capabilityRefreshDelayMs, hasText, hlsNativeError, hlsNetworkError, manifestPingIntervalMs, manifestPingTimeoutMs,
-  shouldDisableDirectAfterRenew, type Preference, type SourceChoice, type SourceKind, type VideoPlayerProps,
+  shouldDisableDirectAfterRenew, type SourceKind, type VideoPlayerProps,
 } from './video-player-utils'
 
 function isCurrentRenewal({ mounted, generation, revision }: { mounted: boolean; generation: number; revision: number }) {
@@ -63,6 +63,7 @@ function mayHaveExpired(code: number | undefined, sourceKind: SourceKind) {
 }
 
 type FailureInput = {
+  pinned: boolean
   onRefresh?: () => Promise<string>
   progress: PlaybackProgress
   selection: SourceSelection
@@ -71,13 +72,13 @@ type FailureInput = {
   renew: () => Promise<boolean>
 }
 
-export function useFailureActions({ onRefresh, progress, selection, refs, refreshing, renew }: FailureInput) {
+export function useFailureActions({ onRefresh, progress, selection, refs, refreshing, renew, pinned }: FailureInput) {
   const { revision, advance, setError } = progress
-  const { setNoDirect, setNoHls } = selection
+  const { setNoDirect } = selection
   const { revisionRef, refreshInFlight, recoveryAttempted } = refs
   async function failed(code: number | undefined, sourceKind: SourceKind) {
     if (revision !== revisionRef.current || refreshInFlight.current) return
-    if (sourceKind === 'direct') {
+    if (sourceKind === 'direct' && !pinned) {
       advance()
       setNoDirect(true)
       return
@@ -85,12 +86,6 @@ export function useFailureActions({ onRefresh, progress, selection, refs, refres
     if (onRefresh !== undefined && !recoveryAttempted.current && mayHaveExpired(code, sourceKind)) {
       recoveryAttempted.current = true
       await renew()
-      return
-    }
-    if (sourceKind === 'hls') {
-      advance()
-      setNoHls(true)
-      setNoDirect(true)
       return
     }
     setError('This video could not be played. Retry, choose another source, or download the original.')
@@ -103,7 +98,7 @@ export function useFailureActions({ onRefresh, progress, selection, refs, refres
       return
     }
     advance()
-    setNoHls(false)
+    setNoDirect(false)
   }
   return { failed, retry }
 }
@@ -142,65 +137,6 @@ export function usePinnedManifestPing({ base, pinned }: { base: string; pinned: 
   }, [base, pinned])
 }
 
-type ManifestStep = { kind: 'pending' } | { kind: 'hls'; url: string } | { kind: 'remux'; url: string } | { kind: 'ignore' }
-
-function classifyManifest(result: ManifestResult, directSource: string | undefined): ManifestStep {
-  if (result.state === 'pending') return { kind: 'pending' }
-  if (result.state !== 'ready') return { kind: 'ignore' }
-  if (hasText(result.hls)) return { kind: 'hls', url: result.hls }
-  if (hasText(result.remux) && result.remux !== directSource) return { kind: 'remux', url: result.remux }
-  return { kind: 'ignore' }
-}
-
-function shouldPollManifest(options: {
-  error: string
-  showDrive: boolean
-  resolvedHls?: string
-  choice: SourceChoice
-  effective: Preference | SourceChoice
-}): boolean {
-  if (!hasText(options.error) || options.showDrive || hasText(options.resolvedHls)) return false
-  return options.choice === 'auto' && options.effective !== 'original'
-}
-
-type ManifestPollingInput = {
-  base: string
-  error: string
-  resolvedHls?: string
-  choice: SourceChoice
-  effective: Preference | SourceChoice
-  showDrive: boolean
-  directSource?: string
-  progress: PlaybackProgress
-  selection: SourceSelection
-}
-
-export function useManifestPolling({ base, error, resolvedHls, choice, effective, showDrive, directSource, progress, selection }: ManifestPollingInput) {
-  const [processing, setProcessing] = useState(false)
-  const { advance } = progress
-  const { setPrepared, setLiveDirect, setNoDirect } = selection
-  useEffect(() => {
-    if (!shouldPollManifest({ error, showDrive, resolvedHls, choice, effective })) return
-    const controller = new AbortController()
-    void pollMediaManifest({
-      previewUrl: base,
-      signal: controller.signal,
-      attempts: 8,
-      onUpdate: result => {
-        if (controller.signal.aborted) return
-        const step = classifyManifest(result, directSource)
-        if (step.kind === 'pending') { setProcessing(true); return }
-        if (step.kind === 'hls') setPrepared(step.url)
-        else if (step.kind === 'remux') { setLiveDirect(step.url); setNoDirect(false) }
-        else return
-        advance()
-      },
-    }).finally(() => { if (!controller.signal.aborted) setProcessing(false) })
-    return () => { controller.abort(); setProcessing(false) }
-  }, [base, error, resolvedHls, choice, effective, showDrive, directSource, advance, setPrepared, setLiveDirect, setNoDirect])
-  return { processing }
-}
-
 export function useVideoPlayerSession(props: VideoPlayerProps) {
   const settings = usePersistedSettings(props.accountId)
   const captions = useCaptionTrack()
@@ -209,25 +145,21 @@ export function useVideoPlayerSession(props: VideoPlayerProps) {
   const events = usePlaybackEvents(refs, progress)
   const selection = useSourceSelection(props)
   const assets = useSourceAssets({
-    src: props.src, hls: props.hls, poster: props.poster, storyboard: props.storyboard, driveUrl: props.driveUrl, selection,
+    src: props.src, hls: props.hls, remux: props.remux, poster: props.poster, storyboard: props.storyboard, driveUrl: props.driveUrl, selection,
   })
-  const sources = useResolvedSources({ selection, assets, preference: settings.settings.preference })
+  const sources = useResolvedSources({ selection, assets, manifestState: props.manifestState, safeOriginal: props.manifestState === undefined || props.safeOriginal === true })
   useSourceSync({ src: props.src, directUrl: props.directUrl, kind: sources.kind, selection, progress, refs })
   const renewal = useRenewal({ onRefresh: props.onRefresh, selection, assets, progress, refs })
   const failures = useFailureActions({
-    onRefresh: props.onRefresh, progress, selection, refs, refreshing: renewal.refreshing, renew: renewal.renew,
+    onRefresh: props.onRefresh, progress, selection, refs, pinned: sources.pinned, refreshing: renewal.refreshing, renew: renewal.renew,
   })
-  const sourceActions = useSourceActions({ selection, progress, refs })
-  const settingsActions = useSettingsActions({ progress, selection, refs, setSettings: settings.setSettings })
+  const sourceActions = useSourceActions({ isHls: sources.kind === 'hls', selection, progress, refs })
+  const settingsActions = useSettingsActions({ progress, refs, setSettings: settings.setSettings })
   useRefreshTimer({ base: selection.base, onRefresh: props.onRefresh, showDrive: sources.showDrive, error: progress.error, renew: renewal.renew })
   usePinnedManifestPing({ base: selection.base, pinned: sources.pinned })
-  const { processing } = useManifestPolling({
-    base: selection.base, error: progress.error, resolvedHls: assets.resolvedHls, choice: selection.choice,
-    effective: sources.effective, showDrive: sources.showDrive, directSource: sources.directSource, progress, selection,
-  })
   return {
     props, settings, captions, refs, progress, events, selection, assets, sources, renewal, failures,
-    sourceActions, settingsActions, processing,
+    sourceActions, settingsActions,
   }
 }
 export type VideoPlayerSession = ReturnType<typeof useVideoPlayerSession>

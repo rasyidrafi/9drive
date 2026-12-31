@@ -5,7 +5,7 @@ import { hashToken } from '../../utils/crypto.js'
 import { HttpError } from '../../utils/http-error.js'
 import { redirectToStorage } from '../files/signed-file.js'
 import { getThumbnail } from '../media/delivery.js'
-import { deliverMedia } from '../renditions/delivery.js'
+import { assertInlinePlaybackReady, deliverMedia } from '../renditions/delivery.js'
 
 export const publicRouter = Router()
 
@@ -46,5 +46,6 @@ publicRouter.get('/files/:token/preview/*asset', async (req, res) => {
 publicRouter.get('/files/:token/preview', async (req, res) => {
   res.set('Cache-Control', 'private, no-store')
   const file = await findSharedFile(String(req.params.token))
+  await assertInlinePlaybackReady(file)
   return await redirectToStorage(file, { res, disposition: 'inline' })
 })

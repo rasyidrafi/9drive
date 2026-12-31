@@ -1,12 +1,12 @@
 import { sourceHeader } from './source-header.js'
 import { AudioQualityError } from '../compression/validate-audio.js'
 import { workerCapacityCode } from '../workers/capacity.js'
-import { validate, VideoQualityError } from '../compression/validate.js'
+import { validate } from '../compression/validate.js'
 import { isFailureCode, type CompressionFailureCode, type DownloadInputOptions, type FailOptions, type OpenOutputOptions, type PutOutputOptions, type SkipOptions, type UploadOutputOptions } from './client-protocol.js'
 import { bestEffort, localAsset } from './normalize.js'
 import { supportsCompression } from '../compression/capabilities.js'
 import type { SkipDetail } from '../compression/skip.js'
-import { acceptsOutput, type OutputMime, maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { acceptsOutput, type OutputMime, maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, acceptsOutputSize } from '../compression/policy.js'
 import { acquireHostSlot, type HostSlotRelease } from '../workers/host-budget.js'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -179,7 +179,7 @@ async function declareOutput(output: string, { job, mimeType, signal }: JobRun &
   if (!info.isFile() || info.size <= BigInt(0) || info.size > MAX_OUTPUT_SIZE) {
     throw new CompressionWorkerError('INVALID_OUTPUT')
   }
-  if (!savesEnough(BigInt(job.sizeBytes), info.size)) return null
+  if (!acceptsOutputSize({ task: job.task, input: BigInt(job.sizeBytes), output: info.size })) return null
   const sha256 = await hashFile(output, { expectedSize: info.size, signal })
   return { sizeBytes: info.size.toString(), mimeType, sha256 }
 }
@@ -217,9 +217,9 @@ async function hasIncompleteGif(path: string, signal: AbortSignal): Promise<bool
 }
 
 type EngineContext = EncodeJob & { input: string; output: string }
-async function insufficientOutput(output: string, sizeBytes: string): Promise<boolean> {
+async function oversizedOutput(output: string, { task, sizeBytes }: CompressionJob): Promise<boolean> {
   const info = await lstat(output, { bigint: true })
-  return info.isFile() && info.size > BigInt(0) && !savesEnough(BigInt(sizeBytes), info.size)
+  return info.isFile() && info.size > BigInt(0) && !acceptsOutputSize({ task: task, input: BigInt(sizeBytes), output: info.size })
 }
 
 async function runEngine(context: EngineContext) {
@@ -235,30 +235,22 @@ async function runEngine(context: EngineContext) {
     return { result: 'unsupported' as const, detail: 'DECODE_FAILED' as const, repaired: false }
   }
   let result = await engine(input, engineOptions)
-  if (result !== 'unsupported' && result !== 'insufficient' && await insufficientOutput(output, job.sizeBytes)) result = 'insufficient'
+  if (result !== 'unsupported' && result !== 'insufficient' && await oversizedOutput(output, job)) result = 'insufficient'
   return { result, detail, repaired: repair.inline }
 }
 
 type EngineAttempt = Awaited<ReturnType<typeof runEngine>>
 
-type AttemptContext = EncodeJob & { input: string; output: string; attempt: EngineAttempt; higherQuality?: boolean }
+type AttemptContext = EncodeJob & { input: string; output: string; attempt: EngineAttempt; audioRetried?: boolean }
 
-async function retryQuality(client: CompressionWorkerClientLike, context: AttemptContext & { audioRetry?: boolean }) {
+async function retryAudio(client: CompressionWorkerClientLike, context: AttemptContext) {
   const { attempt, output, signal, report } = context
   await rm(output, { force: true })
   report.begin({ name: 'encoding' })
-  const engine = context.audioRetry ? bestEffort('video', { encoder: 'libx264', preset: 'veryfast', crf: 26, threads: 2, preserveAac: true }) : context.engine
-  const retry = await engine(context.input, { output, signal, higherQuality: !context.audioRetry,
+  const engine = bestEffort('video', { encoder: 'libx264', preset: 'veryfast', crf: 26, threads: 2, preserveAac: true })
+  const retry = await engine(context.input, { output, signal,
     onProgress: value => { report.latest = value }, onSkip: code => { attempt.detail = code } })
-  return await finishAttempt(client, { ...context, higherQuality: true, attempt: { ...attempt, result: retry } })
-}
-
-async function retryRejected(client: CompressionWorkerClientLike, { context, verification }: {
-  context: AttemptContext; verification: { validationError: unknown }
-}) {
-  if (verification.validationError instanceof AudioQualityError) return await retryQuality(client, { ...context, audioRetry: true })
-  if (verification.validationError instanceof VideoQualityError) return await retryQuality(client, context)
-  return verification
+  return await finishAttempt(client, { ...context, audioRetried: true, attempt: { ...attempt, result: retry } })
 }
 
 async function finishAttempt(client: CompressionWorkerClientLike, context: AttemptContext): Promise<{ validationError: unknown } | null> {
@@ -278,7 +270,7 @@ async function finishAttempt(client: CompressionWorkerClientLike, context: Attem
   const normalized = result !== 'encoded'
   const verification = await verifyCandidate({ job, signal, input, output, declaration, normalized })
   if ('validationError' in verification) {
-    if (normalized && !context.higherQuality) return await retryRejected(client, { context, verification })
+    if (normalized && !context.audioRetried && verification.validationError instanceof AudioQualityError) return await retryAudio(client, context)
     return verification
   }
   await publishOutput(client, { ...context, declaration, normalized, sourceDigest: verification.sourceDigest })
@@ -344,7 +336,7 @@ function failureCode(error: unknown): CompressionFailureCode {
     return isFailureCode(error.code) ? error.code : 'WORKER_FAILED'
   }
   // WHY: No wire code exists for a quality-rejected output (VIDEO_QUALITY / VALIDATION_FAILED are absent from skipDetails and the UI map); INVALID_OUTPUT is the closest renderable output-validation code.
-  if (error instanceof VideoQualityError || error instanceof AudioQualityError) return 'INVALID_OUTPUT'
+  if (error instanceof AudioQualityError) return 'INVALID_OUTPUT'
   if (error instanceof Error && error.message === 'Unsafe or unsupported compression output') return 'INVALID_OUTPUT'
   return 'WORKER_FAILED'
 }

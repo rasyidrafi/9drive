@@ -1,12 +1,11 @@
-import { verifySimilarity } from './validate-video.js'
 import { verifyConvertedAudio } from './validate-audio.js'
 import type { Asset } from './validate.js'
 import { validateSeiNals } from './validate-video-nals.js'
 import { decodeView, inspectContainer } from './validate-video-container.js'
 import { RESTRICTED_MOV_INPUT_ARGS, runProcess, webmInput } from './validate-video-process.js'
-import { maxDurationSeconds, outputFps } from './video-policy.js'
+import { maxDurationSeconds, maxVideoLongSide, maxVideoShortSide, outputFps } from './video-policy.js'
 import { unsafe } from './validate-io.js'
-import { input, maxReport, movie, readMovie, streams, videoFilters, type Movie, type Track } from './movie-source.js'
+import { input, maxReport, movie, readMovie, streams, type Movie, type Track } from './movie-source.js'
 
 const durationTolerance = 0.15
 
@@ -15,6 +14,14 @@ function checkTiming(original: Movie, candidate: Movie) {
   if (!(duration > 0) || rate > outputFps || duration > maxDurationSeconds + durationTolerance) unsafe()
   if (original.duration > 0 && Math.abs(original.duration - duration) > durationTolerance) unsafe()
   checkFrames(original, candidate)
+}
+
+function checkDimensions({ video: source }: Movie, { video: output }: Movie) {
+  const long = Math.max(output.width, output.height)
+  const short = Math.min(output.width, output.height)
+  // WHY: A display rotation can swap the coded width and height.
+  if (long > Math.min(maxVideoLongSide, Math.max(source.width, source.height)) ||
+    short > Math.min(maxVideoShortSide, Math.min(source.width, source.height))) unsafe()
 }
 
 function checkFrames(original: Movie, candidate: Movie) {
@@ -59,11 +66,10 @@ export async function verifyMovie(options: MovieValidation) {
   const view = await decodeView(source, signal)
   const original = await movie(view, signal)
   checkTiming(original, candidate)
+  checkDimensions(original, candidate)
   if (Boolean(original.audio) !== Boolean(candidate.audio)) unsafe()
   if (original.audio) {
     await verifyConvertedAudio({ asset: view, hash: original.hash, args: input, track: original.audio.index },
       { asset: output, hash: expectedHash, signal })
   }
-  await verifySimilarity({ source: view, output, signal, sourceArgs: input, sourceHash: original.hash,
-    filters: `[0:${original.video.index}]${videoFilters(original.rate)},`, outputHash: expectedHash, frames: Number(candidate.video.nb_read_frames) })
 }

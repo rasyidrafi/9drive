@@ -8,7 +8,7 @@ import { SharedVideoPlayer } from '@/components/drive/SharedVideoPlayer'
 import { Button } from '@/components/ui/button'
 import { API_URL, apiFetch, formatBytes, formatDate } from '@/lib/api'
 import { getPreviewKind, officeViewerUrl } from '@/lib/preview'
-import { useInitialVideoSources, useMediaManifest, type MediaManifest } from '@/lib/media-manifest'
+import { useVideoManifest, useMediaManifest, type MediaManifest } from '@/lib/media-manifest'
 import { constrainPan } from '@/lib/media-viewer'
 import { useDriveListing } from '@/lib/use-drive-listing'
 import { ResourceState } from '@/components/drive/ResourceUI'
@@ -143,13 +143,11 @@ function PublicImage({ file, previewUrl }: { file: PublicFile; previewUrl: strin
 }
 
 function PublicVideo({ file, previewUrl }: { file: PublicFile; previewUrl: string }) {
-  const manifest = useMediaManifest(previewUrl)
+  const { manifest, retry } = useVideoManifest(previewUrl)
   const sources = manifest as Partial<MediaManifest>
-  const initial = useInitialVideoSources(previewUrl, manifest)
   return <div className="folio-public-media">
-    {initial ? <SharedVideoPlayer src={previewUrl} title={file.name} hls={initial.hls} directUrl={initial.remux} poster={sources.poster} storyboard={sources.storyboard} />
-      : (sources.poster ?? '') !== '' ? <img src={sources.poster} alt="" referrerPolicy="no-referrer" />
-        : <div className="folio-public-loading"><Skeleton variant="preview" label="Loading video…" /></div>}
+    <SharedVideoPlayer src={previewUrl} title={file.name} hls={sources.hls} remux={sources.remux} manifestState={manifest.state}
+      onRetryPreview={retry} safeOriginal={sources.safeOriginal} qualities={sources.qualities} poster={sources.poster} storyboard={sources.storyboard} />
   </div>
 }
 

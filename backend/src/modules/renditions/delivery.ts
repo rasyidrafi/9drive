@@ -11,6 +11,7 @@ import { discardStaleRendition, refreshPlaybackPin } from './cleanup.js'
 import {
   artifactDirectory,
   manualFrameKind,
+  publishedVideoPlayback,
   renditionRoot,
   renditionVersion,
   requestRendition,
@@ -91,13 +92,18 @@ async function currentManualPoster(file: File) {
     : `manual-poster-${thumbnailVersion(file)}.webp`
 }
 
+async function playbackAssets(file: File, { rendition, manual, refresh }: {
+  rendition: Awaited<ReturnType<typeof requestRendition>>; manual?: string; refresh?: RefreshPreview
+}) {
+  if ((rendition.hls ?? '') !== '' || (rendition.remux ?? '') !== '') await refreshPlaybackPin(file).catch(() => undefined)
+  if (refresh && (manual ?? rendition.poster ?? rendition.playback) !== undefined) return await privatePlayback(file, { rendition, refresh })
+}
+
 async function sendManifest(file: File, { res, refresh }: { res: Response; refresh?: RefreshPreview }) {
   const rendition = await requestRendition(file)
-  const { state, image, poster, remux, hls, storyboard } = rendition
-  if ((hls ?? '') !== '' || (remux ?? '') !== '')
-    await refreshPlaybackPin(file).catch(() => undefined)
+  const { state, image, poster, remux, hls, storyboard, safeOriginal } = rendition
   const manual = await currentManualPoster(file)
-  const assets = refresh && (manual ?? poster ?? rendition.playback) !== undefined ? await privatePlayback(file, { rendition, refresh }) : undefined
+  const assets = await playbackAssets(file, { rendition, manual, refresh })
   // WHY: Bypass Express's conditional 304 handling. Never return internal object keys or job IDs.
   const body = Buffer.from(
     JSON.stringify({
@@ -107,10 +113,18 @@ async function sendManifest(file: File, { res, refresh }: { res: Response; refre
       remux,
       hls,
       storyboard,
+      safeOriginal,
+      qualities: rendition.playback?.variants?.map(variant => variant.height),
       ...assets,
     }),
   )
   return res.type('application/json').set('Content-Length', String(body.length)).end(body)
+}
+
+export async function assertInlinePlaybackReady(file: File) {
+  if (file.mimeType.startsWith('video/') && !await publishedVideoPlayback(file)) {
+    throw new HttpError(HTTP.CONFLICT, 'VIDEO_PREVIEW_NOT_READY', 'Video preview is not ready.')
+  }
 }
 
 export async function deliverMedia(

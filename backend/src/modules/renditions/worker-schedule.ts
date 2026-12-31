@@ -16,7 +16,8 @@ import type { JobCandidate, WorkerLock } from './worker-types.js'
 
 type RecoveryOptions = { kind: RenditionKind; owns?: () => Promise<boolean> }
 
-const MAX_CANDIDATE_SCORE = 4
+const FOREGROUND_CANDIDATE_SCORE = 4
+const MAX_BACKGROUND_SCORE = FOREGROUND_CANDIDATE_SCORE - 1
 const CANDIDATE_AGING_INTERVAL_MS = 60_000
 
 async function recoverRunningEntry(
@@ -79,8 +80,8 @@ async function loadCandidate(options: {
 function compareCandidates(first: JobCandidate, second: JobCandidate): number {
   const now = Date.now()
   const score = (candidate: JobCandidate) => candidate.foreground
-    ? MAX_CANDIDATE_SCORE
-    : Math.min(MAX_CANDIDATE_SCORE, Math.floor(Math.max(0, now - candidate.job.createdAt) / CANDIDATE_AGING_INTERVAL_MS))
+    ? FOREGROUND_CANDIDATE_SCORE
+    : Math.min(candidate.job.kind === 'video' ? MAX_BACKGROUND_SCORE : FOREGROUND_CANDIDATE_SCORE, Math.floor(Math.max(0, now - candidate.job.createdAt) / CANDIDATE_AGING_INTERVAL_MS))
   const difference = score(second) - score(first)
   if (difference !== 0) return difference
   return first.job.createdAt - second.job.createdAt

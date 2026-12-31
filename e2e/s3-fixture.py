@@ -5,7 +5,11 @@ app = create_backend_app('s3')
 
 
 @app.after_request
-def cors(response):
+def storage_headers(response):
+    # Moto does not apply S3's signed GetObject Cache-Control response override.
+    if (request.method == 'GET' and response.status_code in (200, 206)
+            and request.args.get('response-cache-control') == 'private, no-store'):
+        response.headers['Cache-Control'] = 'private, no-store'
     if request.headers.get('Origin') == 'http://frontend':
         response.headers['Access-Control-Allow-Origin'] = 'http://frontend'
         response.headers['Access-Control-Allow-Methods'] = 'GET, HEAD, PUT, POST, DELETE, OPTIONS'

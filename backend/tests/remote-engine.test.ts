@@ -31,10 +31,10 @@ async function temporary(run: (directory: string) => Promise<void>): Promise<voi
   }
 }
 
-async function video(directory: string): Promise<string> {
+async function video(directory: string, size = '320x180'): Promise<string> {
   const input = path.join(directory, 'source.mp4')
   await exec('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', '-y',
-    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10:duration=1',
+    '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=10:duration=1`,
     '-c:v', 'mpeg4', '-threads:v', '1', input], { timeout: 90_000 })
   return input
 }
@@ -73,7 +73,7 @@ test.skipIf(!available)('remote video uses job tiers rather than executor tier s
   await temporary(async directory => {
     const input = path.join(directory, 'source.mp4'), outputDir = path.join(directory, 'out')
     await exec('ffmpeg', ['-hide_banner', '-nostdin', '-v', 'error', '-y',
-      '-f', 'lavfi', '-i', 'testsrc2=size=640x1080:rate=5:duration=1',
+      '-f', 'lavfi', '-i', 'testsrc2=size=900x1600:rate=5:duration=1',
       '-c:v', 'mpeg4', '-threads:v', '1', input], { timeout: 90_000 })
     const previous = process.env.RENDITION_TIERS
     process.env.RENDITION_TIERS = '1080'
@@ -126,7 +126,7 @@ test.skipIf(!available)('remote engine extracts a manual frame into flat thumbna
 
 test.skipIf(!available)('remote engine flattens HLS so every artifact is a safe top-level file', async () => {
   await temporary(async directory => {
-    const input = await video(directory)
+    const input = await video(directory, '1280x960')
     const outputDir = path.join(directory, 'out')
     const result = await execute({
       task: 'video.rendition', input, outputDir, params: {}, signal: signal(),

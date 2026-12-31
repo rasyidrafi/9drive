@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, savesEnough } from '../src/modules/compression/policy.js'
+import { maxBufferedImageBytes, maxImageInputBytes, maxVideoBytes, acceptsOutputSize } from '../src/modules/compression/policy.js'
 import { isInsufficientDiskSpace } from '../src/modules/compressor/client-protocol.js'
 import { scratchInputLimit } from '../src/modules/workers/scratch-capacity.js'
 
@@ -8,8 +8,12 @@ test('media inputs allow ten GiB while in-memory image buffers and output saving
   assert.equal(maxVideoBytes, 10n * 1024n ** 3n)
   assert.equal(maxImageInputBytes, maxVideoBytes)
   assert.equal(maxBufferedImageBytes, 64n * 1024n ** 2n)
-  assert.equal(savesEnough(maxVideoBytes, maxVideoBytes * 95n / 100n), true)
-  assert.equal(savesEnough(maxVideoBytes, maxVideoBytes), false)
+  assert.equal(acceptsOutputSize('image.compress', maxVideoBytes, maxVideoBytes * 95n / 100n), true)
+  assert.equal(acceptsOutputSize('image.compress', maxVideoBytes, maxVideoBytes), false)
+  assert.equal(acceptsOutputSize('video.compress', maxVideoBytes, maxVideoBytes - 1n), true)
+  assert.equal(acceptsOutputSize('video.compress', maxVideoBytes, maxVideoBytes), true)
+  assert.equal(acceptsOutputSize('video.compress', maxVideoBytes, maxVideoBytes + 1n), false)
+  assert.equal(acceptsOutputSize('video.compress', maxVideoBytes, 0n), false)
 })
 
 test('scratch admission reserves four copies and margin for each concurrent slot', () => {

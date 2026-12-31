@@ -1,7 +1,7 @@
 import type { SkipDetail } from '../compression/skip.js'
 import { cappedRate, decoderList, fpsFilter, outputFps, videoTimeoutMs } from '../compression/video-policy.js'
 import { mediaConfig } from '../../config/media.js'
-import { maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { maxVideoBytes, acceptsOutputSize } from '../compression/policy.js'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
@@ -295,7 +295,7 @@ async function compressRegularFile(input: VideoSource, { output, source }: { out
   try {
     await encodeVideo(input, { partial, size, original })
     const outputStat = await stat(partial, { bigint: true })
-    if (!savesEnough(source.size, outputStat.size)) return 'insufficient'
+    if (!acceptsOutputSize({ task: 'video.compress', input: source.size, output: outputStat.size })) return 'insufficient'
     const issue = await outputIssue({ path: partial, signal: input.signal }, original)
     if (issue) { input.onSkip?.(issue); return 'unsupported' }
     await assertUnchanged(input.path, source)

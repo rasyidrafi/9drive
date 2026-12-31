@@ -1,22 +1,22 @@
 import type { ReactNode, RefObject } from 'react'
 import type { PreviewAssets } from '@/lib/video-index'
+import { videoTierAspectRatio, type PlaybackTier } from '@/lib/video-quality'
+import type { ManifestResult } from '@/lib/media-manifest'
 import type Hls from 'hls.js'
 import type { ThumbnailActionHandler } from './video-thumbnail'
 
-export type Preference = 'auto' | 'bandwidth' | 'original' | 'drive'
-export type SourceChoice = 'auto' | 'player' | 'original' | 'drive'
+export type SourceChoice = 'preview' | '720' | 'original' | 'drive'
 export type SourceKind = 'hls' | 'direct' | 'proxy'
-export type Settings = { preference: Preference; volume: number; muted: boolean; rate: number }
-export type Quality = { height: number; width: number; bitrate: number | null }
-export type Snapshot = { time: number; playing: boolean; quality?: Quality }
+export type Settings = { volume: number; muted: boolean; rate: number }
+export type Snapshot = { time: number; playing: boolean }
 export type EngineProps = Omit<PreviewAssets, 'posterGrant'> & {
   navigation: ReactNode; tools: ReactNode; subtitleTools: ReactNode
   loop: boolean
   captions?: string
-  url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl?: string; saveBandwidth: boolean
+  url: string; kind: SourceKind; poster?: string; title: string; storyboard?: string; downloadUrl?: string; tier: PlaybackTier
   settings: Settings; hlsRef: RefObject<Hls | null>; nativeRef: RefObject<HTMLVideoElement | null>
   onReady: () => void; onProgress: () => void; onPause: () => void; onEnded: () => void; onSettings: () => void
-  onError: (code?: number) => void; onQualities: () => void
+  onError: (code?: number) => void; startPosition: () => number
   captureRef?: RefObject<(() => boolean) | null>
   onThumbnailAction?: ThumbnailActionHandler
   onDownloadOriginal?: () => void
@@ -26,6 +26,11 @@ export type VideoPlayerProps = PreviewAssets & {
   src: string
   downloadUrl?: string | null
   hls?: string
+  remux?: string
+  safeOriginal?: true
+  qualities?: PlaybackTier[]
+  manifestState?: ManifestResult['state']
+  onRetryPreview?: () => void
   poster?: string
   title: string
   resumeKey?: string
@@ -41,15 +46,13 @@ export type VideoPlayerProps = PreviewAssets & {
   onDownloadOriginal?: () => void
 }
 
-const defaults: Settings = { preference: 'auto', volume: 1, muted: false, rate: 1 }
-const preferences: Preference[] = ['auto', 'bandwidth', 'original', 'drive']
+const defaults: Settings = { volume: 1, muted: false, rate: 1 }
 const storagePrefix = '9drive:video:v1:'
 const playbackRateMin = 0.25
 const playbackRateMax = 4
 const resumeMinSeconds = 5
 const resumeEndRatio = 0.95
 const resumeEndMarginSeconds = 10
-const bandwidthCapHeight = 480
 
 export const recoveryPositionToleranceSeconds = 5
 export const progressSaveIntervalMs = 5_000
@@ -85,9 +88,6 @@ export function readInitialPosition(accountId?: string, resumeKey?: string): Sna
   return Number.isFinite(time) && time >= resumeMinSeconds ? { time, playing: false } : null
 }
 
-function parsePreference(value: unknown): Preference {
-  return preferences.find(preference => preference === value) ?? 'auto'
-}
 function parseVolume(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1
   return Math.min(1, Math.max(0, value))
@@ -102,7 +102,6 @@ export function readVideoSettings(accountId?: string): Settings {
   try {
     const value = JSON.parse(readStorage(settingsKey(accountId)) ?? '{}') as Partial<Settings>
     return {
-      preference: parsePreference(value.preference),
       volume: parseVolume(value.volume),
       muted: typeof value.muted === 'boolean' ? value.muted : false,
       rate: parseRate(value.rate),
@@ -116,12 +115,17 @@ export function resumePosition(time: number, duration: number): number {
   return time
 }
 
-export function bandwidthCapIndex(levels: readonly { height?: number }[]): number {
-  const known = levels.map((level, index) => ({ height: level.height ?? 0, index })).filter(level => level.height > 0)
-  if (!known.length) return -1
-  const withinCap = known.filter(level => level.height <= bandwidthCapHeight)
-  if (withinCap.length) return withinCap[withinCap.length - 1].index
-  return known.reduce((lowest, level) => level.height < lowest.height ? level : lowest).index
+export function fixedLevelIndex(levels: readonly { width: number; height: number }[], tier: PlaybackTier): number {
+  let chosen = -1, pixels = 0
+  const longAxisLimit = Math.round(tier * videoTierAspectRatio)
+  for (const [index, { width, height }] of levels.entries()) {
+    if (Math.min(width, height) > tier || Math.max(width, height) > longAxisLimit) continue
+    const area = width * height
+    if (area <= pixels) continue
+    chosen = index
+    pixels = area
+  }
+  return chosen
 }
 
 function hasOriginalPrefix(value: string, original: string): boolean {
@@ -156,44 +160,36 @@ export function resolveVideoAsset({ asset, originalSrc, currentSrc }: VideoAsset
 }
 
 type SelectSourceInput = {
-  effective: Preference | SourceChoice
+  choice: SourceChoice
   embed?: string
   hlsUrl?: string
+  remuxUrl?: string
   directSource?: string
   noDirect: boolean
+  safeOriginal: boolean
+  manifestState?: VideoPlayerProps['manifestState']
   base: string
 }
 
-type DirectActiveInput = Pick<SelectSourceInput, 'effective' | 'directSource' | 'noDirect'> & {
-  useHls: boolean
-  showDrive: boolean
+type PlaybackSource = { kind: SourceKind; currentUrl: string; pinned: boolean; blocked: boolean; showDrive: boolean }
+
+function sourceIsPlayable({ manifestState, safeOriginal, hlsUrl, remuxUrl }: SelectSourceInput): boolean {
+  const published = manifestState === undefined || manifestState === 'ready' || manifestState === 'original'
+  return published && (safeOriginal || hasText(hlsUrl) || hasText(remuxUrl))
 }
 
-function isDirectActive({ effective, directSource, noDirect, useHls, showDrive }: DirectActiveInput): boolean {
-  if (useHls || showDrive || noDirect || !hasText(directSource)) return false
-  return effective !== 'player' && effective !== 'original'
-}
-
-function sourceKindOf(useHls: boolean, useDirect: boolean): SourceKind {
-  if (useHls) return 'hls'
-  return useDirect ? 'direct' : 'proxy'
-}
-
-function sourceUrlOf(kind: SourceKind, options: Pick<SelectSourceInput, 'hlsUrl' | 'directSource' | 'base'>): string {
-  if (kind === 'hls') return options.hlsUrl ?? options.base
-  if (kind === 'direct') return options.directSource ?? options.base
-  return options.base
-}
-
-export function selectSource(options: SelectSourceInput) {
-  const showDrive = options.effective === 'drive' && hasText(options.embed)
-  const preferS3 = options.effective === 'auto' && !options.noDirect && options.directSource?.startsWith('https://')
-  const useHls = !preferS3 && hasText(options.hlsUrl) && options.effective !== 'original' && !showDrive
-  const useDirect = isDirectActive({ effective: options.effective, directSource: options.directSource, noDirect: options.noDirect, useHls, showDrive })
-  const kind = sourceKindOf(useHls, useDirect)
-  const currentUrl = sourceUrlOf(kind, options)
-  const pinned = kind === 'hls' || (kind === 'direct' && currentUrl.endsWith('/preview.mp4'))
-  return { showDrive, useHls, kind, currentUrl, pinned }
+export function selectSource(input: SelectSourceInput): PlaybackSource {
+  const { choice, embed, hlsUrl, remuxUrl, directSource, noDirect, base } = input
+  if (!sourceIsPlayable(input)) {
+    return { kind: 'proxy', currentUrl: base, pinned: false, blocked: true, showDrive: false }
+  }
+  if (choice === 'drive' && hasText(embed)) return { kind: 'proxy', currentUrl: base, pinned: false, blocked: false, showDrive: true }
+  if (choice !== 'original') {
+    if (hasText(hlsUrl)) return { kind: 'hls', currentUrl: hlsUrl, pinned: true, blocked: false, showDrive: false }
+    if (hasText(remuxUrl)) return { kind: 'direct', currentUrl: remuxUrl, pinned: true, blocked: false, showDrive: false }
+  }
+  if (!noDirect && hasText(directSource)) return { kind: 'direct', currentUrl: directSource, pinned: false, blocked: false, showDrive: false }
+  return { kind: 'proxy', currentUrl: base, pinned: false, blocked: false, showDrive: false }
 }
 
 export function shouldDisableDirectAfterRenew(options: { liveDirect?: string; directOrigin: string; fresh: string }): boolean {

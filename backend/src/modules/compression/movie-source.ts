@@ -1,6 +1,6 @@
 import type { Asset } from './validate.js'
 import { runProcess } from './validate-video-process.js'
-import { averageRate, decoderList, fpsFilter, maxDurationSeconds, outputFps, videoFrameBudget } from './video-policy.js'
+import { averageRate, decoderList, fpsFilter, maxDurationSeconds, maxVideoLongSide, maxVideoShortSide, outputFps, videoFrameBudget } from './video-policy.js'
 import { unsafe } from './validate-io.js'
 
 // WHY: Sniff media bytes, not names. No playlist, concat, device, network or file protocols.
@@ -13,7 +13,7 @@ export const maxReport = 1_048_576
 export const input = ['-fflags', '+genpts', '-v', 'error', '-max_alloc', '67108864', '-protocol_whitelist', 'pipe', '-format_whitelist', demuxers,
   '-codec_whitelist', decoders, '-max_streams', '32', '-threads', '2', '-max_pixels', '35389440', '-i', 'pipe:0']
 export const streams = 'stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,nb_read_packets,nb_read_frames:stream_disposition=attached_pic:format=duration'
-const scale = "scale=w='min(iw,if(gte(iw,ih),3840,2160))':h='min(ih,if(gte(iw,ih),2160,3840))':force_original_aspect_ratio=decrease:force_divisible_by=2"
+const scale = `scale=w='min(iw,if(gte(iw,ih),${maxVideoLongSide},${maxVideoShortSide}))':h='min(ih,if(gte(iw,ih),${maxVideoShortSide},${maxVideoLongSide}))':force_original_aspect_ratio=decrease:force_divisible_by=2`
 
 export type Track = { codec_type: string; codec_name: string; index: number; width: number; height: number; duration?: string
   avg_frame_rate: string; r_frame_rate: string; nb_read_packets?: string; nb_read_frames?: string; disposition?: { attached_pic?: number } }

@@ -3,11 +3,13 @@ export default class Hls {
   static isSupported() { return true }
   static Events = { MANIFEST_PARSED: 'manifest', LEVEL_SWITCHED: 'switch', ERROR: 'error' }
   static ErrorTypes = { NETWORK_ERROR: 'network' }
-  levels = [360, 480, 720].map(height => ({ height, width: height * 2, bitrate: height * 1000 }))
+  levels = [720, 1080].map(height => ({ height, width: Math.round(height * 16 / 9), bitrate: height * 1000 }))
   manualLevel = -1
   events = {}
   on(event, handler) { this.events[event] = handler }
-  set nextLevel(index) { this.manualLevel = index }
+  set loadLevel(index) { this.manualLevel = index }
+  startLoad(position) { this.startedAt = position }
+  set currentLevel(index) { this.manualLevel = index }
   loadSource(url) { this.url = url }
   attachMedia(video) { video.engine = this; this.events.manifest() }
   destroy() { this.destroyed = true }

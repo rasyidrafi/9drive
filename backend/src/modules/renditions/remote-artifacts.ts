@@ -156,6 +156,7 @@ export async function validateVideoResult({
   if (storyboard !== undefined) names.push(storyboard, 'storyboard.webp')
   const job = await validateVideoReceipts(directory, { names, poster, maxBytes, signal })
   const rendered = videoRendered({ state: resultState, poster, remux, hls, storyboard })
+  if (result.safeOriginal === true && hls === undefined) rendered.safeOriginal = true
   const index = publishedIndex({ result, names, job })
   if (index) rendered.playback = index
   return { rendered, names }

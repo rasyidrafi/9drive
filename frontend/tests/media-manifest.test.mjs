@@ -73,7 +73,7 @@ test('a poster published during a manifest read refreshes once under the same ca
   }
 })
 
-test('pending is bounded and missing or malformed manifests fall back to the original', async () => {
+test('a polling burst leaves a preparing video pending and missing or malformed manifests report unavailable', async () => {
   const events = []
   let calls = 0
   await pollMediaManifest({
@@ -83,7 +83,7 @@ test('pending is bounded and missing or malformed manifests fall back to the ori
     attempts: 3, fetch: async () => { calls++; return Response.json({ state: 'pending' }) }, wait: async () => {},
   })
   assert.equal(calls, 3)
-  assert.equal(events.at(-1).state, 'failed')
+  assert.equal(events.at(-1).state, 'pending')
   for (const response of [new Response(null, { status: 404 }), Response.json({ state: 'unexpected' })]) {
     const result = []
     await pollMediaManifest({
@@ -117,4 +117,14 @@ test('abort and request timeout fence late completions and clear pending work', 
     fetch: async () => new Promise(() => {}), timeoutMs: 5,
   })
   assert.equal(timed.at(-1).state, 'unavailable')
+})
+
+
+test('only exposes validated fixed video qualities and the explicit safe-original flag', async () => {
+  const results = []
+  await pollMediaManifest({ previewUrl: 'https://drive.test/preview/capability', signal: new AbortController().signal,
+    fetch: async () => Response.json({ state: 'ready', hls: 'master.m3u8', qualities: [720, 1080, 2160, '720', 720], safeOriginal: 'true' }),
+    onUpdate: result => results.push(result) })
+  assert.deepEqual(results[0].qualities, [720, 1080])
+  assert.equal(results[0].safeOriginal, undefined)
 })

@@ -37,7 +37,7 @@ test('video configuration validates encoder-specific limits and constructs encod
   for (const env of [
     { VIDEO_ENCODER: 'vp9_nvenc' }, { VIDEO_PRESET: '14' }, { VIDEO_ENCODER: 'libaom-av1', VIDEO_PRESET: '9' },
     { VIDEO_ENCODER: 'av1_nvenc', VIDEO_PRESET: '7' }, { VIDEO_ENCODER: 'av1_nvenc', VIDEO_CRF: '52' },
-    { VIDEO_CRF: '-1' }, { VIDEO_CRF: '64' }, { VIDEO_THREADS: '0' }, { VIDEO_THREADS: '65' }, { VIDEO_THREADS: '1.5' },
+    { VIDEO_CRF: '-1' }, { VIDEO_ENCODER: 'libx264', VIDEO_CRF: '0' }, { VIDEO_CRF: '64' }, { VIDEO_THREADS: '0' }, { VIDEO_THREADS: '65' }, { VIDEO_THREADS: '1.5' },
   ]) assert.throws(() => videoSettings(env), /Invalid VIDEO_/)
 })
 

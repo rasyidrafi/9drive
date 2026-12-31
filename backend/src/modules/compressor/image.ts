@@ -1,6 +1,6 @@
 import { mediaConfig } from '../../config/media.js'
 import { encodeHeif } from './heif.js'
-import { maxBufferedImageBytes, savesEnough } from '../compression/policy.js'
+import { maxBufferedImageBytes, acceptsOutputSize } from '../compression/policy.js'
 import { fork } from 'node:child_process'
 import { mkdtemp, realpath, rename, rm, stat } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
@@ -110,7 +110,7 @@ async function assertUnchanged(input: string, source: BigIntStats): Promise<void
 async function worthwhileImage(path: string, size: bigint) {
   const encoded = await stat(path, { bigint: true })
   if (!encoded.isFile() || encoded.size <= BigInt(0)) throw new Error('Image processor produced no output')
-  return savesEnough(size, encoded.size)
+  return acceptsOutputSize({ task: 'image.compress', input: size, output: encoded.size })
 }
 
 export async function compressImage(input: string, { output, signal, onSkip }: CompressionEngineOptions): Promise<CompressionEngineResult> {

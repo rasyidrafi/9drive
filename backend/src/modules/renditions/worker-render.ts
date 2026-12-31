@@ -1,3 +1,4 @@
+import { VIDEO_PLAYBACK_POLICY } from '../media/video-rate.js'
 import { sourceVersion } from '../media/version.js'
 import { isPreviewPending } from '../verification/restrictions.js'
 import { mediaConfig } from '../../config/media.js'
@@ -26,6 +27,8 @@ function remoteParams(ctx: JobExecutionContext, source: SourceFile): Record<stri
     renditionVersion: ctx.job.version,
   }
   if (ctx.job.kind === 'video') {
+    params.ratePolicy = VIDEO_PLAYBACK_POLICY
+    params.compressed = source.compressedVersion === sourceVersion(source)
     params.storyboard = mediaConfig.storyboard
     if (mediaConfig.tiers !== undefined) params.tiers = mediaConfig.tiers
   }

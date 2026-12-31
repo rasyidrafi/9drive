@@ -5,19 +5,17 @@ import { mkdir, open, rename, rm, stat, utimes, writeFile } from 'node:fs/promis
 import path from 'node:path'
 import type { File } from '@prisma/client'
 import { imageFormats, renditionVideoFormats } from '../media/profile.js'
+import { VIDEO_PLAYBACK_POLICY } from '../media/video-rate.js'
 import { sourceVersion } from '../media/version.js'
 import type { PlaybackIndex } from './playback-index.js'
 import { loadJob, readJson, readManifest, renditionVersionPattern } from './queue-records.js'
 
 export { loadJob, readJson, readManifest }
 
-/* DESIGN: Keep the existing default storage key. New encoding settings affect only
- * new renders, not the stable publication slot for this owner and source. */
 const renditionOutputIdentity = 'preview-1'
-const videoOutputIdentity = ['720,1080', false] as const
 export type RenditionKind = 'image' | 'video'
-export type Rendition = { state: 'pending' | 'ready' | 'original' | 'failed'; image?: string; poster?: string; storyboard?: string; hls?: string; remux?: string; playback?: PlaybackIndex }
-export type OutputNames = Pick<Rendition, 'image' | 'poster' | 'storyboard' | 'hls' | 'remux' | 'playback'>
+export type Rendition = { state: 'pending' | 'ready' | 'original' | 'failed'; image?: string; poster?: string; storyboard?: string; hls?: string; remux?: string; playback?: PlaybackIndex; safeOriginal?: true }
+export type OutputNames = Pick<Rendition, 'image' | 'poster' | 'storyboard' | 'hls' | 'remux' | 'playback' | 'safeOriginal'>
 export type Manifest = OutputNames & {
   version: string; state: 'ready' | 'original'; bytes: number; publishedAt: number
   account: string; queueMs: number; renderMs: number
@@ -58,8 +56,9 @@ export function manualFrameKind(file: Pick<File, 'mimeType'>): ManualFrameKind |
   return isAnimatedImageMime(file.mimeType) ? 'animated-image' : undefined
 }
 
+// WHY: Keep image keys stable while retiring video manifests built with the old playback policy.
 export function renditionVersion(file: File): string {
-  const video = renditionKind(file) === 'video' ? videoOutputIdentity : null
+  const video = renditionKind(file) === 'video' ? VIDEO_PLAYBACK_POLICY : null
   return createHash('sha256').update(JSON.stringify(['rendition', sourceVersion(file), renditionOutputIdentity, video])).digest('hex')
 }
 
@@ -195,8 +194,17 @@ async function publishJob(file: File, placement: JobPlacement): Promise<Renditio
   }
 }
 
-function manifestRendition({ state, image, poster, storyboard, hls, remux, playback }: Manifest): Rendition {
-  return { state, image, poster, storyboard, hls, remux, ...(playback && { playback }) }
+function manifestRendition({ state, image, poster, storyboard, hls, remux, playback, safeOriginal }: Manifest): Rendition {
+  return { state, image, poster, storyboard, hls, remux, ...(playback && { playback }), ...(safeOriginal && { safeOriginal }) }
+}
+
+// WHY: Reading an inline Original must not create or promote a Preview job.
+export async function publishedVideoPlayback(file: File): Promise<boolean> {
+  const root = renditionRoot()
+  if (root === undefined || renditionKind(file) !== 'video') return false
+  const version = renditionVersion(file)
+  const manifest = await readManifest(path.join(root, 'artifacts', version), version)
+  return manifest?.safeOriginal === true || (manifest?.state === 'ready' && ((manifest.remux ?? manifest.hls ?? '') !== ''))
 }
 
 async function getOrQueue(file: File, placement: JobPlacement): Promise<Rendition> {

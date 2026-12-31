@@ -15,15 +15,15 @@ test('video budget covers four hours and two four-second tiers', () => {
 })
 
 test('preflight estimates tier-dependent bytes and checks remux file and total bounds', () => {
-  const limits = { files: 100, fileBytes: 1000, totalBytes: 3_000_000 }
+  const limits = { files: 100, fileBytes: 1000, totalBytes: 1_500_000 }
   const base = { duration: 4, tiers: [720], remuxBytes: 1000, storyboard: false, limits }
   assert.doesNotThrow(() => preflightVideoOutput(base))
   assert.throws(() => preflightVideoOutput({ ...base, remuxBytes: 1001 }), /budget/)
   assert.throws(() => preflightVideoOutput({ ...base, tiers: [720, 1080] }), /budget/)
 })
 
-test('preflight uses the encoding ladder for 480p and interpolated fallback tiers', () => {
-  for (const [height, bitrate] of [[480, 1_200_000], [478, 796_667]] as const) {
+test('preflight uses the capped 720p and 1080p video rates plus audio', () => {
+  for (const [height, bitrate] of [[720, 1_550_000], [1080, 2_400_000]] as const) {
     const bytes = Math.ceil(4 * (bitrate + 128_000) / 8)
     const options = { duration: 4, tiers: [height], remuxBytes: 0, storyboard: false,
       limits: { files: 100, fileBytes: 1000, totalBytes: bytes } }

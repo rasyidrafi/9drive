@@ -30,6 +30,7 @@ export async function stagePrepared(
     queueMs: ctx.job.updatedAt - ctx.job.createdAt,
     renderMs: publishedAt - ctx.job.updatedAt,
     ...outputs,
+    ...(prepared.rendered.safeOriginal && { safeOriginal: true }),
   }
   await writeJsonAtomic(path.join(ctx.output, '.manifest.json'), manifest)
   if (!(await readManifest(ctx.output, ctx.job.version)))

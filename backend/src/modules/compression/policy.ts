@@ -32,8 +32,14 @@ export const reviewPeriod = reviewDays * dayMs
 const percentageScale = 100n
 const maxOutputPercentage = 95n
 const emptyBytes = 0n
-export function savesEnough(input: bigint, output: bigint) {
-  return output > emptyBytes && output * percentageScale <= input * maxOutputPercentage
+export function maxCompressionOutputBytes(task: string, input: bigint) {
+  if (task === 'video.compress') return input
+  if (task === 'image.compress') return input * maxOutputPercentage / percentageScale
+  return emptyBytes
+}
+
+export function acceptsOutputSize({ task, input, output }: { task: string; input: bigint; output: bigint }) {
+  return output > emptyBytes && output <= maxCompressionOutputBytes(task, input)
 }
 
 const maxFileNameCodePoints = 255

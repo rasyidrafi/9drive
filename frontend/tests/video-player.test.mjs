@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
 
-let dom, vite, createElement, act, createRoot, VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, bandwidthCapIndex
+let dom, vite, createElement, act, createRoot, VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, fixedLevelIndex
 let root, container
 const delay = () => new Promise(resolve => setTimeout(resolve, 10))
 const srcAlias = { find: '@', replacement: fileURLToPath(new URL('../src', import.meta.url)) }
@@ -27,7 +27,7 @@ beforeAll(async () => {
     resolve: { alias: [srcAlias, { find: /^hls\.js$/, replacement: mock }, { find: /^@videojs\/react\/video$/, replacement: fileURLToPath(new URL('./fixtures/videojs.mock.tsx', import.meta.url)) }] },
     server: { middlewareMode: true, hmr: false, ws: false, watch: null }, optimizeDeps: { noDiscovery: true },
   })
-  ;({ default: VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, bandwidthCapIndex } =
+  ;({ default: VideoPlayer, resolveVideoAsset, googlePreviewUrl, resumePosition, readVideoSettings, fixedLevelIndex } =
     await vite.ssrLoadModule('/src/components/drive/VideoPlayer.tsx'))
 })
 afterEach(async () => {
@@ -132,10 +132,11 @@ test('validates the Google embed host and path and resets near-complete playback
   assert.equal(resumePosition(100, Infinity), 0)
 })
 
-test('bandwidth-saving caps ABR at the highest available tier up to 480p', () => {
-  assert.equal(bandwidthCapIndex([{ height: 360 }, { height: 480 }, { height: 720 }]), 1)
-  assert.equal(bandwidthCapIndex([{ height: 720 }, { height: 1080 }]), 0)
-  assert.equal(bandwidthCapIndex([{ height: 0 }]), -1)
+test('selects fixed portrait and landscape levels without exceeding the requested box', () => {
+  const levels = [{ width: 720, height: 1280 }, { width: 1080, height: 1920 }, { width: 2160, height: 3840 }]
+  assert.equal(fixedLevelIndex(levels, 1080), 1)
+  assert.equal(fixedLevelIndex(levels, 720), 0)
+  assert.equal(fixedLevelIndex([{ width: 1920, height: 1080 }], 720), -1)
 })
 
 test('initial timestamp waits for video metadata and pauses without a detection', async () => {
@@ -408,7 +409,7 @@ test('falls back after seeks and stale frame callbacks, including CORS-tainted v
 test('never exposes thumbnail actions on the external Google player', async () => {
   const calls = []
   await render({ src: '/preview/movie', title: 'Movie.mp4', driveUrl: 'https://drive.google.com/file/d/abc/preview', onThumbnailAction: (...args) => calls.push(args) })
-  await select('Source', 'drive')
+  await select('Quality', 'drive')
   assert.ok(container.querySelector('iframe'))
   assert.equal(thumbnailButtons(container).length, 0)
   assert.ok(container.querySelector('.media-context-menu-content') === null)
@@ -431,7 +432,7 @@ test('loop toggles native repeat without restarting playback and survives source
   await toggle()
   assert.ok(video() === original)
   assert.equal(video().loop, true)
-  await select('Source', 'original')
+  await select('Quality', 'original')
   assert.equal(video().loop, true)
   await toggle()
   assert.equal(video().loop, false)
@@ -449,12 +450,14 @@ test('uses the HLS engine even when native HLS is advertised', async () => {
 
 test('renews HLS and restores time, playing state and selected quality', async () => {
   let requests = 0
-  await render({ src: '/preview/old', hls: '/preview/old/hls/master.m3u8', poster: '/preview/old/poster.webp', storyboard: 'frames.vtt', title: 'Movie.mp4', onRefresh: async () => { requests++; return '/preview/new' } })
+  await render({ src: '/preview/old', hls: '/preview/old/hls/master.m3u8', poster: '/preview/old/poster.webp', storyboard: 'frames.vtt', qualities: [720, 1080], title: 'Movie.mp4', onRefresh: async () => { requests++; return '/preview/new' } })
   const old = video().engine
   position(143, false)
-  const quality = container.querySelector('select[aria-label="Video quality"]')
-  quality.value = '1'
-  await act(async () => quality.dispatchEvent(new window.Event('change', { bubbles: true })))
+  assert.equal(old.manualLevel, 1)
+  await select('Quality', '720')
+  assert.ok(video().engine === old)
+  assert.equal(video().engine.manualLevel, 0)
+  assert.equal(video().currentTime, 143)
   await fail()
   assert.ok(old.destroyed)
   assert.equal(requests, 1)
@@ -464,11 +467,13 @@ test('renews HLS and restores time, playing state and selected quality', async (
   await ready()
   assert.equal(video().currentTime, 143)
   assert.equal(video().playCount, 1)
-  assert.equal(video().engine.manualLevel, 1)
-  // An immediate second failure falls back to the proxy instead of refreshing forever.
+  assert.equal(video().engine.manualLevel, 0)
+  assert.equal(video().engine.startedAt, 143)
+  // An immediate second failure must not silently load an original.
   await fail()
   assert.equal(requests, 1)
-  assert.equal(source(), '/preview/new')
+  assert.equal(source(), '/preview/new/hls/master.m3u8')
+  assert.match(container.querySelector('[role=alert]').textContent, /Retry/)
 })
 
 test('renews a rejected preview once when the browser reports an unsupported source', async () => {
@@ -481,13 +486,34 @@ test('renews a rejected preview once when the browser reports an unsupported sou
   assert.match(container.querySelector('[role=alert]').textContent, /Retry/)
 })
 
-test('automatic playback tries signed S3 first, then HLS, then the authenticated original', async () => {
-  await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', hls: '/preview/old/hls/master.m3u8', title: 'a.mp4' })
-  assert.equal(source(), 'https://s3.test/signed')
-  await fail()
+test('uses fixed 1080p instead of a signed original; Original preserves playback position', async () => {
+  await render({ src: '/preview/old', directUrl: 'https://s3.test/signed', hls: '/preview/old/hls/master.m3u8', qualities: [720, 1080], title: 'a.mp4' })
   assert.equal(source(), '/preview/old/hls/master.m3u8')
-  await fail()
-  assert.equal(source(), '/preview/old')
+  assert.equal(video().engine.manualLevel, 1)
+  assert.deepEqual([...container.querySelector('select[aria-label="Video quality"]').options].map(option => option.textContent), ['1080p', '720p', 'Original'])
+  position(599.75, false)
+  await select('Quality', 'original')
+  assert.equal(source(), 'https://s3.test/signed')
+  position(0)
+  await ready()
+  assert.equal(video().currentTime, 599.75)
+  assert.equal(video().playCount, 1)
+})
+
+test('pending and failed previews hide playback controls even with a known signed original', async () => {
+  const props = { src: '/preview/old', directUrl: 'https://s3.test/signed', title: 'a.mp4' }
+  await render({ ...props, manifestState: 'pending' })
+  assert.ok(video() === null)
+  assert.match(document.body.textContent, /Video is preparing/)
+  assert.ok(document.querySelector('[aria-label="Video quality"]') === null)
+  await rerender({ ...props, manifestState: 'failed', hls: 'stale.m3u8', safeOriginal: true })
+  assert.ok(video() === null)
+  assert.match(document.body.textContent, /Video preparation failed/)
+  assert.ok(document.querySelector('[aria-label="Video quality"]') === null)
+  await rerender({ ...props, manifestState: 'ready', remux: 'preview.mp4' })
+  assert.equal(source(), '/preview/old/preview.mp4')
+  await select('Quality', 'original')
+  assert.equal(source(), 'https://s3.test/signed')
 })
 
 test('falls back from direct delivery to the proxy and handles a denied renewal', async () => {
@@ -506,7 +532,7 @@ test('falls back from direct delivery to the proxy and handles a denied renewal'
 })
 
 test('rebases a capability-backed remux on renewal and preserves a paused position on prop updates', async () => {
-  const props = { src: '/preview/old', directUrl: '/preview/old/media/remux.mp4', title: 'a.mp4', accountId: 'alice', resumeKey: 'file:v1' }
+  const props = { src: '/preview/old', remux: '/preview/old/media/remux.mp4', title: 'a.mp4', accountId: 'alice', resumeKey: 'file:v1' }
   await render(props)
   position(42)
   await rerender({ ...props, src: '/preview/new' })
@@ -549,7 +575,7 @@ test('switches sources, isolates keyboard shortcuts, and offers manual Drive rec
   document.removeEventListener('keydown', onKey)
   assert.equal(bubbled, 0)
   position(65)
-  await select('Source', 'drive')
+  await select('Quality', 'drive')
   const driveFrame = container.querySelector('iframe')
   assert.equal(driveFrame.src, 'https://drive.google.com/file/d/abc/preview')
   assert.equal(driveFrame.getAttribute('sandbox'), 'allow-scripts allow-same-origin')
@@ -557,11 +583,9 @@ test('switches sources, isolates keyboard shortcuts, and offers manual Drive rec
   await ready()
   assert.equal(video().currentTime, 65)
   assert.equal(video().playCount, undefined)
-  await select('Preference', 'original')
+  await select('Quality', 'original')
   assert.equal(source(), '/preview/a')
-  assert.equal(readVideoSettings('alice').preference, 'original')
-  await select('Preference', 'bandwidth')
-  assert.equal(video().engine.autoLevelCapping, 1)
+  assert.ok(!('preference' in readVideoSettings('alice')))
 
 })
 
@@ -588,7 +612,7 @@ test('browser controls keep HLS playback when the enhanced controls fail', async
     await act(async () => container.querySelector('.folio-video-loop').click())
     assert.equal(video.loop, true)
     await fail()
-    assert.equal(source(), '/preview/a')
+    assert.equal(source(), '/preview/a/hls/master.m3u8')
     assert.ok(container.querySelector('video').controls)
   } finally { console.error = originalError; window.__failSkin = false }
 })
@@ -619,7 +643,7 @@ test('cancels frame observation when the player source is replaced', async () =>
     const oldVideo = video()
     position(5, false)
     const pending = frames.requests.find(item => item.video === oldVideo)
-    await select('Source', 'original')
+    await select('Quality', 'original')
     assert.ok(video() !== oldVideo)
     assert.equal(pending.cancelled, true)
     // A late callback from the retired element must not overwrite the new position.

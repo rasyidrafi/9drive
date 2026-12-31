@@ -4,7 +4,8 @@ import { type AuthRequest, authenticatedUser } from '../../middleware/auth.middl
 import { HTTP } from '../../utils/http-status.js'
 import { assertThumbnailVersion } from '../media/delivery.js'
 import { directPlaybackUrl } from '../renditions/direct.js'
-import { deliverMedia, deliverMedium } from '../renditions/delivery.js'
+import { assertInlinePlaybackReady, deliverMedia, deliverMedium } from '../renditions/delivery.js'
+import { publishedVideoPlayback } from '../renditions/queue.js'
 import { issueOriginalAttachment, issuePreview, resolveOriginalAttachment, resolvePreview } from '../renditions/session.js'
 import { redirectToStorage } from './signed-file.js'
 
@@ -14,6 +15,7 @@ const privateNoStore = 'private, no-store'
 export async function redirectPreview(req: Request, res: Response) {
   res.set(cacheControl, privateNoStore)
   const file = await resolvePreview(String(req.params.token))
+  await assertInlinePlaybackReady(file)
   return await redirectToStorage(file, { res, disposition: 'inline' })
 }
 
@@ -59,7 +61,8 @@ export async function createPreviewToken(req: AuthRequest, res: Response) {
   const restricted = file.pendingSha256 !== null
   const preview = issuePreview(file, user.sessionId)
   const video = file.mimeType.startsWith('video/')
-  const directUrl = !restricted && video && file.provider === 's3' ? await directPlaybackUrl(file) : undefined
+  const directUrl = !restricted && video && file.provider === 's3' && await publishedVideoPlayback(file)
+    ? await directPlaybackUrl(file) : undefined
   return res
     .status(HTTP.CREATED)
     .set(cacheControl, 'no-store')

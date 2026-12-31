@@ -18,7 +18,7 @@ export const BITS_PER_BYTE = 8
 type Fields = Record<string, unknown>
 export type Source = {
   video: Fields; audio?: Fields; duration: number; width: number; height: number
-  bitrate: number; fps: number; mp4: boolean; compatible: boolean
+  bitrate: number; rotation: number; fps: number; mp4: boolean; compatible: boolean
 }
 
 function abortError(signal: AbortSignal): Error {
@@ -138,13 +138,13 @@ const QUARTER_TURN = 90
 const HALF_TURN = 180
 const FULL_TURN = 360
 const ROTATION_TOLERANCE_DEGREES = 0.01
-function swapsAxes(video: Fields): boolean {
+function displayRotation(video: Fields): number {
   const side: unknown[] = Array.isArray(video.side_data_list) ? video.side_data_list : []
   const raw = side.map(fields).find(item => item.rotation !== undefined)?.rotation ?? fields(video.tags).rotate ?? 0
   const angle = number(raw)
   const snapped = Math.round(angle / QUARTER_TURN) * QUARTER_TURN
   if (!Number.isFinite(angle) || Math.abs(angle - snapped) > ROTATION_TOLERANCE_DEGREES) throw new Error('unsupported video rotation')
-  return ((snapped % FULL_TURN + FULL_TURN) % FULL_TURN) % HALF_TURN !== 0
+  return (snapped % FULL_TURN + FULL_TURN) % FULL_TURN
 }
 
 export function isAacLc(audio: Fields): boolean {
@@ -166,12 +166,12 @@ function isMp4(format: Fields): boolean {
   return names.includes('mp4') && !(typeof majorBrand === 'string' && majorBrand.trim().toLowerCase() === 'qt')
 }
 
-function dimensions(video: Fields, duration: number) {
+function dimensions(video: Fields, { duration, rotation }: { duration: number; rotation: number }) {
   const width = number(video.width), height = number(video.height)
   const validSize = Number.isInteger(width) && Number.isInteger(height) && width >= 2 && height >= 2 && width * height <= MAX_PIXELS
   const validDuration = Number.isFinite(duration) && duration > 0 && duration <= MAX_DURATION_SECONDS
   if (!validSize || !validDuration) throw new Error('video dimensions or duration outside rendition limits')
-  return swapsAxes(video) ? { width: height, height: width } : { width, height }
+  return rotation % HALF_TURN !== 0 ? { width: height, height: width } : { width, height }
 }
 
 export async function inspectVideo(input: string, { size, signal }: { size: number; signal: AbortSignal }): Promise<Source> {
@@ -182,10 +182,10 @@ export async function inspectVideo(input: string, { size, signal }: { size: numb
   streamIndex(video)
   if (audio) streamIndex(audio)
   const duration = number(format.duration)
-  const shape = dimensions(video, duration)
-  const measured = number(format.bit_rate)
-  const bitrate = Number.isFinite(measured) && measured > 0 ? measured : size * BITS_PER_BYTE / duration
-  return { video, audio, duration, ...shape, bitrate, fps: frameRate(video.avg_frame_rate), mp4: isMp4(format), compatible: compatibleTracks(video, audio) }
+  const rotation = displayRotation(video)
+  const shape = dimensions(video, { duration, rotation })
+  const bitrate = size * BITS_PER_BYTE / duration
+  return { video, audio, duration, ...shape, bitrate, rotation, fps: frameRate(video.avg_frame_rate), mp4: isMp4(format), compatible: compatibleTracks(video, audio) }
 }
 
 export function streamMaps(source: Source): string[] {

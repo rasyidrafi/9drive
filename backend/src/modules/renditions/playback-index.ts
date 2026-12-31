@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fitsTier } from './video-hls-policy.js'
 import { MAX_VIDEO_OUTPUT_FILES } from './video-output-budget.js'
 
 const maxTiers = 2
@@ -16,12 +17,12 @@ const digits = 4
 const variant = z.strictObject({
   height: z.int().min(2).max(maxHeight),
   width: z.int().min(2).max(maxWidth),
-  actualHeight: z.int().min(2).max(maxHeight),
+  actualHeight: z.int().min(2).max(maxWidth),
   durations: z.array(z.number().positive()).min(1).max(MAX_VIDEO_OUTPUT_FILES),
   bandwidth: z.int().positive(),
   average: z.int().positive(),
   codecs: z.string().regex(/^avc1\.[a-f0-9]{6}(,mp4a\.40\.2)?$/).optional(),
-}).refine(value => value.actualHeight <= value.height &&
+}).refine(value => fitsTier({ width: value.width, height: value.actualHeight }, value.height) &&
   value.durations.reduce((sum, seconds) => sum + seconds, 0) <= maxDurationSeconds * durationTolerance)
 
 const grid = z.strictObject({

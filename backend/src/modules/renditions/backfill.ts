@@ -2,6 +2,8 @@ import path from 'node:path'
 import type { File, PrismaClient } from '@prisma/client'
 import { mediaConfig } from '../../config/media.js'
 import { imageFormats } from '../media/profile.js'
+import { VIDEO_PLAYBACK_POLICY } from '../media/video-rate.js'
+import { isCurrentSourceCompressed } from '../media/version.js'
 import {
   artifactDirectory,
   enqueueRendition,
@@ -67,5 +69,32 @@ export async function runImageBackfillBatch(root: string, prisma: PrismaClient):
       cursor: null,
       nextScanAt: Date.now() + rescan,
     } satisfies Checkpoint)
+  }
+}
+
+// DESIGN: An operator opts in to one bounded scan per playback policy. Never recompress files.
+export async function runVideoBackfillBatch(root: string, prisma: PrismaClient): Promise<void> {
+  if (!mediaConfig.videoBackfillOnce) return
+  const checkpointFile = path.join(root, `video-backfill-${VIDEO_PLAYBACK_POLICY}.json`)
+  const { cursor, nextScanAt } = await readCheckpoint(checkpointFile)
+  if (nextScanAt === Number.MAX_SAFE_INTEGER) return
+  const batch = setting('RENDITION_BACKFILL_BATCH', { fallback: 25, min: 1, max: 200 })
+  const files = await prisma.file.findMany({
+    where: {
+      status: 'active', deletedAt: null, pendingSha256: null, provider: 's3',
+      mimeType: { startsWith: 'video/' }, compressedVersion: { not: null },
+      sizeBytes: { gt: 0n, lte: BigInt(maxInputBytes('video')) },
+      connectedAccount: { status: 'connected' },
+      ...(cursor !== null ? { id: { gt: cursor } } : {}),
+    },
+    orderBy: { id: 'asc' },
+    take: batch,
+  })
+  for (const file of files) {
+    if (isCurrentSourceCompressed(file) && !await isCheckpointable(file)) return
+    await writeJsonAtomic(checkpointFile, { cursor: file.id, nextScanAt: 0 } satisfies Checkpoint)
+  }
+  if (files.length < batch) {
+    await writeJsonAtomic(checkpointFile, { cursor: null, nextScanAt: Number.MAX_SAFE_INTEGER } satisfies Checkpoint)
   }
 }

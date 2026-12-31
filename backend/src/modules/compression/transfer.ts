@@ -7,7 +7,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction } from '../workers/runtime.js'
 import { s3SpaceHolds } from '../uploads/s3-multipart.js'
 import { current, conflict, inspectOutput, type Session, type Job } from './provider.js'
-import { acceptsOutput, savesEnough } from './policy.js'
+import { acceptsOutput, acceptsOutputSize } from './policy.js'
 
 const EMPTY_BYTES = 0n
 
@@ -38,7 +38,7 @@ export async function staged(job: Job) {
 type OutputDeclaration = { size: bigint; mime: string; sha256: string }
 
 function checkDeclaration(job: Job, { size, mime }: OutputDeclaration): void {
-  if (job.status !== 'leased' || !hasValue(job.sourceEtag) || !savesEnough(job.originalBytes, size) ||
+  if (job.status !== 'leased' || !hasValue(job.sourceEtag) || !acceptsOutputSize({ task: job.task, input: job.originalBytes, output: size }) ||
     !acceptsOutput(job.task, mime)) conflict()
 }
 
@@ -99,7 +99,7 @@ export async function persistPart(job: Job, { row, next }: { row: CompressionObj
 }
 
 export function completedDigest(job: Job, row: CompressionObject): string {
-  if (!hasValue(job.sha256) || !hasValue(job.sourceEtag) || job.outputBytes === null || !savesEnough(job.originalBytes, job.outputBytes) ||
+  if (!hasValue(job.sha256) || !hasValue(job.sourceEtag) || job.outputBytes === null || !acceptsOutputSize({ task: job.task, input: job.originalBytes, output: job.outputBytes }) ||
     BigInt(session(row).offset) !== job.outputBytes) conflict()
   return job.sha256
 }

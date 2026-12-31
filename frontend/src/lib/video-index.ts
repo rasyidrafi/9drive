@@ -1,3 +1,5 @@
+import { video1080 as maxHeight, videoTierAspectRatio } from './video-quality'
+
 import { type BrowserArtifact, isBrowserArtifact } from './browser-artifact'
 
 export type VideoTier = {
@@ -10,8 +12,7 @@ export type PosterGrant = BrowserArtifact & { id: string; revision: string }
 export type PreviewAssets = { playback?: PlaybackIndex; posterGrant?: PosterGrant; spriteGrant?: BrowserArtifact }
 
 const hash = /^[a-f0-9]{64}$/
-const maxHeight = 1080
-const maxWidth = 16_384
+const maxAxis = Math.round(maxHeight * videoTierAspectRatio)
 const maxSegments = 7300
 const maxTiers = 2
 const maxTotalSeconds = 14_688
@@ -43,7 +44,7 @@ function supportedCodecs(codecs: unknown) {
 function tier(value: unknown): value is VideoTier {
   if (value === null || typeof value !== 'object') return false
   const item = value as Partial<VideoTier>
-  return positive(item.height, maxHeight) && positive(item.actualHeight, item.height) && positive(item.width, maxWidth) &&
+  return positive(item.height, maxHeight) && positive(item.actualHeight, maxAxis) && positive(item.width, maxAxis) &&
     positive(item.bandwidth) && positive(item.average) && durations(item.durations) &&
     supportedCodecs(item.codecs)
 }

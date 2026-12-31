@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
-import { runImageBackfillBatch } from './backfill.js'
+import { runImageBackfillBatch, runVideoBackfillBatch } from './backfill.js'
 import { cleanupRenditions } from './cleanup.js'
 import { claimManualFrame, processManualFrame } from './manual-frame-queue.js'
 import { ensureRoot, renditionRoot, type RenditionKind } from './queue.js'
@@ -139,8 +139,9 @@ async function runWorkerIteration(context: WorkerLoopContext): Promise<void> {
       console.error('[renditions] cancelled job did not stop; terminating worker')
       process.exit(1)
     }
-  } else if (context.kind === 'image' && now - context.lastBackfill >= backfillIntervalMs()) {
-    await runImageBackfillBatch(context.root, context.database)
+  } else if (now - context.lastBackfill >= backfillIntervalMs()) {
+    if (context.kind === 'image') await runImageBackfillBatch(context.root, context.database)
+    else await runVideoBackfillBatch(context.root, context.database)
     context.lastBackfill = now
   } else if (!manualProcessed) {
     await sleep(pollMs(), undefined, { signal: context.signal }).catch(() => undefined)

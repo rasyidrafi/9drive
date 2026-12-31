@@ -1,7 +1,7 @@
 import sharp, { type Metadata } from 'sharp'
 import { decodeImage, decodeImageBatch, imageBatchSize, type DecodedImage, type RasterInput } from '../compression/validate-image-decode.js'
 import { unsafe } from '../compression/validate-io.js'
-import { maxBufferedImageBytes, savesEnough } from '../compression/policy.js'
+import { maxBufferedImageBytes, acceptsOutputSize } from '../compression/policy.js'
 
 const tagBytes = 4
 const chunkHeader = 8
@@ -88,7 +88,7 @@ async function encodeAnimation(source: DecodedImage, { sourceBytes, pages, signa
       signal.throwIfAborted()
       const frame = await encodeFrame(source, { pixels: pixels.subarray(index * frameBytes, (index + 1) * frameBytes), delay: delays[page + index], quality })
       outputBytes += frame.length
-      if (!savesEnough(sourceBytes, BigInt(outputBytes)) || BigInt(outputBytes) > maxBufferedImageBytes) return null
+      if (!acceptsOutputSize({ task: 'image.compress', input: sourceBytes, output: BigInt(outputBytes) }) || BigInt(outputBytes) > maxBufferedImageBytes) return null
       chunks.push(frame)
     }
   }

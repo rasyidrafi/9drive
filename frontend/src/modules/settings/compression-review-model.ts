@@ -83,14 +83,15 @@ export type CompressionSavings = {
 export function compressionSavings(
   originalBytes: string | null | undefined,
   outputBytes: string | null | undefined,
+  kind: MediaKind = 'image',
 ): CompressionSavings | null {
   const original = positiveByteCount(originalBytes)
   const output = positiveByteCount(outputBytes)
   if (original === null || output === null) return null
   const savedBytes = original - output
-  // WHY: Keep the 5% floor exact for byte counts above Number.MAX_SAFE_INTEGER.
-  const meetsThreshold =
-    savedBytes > ZERO_BYTES && output * PERCENT_SCALE <= original * MAX_OUTPUT_PERCENT
+  const meetsThreshold = kind === 'video'
+    ? output <= original
+    : output * PERCENT_SCALE <= original * MAX_OUTPUT_PERCENT
   const percent =
     Number((savedBytes * PERCENT_SCALE * BigInt(PERCENT_PRECISION)) / original) / PERCENT_PRECISION
   return { savedBytes, percent, meetsThreshold }
@@ -113,7 +114,8 @@ export function describeSavings({
       blockedReason: 'Compressed output is unavailable, so the original cannot be replaced.',
     }
   if (job.partialFrames != null) return { label: 'Incomplete output', blockedReason: 'Incomplete output cannot replace the original.' }
-  const savings = compressionSavings(job.originalBytes, job.outputBytes)
+  const kind = compressionMediaKind(job.outputMime ?? job.mimeType) ?? 'image'
+  const savings = compressionSavings(job.originalBytes, job.outputBytes, kind)
   if (savings === null)
     return {
       label: 'Unavailable',
@@ -122,12 +124,14 @@ export function describeSavings({
   const label =
     savings.savedBytes > ZERO_BYTES
       ? `${reviewBytes(savings.savedBytes)} (${Math.round(savings.percent)}%)`
-      : 'Original kept · no savings'
+      : savings.savedBytes === ZERO_BYTES ? 'Same size' : 'Larger than original'
   return {
     label,
     blockedReason: savings.meetsThreshold
       ? ''
-      : 'The compressed copy does not meet the required 5% size reduction.',
+      : kind === 'video'
+        ? 'The compressed copy is larger than the original.'
+        : 'The compressed copy does not meet the required 5% size reduction.',
   }
 }
 

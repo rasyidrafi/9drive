@@ -1,5 +1,6 @@
+import { useEffect } from 'react'
 import { getStoredUser } from '@/lib/auth'
-import { type MediaManifest, useInitialVideoSources, useMediaManifest } from '@/lib/media-manifest'
+import { type MediaManifest, useVideoManifest } from '@/lib/media-manifest'
 import { animationMimeType } from './animation-decode'
 import { useStageAccess } from './media-viewer-stage-access'
 import { useStagePan } from './media-viewer-stage-pan'
@@ -69,23 +70,19 @@ function useStageSources({ file, checking }: { file: Media; checking: boolean })
   return { paths, refs, state, invalidate, video }
 }
 
+const PREPARING_ACCESS_REFRESH_MS = 480_000
+
+function usePreparingAccessRefresh(pending: boolean, retry: () => void) {
+  useEffect(() => {
+    if (!pending) return
+    const timer = setTimeout(retry, PREPARING_ACCESS_REFRESH_MS)
+    return () => clearTimeout(timer)
+  }, [pending, retry])
+}
+
 function previewManifestInput(video: boolean, access: StageMediaState['access']) {
   if (!video || !access) return
   return access.url
-}
-
-function stageReady({
-  rank,
-  video,
-  state,
-  initialVideo,
-}: {
-  rank: number
-  video: boolean
-  state: StageMediaState
-  initialVideo: ReturnType<typeof useInitialVideoSources>
-}) {
-  return rank !== 0 || (video && state.access !== undefined && initialVideo !== undefined)
 }
 
 function useStageView({
@@ -103,15 +100,14 @@ function useStageView({
 }) {
   const rank = getLayerRank(state)
   const { pan, clamp } = useStagePan({ image: refs.image, zoom, rank })
-  const manifest = useMediaManifest(
+  const { manifest, retry: retryManifest } = useVideoManifest(
     previewManifestInput(video, state.access),
     presentation.thumbnailVersion,
   )
   const manifestSources = manifest as Partial<MediaManifest>
-  const initialVideo = useInitialVideoSources(video ? state.access?.url : undefined, manifest)
   const accountId = getAccountId()
-  const ready = stageReady({ rank, video, state, initialVideo })
-  return { rank, pan, clamp, manifestSources, initialVideo, accountId, ready }
+  const ready = rank !== 0 || (video && state.access !== undefined)
+  return { rank, pan, clamp, manifestSources, manifestState: manifest.state, retryManifest, accountId, ready }
 }
 
 export function useStageRuntime({
@@ -140,6 +136,7 @@ export function useStageRuntime({
     refs: sources.refs,
     state: sources.state,
   })
+  usePreparingAccessRefresh(view.manifestState === 'pending', access.retry)
   return { ...sources, ...access, ...view }
 }
 

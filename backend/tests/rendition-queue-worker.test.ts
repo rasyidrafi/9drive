@@ -5,9 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ConnectedAccount, File, PrismaClient } from '@prisma/client'
 import sharp from 'sharp'
-import { runImageBackfillBatch } from '../src/modules/renditions/backfill.js'
+import { sourceVersion } from '../src/modules/media/version.js'
+import { runImageBackfillBatch, runVideoBackfillBatch } from '../src/modules/renditions/backfill.js'
 import { cleanupRenditions, refreshPlaybackPin, retainRendition } from '../src/modules/renditions/cleanup.js'
-import { artifactDirectory, enqueueRendition, ensureRoot, jobDirectory, loadJob, readManifest, renditionVersion, requestRendition, writeJsonAtomic } from '../src/modules/renditions/queue.js'
+import { artifactDirectory, enqueueRendition, ensureRoot, jobDirectory, loadJob, readManifest, renditionVersion, requestRendition, publishedVideoPlayback, writeJsonAtomic } from '../src/modules/renditions/queue.js'
 import { nextRenditionJob, processRenditionJob, recoverRunningJobs, type WorkerDependencies } from '../src/modules/renditions/worker.js'
 
 const env = { ...process.env }
@@ -42,11 +43,11 @@ function account(): ConnectedAccount {
 function dependencies(source: File, overrides: Partial<WorkerDependencies> = {}): WorkerDependencies {
   return {
     loadFile: async () => ({ ...source, connectedAccount: account() }),
-    dispatch: async ({ task, outputDir }) => {
+    dispatch: async ({ task, outputDir, params }) => {
       const name = task === 'image.rendition' ? 'preview.webp' : 'poster.webp'
       const digest = 'a'.repeat(64)
       await writeFile(path.join(outputDir, name), JSON.stringify({ key: `.9drive-private/processing/00000000-0000-0000-0000-000000000000/${name}/${digest}`, bytes: 100, digest, mime: 'image/webp' }))
-      return task === 'image.rendition' ? { state: 'ready', image: name } : { state: 'original', poster: name }
+      return task === 'image.rendition' ? { state: 'ready', image: name } : { state: 'original', poster: name, ratePolicy: params.ratePolicy }
     },
     ...overrides,
   }
@@ -94,6 +95,38 @@ test('an already-published video rendition stays ready after encoding settings c
   process.env.RENDITION_STORYBOARD = 'true'
   assert.deepEqual(await requestRendition(source), ready)
   assert.equal(await nextRenditionJob(root, 'video'), undefined)
+})
+
+test('Original playback authorization requires a published video source, not just a poster', async () => {
+  const root = await tempRoot()
+  const source = file('gated-video', { mimeType: 'video/mp4' })
+  assert.equal(await publishedVideoPlayback(source), false)
+  await requestRendition(source)
+  await processNext(root, source)
+  assert.equal(await publishedVideoPlayback(source), false)
+  const dir = artifactDirectory(source)
+  const manifest = await readManifest(dir, renditionVersion(source))
+  assert.ok(manifest)
+  await writeJsonAtomic(path.join(dir, '.manifest.json'), { ...manifest, safeOriginal: true })
+  assert.equal(await publishedVideoPlayback(source), true)
+  assert.equal(await publishedVideoPlayback({ ...source, checksum: 'replacement' }), false)
+})
+
+test('an opt-in video scan queues only current compressed sources and finishes once per policy', async () => {
+  const root = await tempRoot()
+  const current = file('current', { mimeType: 'video/mp4' })
+  current.compressedVersion = sourceVersion(current)
+  const stale = file('stale', { mimeType: 'video/mp4', compressedVersion: current.compressedVersion })
+  let scans = 0
+  const database = { file: { findMany: async () => { scans++; return [current, stale] } } } as unknown as PrismaClient
+  await runVideoBackfillBatch(root, database)
+  assert.equal(scans, 0)
+  process.env.RENDITION_VIDEO_BACKFILL_ONCE = 'true'
+  await runVideoBackfillBatch(root, database)
+  await runVideoBackfillBatch(root, database)
+  assert.equal(scans, 1)
+  assert.equal((await nextRenditionJob(root, 'video'))?.fileId, current.id)
+  assert.equal((await readdir(path.join(root, 'jobs/video'))).length, 1)
 })
 
 test('an account over quota does not evict another account or an active playback pin', async () => {
@@ -162,6 +195,23 @@ test('old background renditions eventually get a turn ahead of foreground work',
   oldJob.createdAt -= 5 * 60_000
   await writeJsonAtomic(path.join(dir, 'job.json'), oldJob)
   assert.equal((await nextRenditionJob(root, 'image'))?.fileId, 'background')
+})
+
+test('foreground video beats aged background work without replacing its queue record', async () => {
+  const root = await tempRoot()
+  const old = file('old-video', { mimeType: 'video/mp4' })
+  const open = file('opened-video', { mimeType: 'video/mp4' })
+  for (const item of [old, open]) assert.equal((await enqueueRendition(item, true)).state, 'pending')
+  const oldDir = jobDirectory(root, { kind: 'video', version: renditionVersion(old) })
+  const oldJob = await loadJob(oldDir)
+  assert.ok(oldJob)
+  oldJob.createdAt -= 10 * 60_000
+  await writeJsonAtomic(path.join(oldDir, 'job.json'), oldJob)
+  const openDir = jobDirectory(root, { kind: 'video', version: renditionVersion(open) })
+  const before = await loadJob(openDir)
+  assert.equal((await requestRendition(open)).state, 'pending')
+  assert.deepEqual(await loadJob(openDir), before)
+  assert.equal((await nextRenditionJob(root, 'video'))?.fileId, open.id)
 })
 
 test('worker publishes relative paths atomically and keeps poster when video uses the original', async () => {

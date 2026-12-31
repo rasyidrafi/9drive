@@ -1,7 +1,7 @@
 import { workerCapacityCode } from '../workers/capacity.js'
 import { isProfileId } from '../compression/profile-id.js'
 import type { SkipDetail } from '../compression/skip.js'
-import { acceptsOutput, isOutputMime, savesEnough, type OutputMime } from '../compression/policy.js'
+import { acceptsOutput, isOutputMime, acceptsOutputSize, type OutputMime } from '../compression/policy.js'
 import { FAILURE_CODES, isFailureCode, clipLimit, isClipBytes, type CompressionFailureCode } from '../compression/failure-codes.js'
 
 export { FAILURE_CODES, isFailureCode, clipLimit, isClipBytes, type CompressionFailureCode }
@@ -131,7 +131,7 @@ export function declarationFor(job: CompressionJob, declaration: unknown): { tot
   const { mimeType } = normalized
   if (!acceptsOutput(job.task, mimeType)) throw new CompressionWorkerError('INVALID_OUTPUT')
   const total = BigInt(normalized.sizeBytes)
-  if (!savesEnough(BigInt(job.sizeBytes), total) || total > MAX_SAFE_BIGINT) {
+  if (!acceptsOutputSize({ task: job.task, input: BigInt(job.sizeBytes), output: total }) || total > MAX_SAFE_BIGINT) {
     throw new CompressionWorkerError('INVALID_OUTPUT')
   }
   return { total, mimeType }

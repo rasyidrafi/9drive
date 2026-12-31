@@ -88,9 +88,9 @@ function MediaStageContent({ viewer, runtime }: StageViewProps) {
 }
 
 function MediaVideoPoster({ runtime, checking = false }: { runtime: StageRuntime; checking?: boolean }) {
-  const { state, initialVideo } = runtime
+  const { state } = runtime
   const { thumb } = state
-  if ((!checking && state.access && initialVideo) || thumb === '') return null
+  if ((!checking && state.access) || thumb === '') return null
   return (
     <img
       className="media-video-poster"
@@ -112,7 +112,7 @@ function videoSources(runtime: StageRuntime, access: NonNullable<StageRuntime['s
     downloadUrl: undefined,
     poster: (runtime.manifestSources.poster ?? runtime.state.thumb) || undefined,
     driveUrl: access.driveUrl,
-    directUrl: access.directUrl ?? runtime.initialVideo?.remux,
+    directUrl: access.directUrl,
   }
 }
 
@@ -124,9 +124,9 @@ function videoNavigation(viewer: MediaViewerController) {
 }
 
 function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
-  const { state, initialVideo, manifestSources, accountId, refresh } = runtime
+  const { state, manifestSources, manifestState, retryManifest, accountId, refresh } = runtime
   const access = state.access
-  if (!access || !initialVideo) return null
+  if (!access) return null
   return (
     <SharedVideoPlayer
       {...videoSources(runtime, access)}
@@ -134,7 +134,12 @@ function MediaVideoPlayer({ viewer, runtime }: StageViewProps) {
       captureRef={viewer.captureRef}
       onThumbnailAction={viewer.editThumbnail}
       src={access.url}
-      hls={initialVideo.hls}
+      hls={manifestSources.hls}
+      remux={manifestSources.remux}
+      manifestState={manifestState}
+      onRetryPreview={manifestState === 'unavailable' ? runtime.retry : retryManifest}
+      safeOriginal={manifestSources.safeOriginal}
+      qualities={manifestSources.qualities}
       initialPoster={state.thumb || undefined}
       posterGrant={manifestSources.posterGrant}
       playback={manifestSources.playback}

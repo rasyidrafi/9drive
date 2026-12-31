@@ -17,7 +17,7 @@ import { openUpload } from './transfer.js'
 import { tokenHash } from '../workers/runtime.js'
 import { FAILURE_CODES, isFailureCode, type CompressionFailureCode } from './failure-codes.js'
 import { ackClip, planClip } from './review-clips.js'
-import { chunkSize, compressionTasks, outputFormats, savesEnough } from './policy.js'
+import { chunkSize, compressionTasks, outputFormats, acceptsOutputSize } from './policy.js'
 import { capabilitiesSchema, resourceSchema } from '../media/heartbeat-schema.js'
 
 export const compressionWorker = Router()
@@ -120,7 +120,7 @@ compressionWorker.post('/jobs/:id/output', async (req, res: WorkerResponse) => {
   const job = await scope(req, res).check()
   const { sizeBytes, mimeType, sha256 } = declaration.parse(req.body)
   const size = BigInt(sizeBytes)
-  if (!savesEnough(job.originalBytes, size)) {
+  if (!acceptsOutputSize({ task: job.task, input: job.originalBytes, output: size })) {
     await endAttempt(job, { code: 'INSUFFICIENT_SAVINGS', outcome: 'skip' })
     conflict()
   }

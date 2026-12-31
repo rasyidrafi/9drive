@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ConnectedAccount, File } from '@prisma/client'
 import sharp from 'sharp'
-import { artifactDirectory, ensureRoot, requestRendition } from '../src/modules/renditions/queue.js'
+import { artifactDirectory, enqueueRendition, ensureRoot, requestRendition } from '../src/modules/renditions/queue.js'
 import { renderRemoteFrame } from '../src/modules/renditions/remote-render.js'
 import type { RemoteDispatcher } from '../src/modules/renditions/remote-types.js'
 import { nextRenditionJob, processRenditionJob, type WorkerDependencies } from '../src/modules/renditions/worker.js'
 import { processManualFrame } from '../src/modules/renditions/manual-frame-queue.js'
+import { VIDEO_PLAYBACK_POLICY } from '../src/modules/media/video-rate.js'
 import { sourceVersion } from '../src/modules/media/version.js'
 
 const env = { ...process.env }
@@ -63,7 +64,7 @@ async function processNext(root: string, source: File, deps = dependencies(sourc
 
 async function hlsFiles(directory: string): Promise<void> {
   for (const [name, mime] of Object.entries({ 'master.m3u8': 'application/vnd.apple.mpegurl',
-    '480p-playlist.m3u8': 'application/vnd.apple.mpegurl', '480p-init.mp4': 'video/mp4', '480p-segment-0001.m4s': 'video/iso.segment' })) {
+    '720p-playlist.m3u8': 'application/vnd.apple.mpegurl', '720p-init.mp4': 'video/mp4', '720p-segment-0001.m4s': 'video/iso.segment' })) {
     await writeFile(path.join(directory, name), JSON.stringify(fixtureReceipt(name, Buffer.from(name), mime)))
   }
 }
@@ -140,21 +141,27 @@ test('remote artifact paths, symlinks and oversized files never publish', async 
 
 test('remote video rendition publishes flat HLS and poster artifacts', async () => {
   const root = await tempRoot()
-  const source = file('video', { mimeType: 'video/mp4' })
+  const original = file('video', { mimeType: 'video/mp4' })
+  const source = { ...original, compressedVersion: sourceVersion(original) }
   const dispatch: RemoteDispatcher = async options => {
+    assert.equal(options.params.ratePolicy, VIDEO_PLAYBACK_POLICY)
+    assert.equal(options.params.compressed, true)
+    assert.equal(options.priority, 0)
     await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
     await hlsFiles(options.outputDir)
-    return { state: 'ready', poster: 'poster.webp', hls: 'master.m3u8' }
+    return { state: 'ready', poster: 'poster.webp', hls: 'master.m3u8', ratePolicy: options.params.ratePolicy,
+      variants: [{ height: 720, width: 720, actualHeight: 1280, durations: [4], bandwidth: 1_600_000, average: 1_000_000 }] }
   }
-  await requestRendition(source)
+  assert.equal((await enqueueRendition(source, true)).state, 'pending')
   await processNext(root, source, dependencies(source, { dispatch }))
   const result = await requestRendition(source)
   assert.equal(result.state, 'ready')
   assert.equal(result.poster, 'poster.webp')
   assert.equal(result.hls, 'master.m3u8')
+  assert.equal(result.playback?.variants?.[0].actualHeight, 1280)
   const artifact = artifactDirectory(source)
   assert.deepEqual((await readdir(artifact)).sort(), [
-    '.manifest.json', '480p-init.mp4', '480p-playlist.m3u8', '480p-segment-0001.m4s', 'master.m3u8', 'poster.webp',
+    '.manifest.json', '720p-init.mp4', '720p-playlist.m3u8', '720p-segment-0001.m4s', 'master.m3u8', 'poster.webp',
   ])
   assert.match(await readFile(path.join(artifact, 'master.m3u8'), 'utf8'), /processing\/[^/]+\/master\.m3u8\//)
 })
@@ -164,13 +171,13 @@ test('a remote video result is used before the built-in direct path', async () =
   const source = file('direct', { mimeType: 'video/mp4' })
   const dispatch: RemoteDispatcher = async options => {
     await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
-    return { state: 'ready', poster: 'poster.webp' }
+    return { state: 'ready', poster: 'poster.webp', safeOriginal: true, ratePolicy: options.params.ratePolicy }
   }
   await requestRendition(source)
   await processNext(root, source, dependencies(source, {
     dispatch,
   }))
-  assert.equal((await requestRendition(source)).state, 'ready')
+  assert.equal((await requestRendition(source)).safeOriginal, true)
 })
 
 test('a remote video result does not run the built-in storyboard', async () => {
@@ -179,12 +186,23 @@ test('a remote video result does not run the built-in storyboard', async () => {
   const source = file('storyboard', { mimeType: 'video/mp4' })
   const dispatch: RemoteDispatcher = async options => {
     await writeFile(path.join(options.outputDir, 'poster.webp'), JSON.stringify(fixtureReceipt('poster.webp', await webp(64, 36))))
-    return { state: 'ready', poster: 'poster.webp' }
+    return { state: 'ready', poster: 'poster.webp', safeOriginal: true, ratePolicy: options.params.ratePolicy }
   }
   await requestRendition(source)
   await processNext(root, source, dependencies(source, {
     dispatch,
   }))
+})
+
+test('a worker on the old video policy cannot publish into the new playback slot', async () => {
+  process.env.RENDITION_MAX_ATTEMPTS = '1'
+  const root = await tempRoot()
+  const source = file('old-worker', { mimeType: 'video/mp4' })
+  await requestRendition(source)
+  await processNext(root, source, dependencies(source, {
+    dispatch: async () => ({ state: 'original' }),
+  }))
+  assert.equal((await requestRendition(source)).state, 'failed')
 })
 
 test('remote manual frame extraction returns bounded still WebPs', async () => {

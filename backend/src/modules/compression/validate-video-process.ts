@@ -2,7 +2,7 @@ import { capacityFailure } from '../workers/capacity.js'
 import { mediaConfig } from '../../config/media.js'
 import { pipeline } from 'node:stream/promises'
 import { spawn } from 'node:child_process'
-import { check, transfer, unsafe } from './validate-io.js'
+import { check, isInputPipeClosure, transfer, transferToCappedEncoder, unsafe } from './validate-io.js'
 import { type Readable, Writable } from 'node:stream'
 import type { Asset } from './validate.js'
 
@@ -106,14 +106,16 @@ function spawnProcessStreams(options: ProcessOptions): ProcessStreams {
   return { child, stdin, stdout, stderr, secondInput }
 }
 
-function wireFailureEvents(context: ProcessContext, prefix: boolean): void {
+function wireFailureEvents(context: ProcessContext, allowEarlyClose: boolean): void {
   const fail = (error: unknown) => {
     context.state.capacity ??= capacityFailure(error)
     context.state.failed = true
     context.kill()
   }
   context.child.once('error', fail)
-  if (!prefix) context.stdin.on('error', fail)
+  context.stdin.on('error', error => {
+    if (!allowEarlyClose || !isInputPipeClosure(error)) fail(error)
+  })
   context.secondInput?.on('error', fail)
   context.stdout.on('error', fail)
   context.stderr.on('error', fail)
@@ -146,7 +148,7 @@ function wireOutputEvents(context: ProcessContext): void {
   })
 }
 
-function launchProcess(options: ProcessOptions, prefix = false): ProcessContext {
+function launchProcess(options: ProcessOptions, allowEarlyClose = false): ProcessContext {
   check(options.signal)
   const streams = spawnProcessStreams(options)
   const state: ProcessState = {
@@ -177,7 +179,7 @@ function launchProcess(options: ProcessOptions, prefix = false): ProcessContext 
   }
   options.signal.addEventListener('abort', abort, { once: true })
   if (options.signal.aborted) abort()
-  wireFailureEvents(context, prefix)
+  wireFailureEvents(context, allowEarlyClose)
   wireOutputEvents(context)
   return context
 }
@@ -218,14 +220,15 @@ function formatProcessResult(state: ProcessState, results: PromiseSettledResult<
   return {
     stdout: state.consume !== undefined ? '' : Buffer.concat(state.out, state.outLength).toString('utf8'),
     stderr: Buffer.concat(state.err, state.errLength).toString('utf8'),
-    hashes: results.slice(0, -1).map(result => (result as PromiseFulfilledResult<string>).value),
+    hashes: results.slice(0, -1).flatMap(result => result.status === 'fulfilled' && typeof result.value === 'string' ? [result.value] : []),
   }
 }
 
-export async function runProcess(options: ProcessOptions): Promise<ProcessResult> {
-  const context = launchProcess(options)
+async function runStreamingProcess(options: ProcessOptions, capped = false): Promise<ProcessResult> {
+  const context = launchProcess(options, capped)
+  const pump = capped ? transferToCappedEncoder : transfer
   const feeds = options.assets.map((asset, index) =>
-    transfer(asset, { dest: destinationFor(context, index), signal: options.signal }).catch(error => {
+    pump(asset, { dest: destinationFor(context, index), signal: options.signal }).catch(error => {
       context.kill()
       throw error
     }))
@@ -236,6 +239,16 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
   return formatProcessResult(context.state, results)
 }
 
+export function runProcess(options: ProcessOptions) {
+  return runStreamingProcess(options)
+}
+
+// WHY: FFmpeg's size limit may close stdin before EOF. Return no input hash
+// WHY: In that case the caller may only discard the result, never publish it.
+export function runCappedEncode(asset: Asset, options: Omit<ProcessOptions, 'assets' | 'program'>) {
+  return runStreamingProcess({ ...options, program: 'ffmpeg', assets: [asset] }, true)
+}
+
 const FIRST_BYTE = 0n
 const ONE_BYTE = 1n
 // WHY: Unlike validation, a prefix encode finishes before EOF. Keep full-input hashing strict elsewhere.
@@ -244,7 +257,7 @@ export async function encodePrefix(asset: Asset, options: Omit<ProcessOptions, '
   const context = launchProcess({ ...options, program: 'ffmpeg', assets: [] }, true)
   try {
     const feed = pipeline(source, context.stdin, { signal: options.signal }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'EPIPE' || error.code === 'ERR_STREAM_PREMATURE_CLOSE') return
+      if (isInputPipeClosure(error)) return
       context.kill()
       throw error
     })

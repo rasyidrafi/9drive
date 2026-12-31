@@ -5,7 +5,7 @@ import { lstat, writeFile } from 'node:fs/promises'
 import { normalizeImage } from './normalize-image.js'
 import { MovieLimit } from '../compression/movie-source.js'
 import { defaultVideoSettings, normalizeVideo, videoOutput, type VideoSettings } from './normalize-video.js'
-import { maxImageInputBytes, maxVideoBytes, savesEnough } from '../compression/policy.js'
+import { maxImageInputBytes, maxVideoBytes, acceptsOutputSize } from '../compression/policy.js'
 import type { Asset } from '../compression/validate.js'
 import { videoTimeoutMs } from '../compression/video-policy.js'
 import type { CompressionEngine, CompressionEngineOptions, CompressionEngineResult } from './engine.js'
@@ -37,29 +37,17 @@ export async function localAsset(path: string, mimeType: string): Promise<Asset>
 }
 
 async function convertMovie(source: Asset, options: CompressionEngineOptions & { settings: VideoSettings }): Promise<CompressionEngineResult> {
-  await normalizeVideo(source, { ...options, settings: options.higherQuality ? qualityRetry(options.settings) : options.settings })
-  const { mime } = videoOutput(options.settings.encoder)
-  const candidate = await localAsset(options.output, mime)
-  if (!savesEnough(source.size, candidate.size)) return 'insufficient'
-  return { normalized: mime }
+  const result = await normalizeVideo(source, options)
+  return result === 'insufficient' ? result : { normalized: videoOutput(options.settings.encoder).mime }
 }
 
 async function convertImage(source: Asset, { output, signal }: CompressionEngineOptions): Promise<CompressionEngineResult> {
   const { bytes, mime } = await normalizeImage(source, signal)
-  if (!bytes || !savesEnough(source.size, BigInt(bytes.length))) return 'insufficient'
+  if (!bytes || !acceptsOutputSize({ task: 'image.compress', input: source.size, output: BigInt(bytes.length) })) return 'insufficient'
   await writeFile(output, bytes, { flag: 'wx', mode: 0o600, signal })
   return { normalized: mime }
 }
 
-const mp4RetryCrf = 18
-const av1RetryCrf = 24
-
-function qualityRetry(settings: VideoSettings) {
-  const limit = videoOutput(settings.encoder).mime === 'video/mp4' ? mp4RetryCrf : av1RetryCrf
-  return { ...settings, crf: Math.min(settings.crf, limit) }
-}
-
-// WHY: Retry a rejected quality measurement once with the same encoder and a smaller quantization step.
 export function bestEffort(kind: 'image' | 'video', settings: VideoSettings = defaultVideoSettings): CompressionEngine {
   const limit = kind === 'image' ? maxImageInputBytes : maxVideoBytes
   const convert = kind === 'image' ? convertImage : convertMovie

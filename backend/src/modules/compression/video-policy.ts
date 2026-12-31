@@ -11,6 +11,8 @@ export const movieBrands = ['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp4
 export const maxDurationSeconds = 10_800
 export const outputFps = 30
 export const fpsFilter = `fps=${outputFps}:round=up`
+export const maxVideoLongSide = 3840
+export const maxVideoShortSide = 2160
 export const maxVideoPixels = 8_294_400
 // WHY: Account for source decoding separately from the output rate. Even 4K60 fits three hours.
 const fullResolutionFps = 60

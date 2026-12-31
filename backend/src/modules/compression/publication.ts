@@ -9,9 +9,10 @@ import { HttpError } from '../../utils/http-error.js'
 import { workerTransaction, retryDelay } from '../workers/runtime.js'
 import { sourceVersion } from '../media/version.js'
 import { carryThumbnail, overrideSource } from './replacement-thumbnail.js'
+import { enqueueRendition } from '../renditions/queue.js'
 import { enqueueInTransaction } from '../media/queue.js'
 import { conflict, current, includeFile, inspectOutput, inspectSource, type Job, type ObjectInfo } from './provider.js'
-import { outputName, savesEnough } from './policy.js'
+import { outputName, acceptsOutputSize } from './policy.js'
 import { attemptTiming, resetAttempt } from './attempt.js'
 import { hasValue, finishedUpload, leaseWhere } from './transfer.js'
 import { discardClips } from './review-clips.js'
@@ -125,7 +126,7 @@ async function prepareReplacement(job: Job) {
   const originalSha256 = job.file.originalSha256 ?? job.file.contentSha256 ?? original.verifiedSha256
   if (!hasValue(originalSha256)) throw new HttpError(HTTP.CONFLICT, 'COMPRESSION_SOURCE_HASH_REQUIRED', 'A verified source hash is required for replacement.')
   const output = await inspectOutput(job)
-  if (!savesEnough(original.size, output.size)) conflict()
+  if (!acceptsOutputSize({ task: job.task, input: original.size, output: output.size })) conflict()
   return { original, output, originalSha256, contentSha256 }
 }
 
@@ -157,7 +158,7 @@ async function replace(job: Job) {
   if (!hasValue(job.outputEtag) || job.workerProof !== validationFingerprint(job, job.outputEtag)) conflict()
   if ((job.mode !== 'review' && job.mode !== 'replace' && job.mode !== 'replace-v2') || job.partialFrames !== null) conflict()
   const { original, output, originalSha256, contentSha256 } = await prepareReplacement(job)
-  await workerTransaction(async tx => {
+  const published = await workerTransaction(async tx => {
     await tx.$queryRaw`SELECT id FROM users WHERE id = ${job.userId} FOR UPDATE`
     await tx.$queryRaw`SELECT id FROM files WHERE id = ${job.fileId} FOR UPDATE`
     const live = await tx.compressionJob.findFirst({ where: { id: job.id, userId: job.userId, file: { user: { status: 'active' } } }, include: includeFile })
@@ -185,7 +186,10 @@ async function replace(job: Job) {
     if (!carried) await enqueueInTransaction(tx, { file: next, priority: replacementMediaPriority })
     await tx.compressionObject.create({ data: { accountId, userId: job.userId, jobId: job.id,
       objectId: original.id, bytes: original.size, etag: original.etag, state: 'retire' } })
+    return next
   })
+  // WHY: The replacement is committed; a full or unavailable preview queue must not fail it.
+  if (job.task === 'video.compress') await enqueueRendition(published, true).catch(() => undefined)
 }
 
 type Decision = { userId: string; id: string; action: 'replace' | 'discard' | 'retry' }

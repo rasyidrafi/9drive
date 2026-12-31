@@ -1,5 +1,6 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { VIDEO_PLAYBACK_POLICY } from '../media/video-rate.js'
 import { isArtifactSegment } from './artifact-name.js'
 import { renderImage } from './image.js'
 import { renderManualFrame } from './manual-frame.js'
@@ -123,13 +124,15 @@ async function assertVideoBudget(directory: string, signal: AbortSignal): Promis
 }
 
 async function videoTask(options: VideoOptions): Promise<Record<string, unknown>> {
+  const ratePolicy = options.params.ratePolicy
+  if (ratePolicy !== undefined && ratePolicy !== VIDEO_PLAYBACK_POLICY) throw new Error('unsupported video playback policy')
   const tiers = options.params.tiers === undefined ? '' : options.params.tiers
   configuredTiers(tiers)
   const result = await renderVideo(options.input, {
-    outputDir: options.outputDir, signal: options.signal, tiers,
+    outputDir: options.outputDir, signal: options.signal, tiers, compressed: options.params.compressed === true,
     remoteBudget: { storyboard: options.params.storyboard === true },
   })
-  const flattened: Record<string, unknown> = { ...result }
+  const flattened: Record<string, unknown> = { ...result, ...(ratePolicy === VIDEO_PLAYBACK_POLICY && { ratePolicy }) }
   if (result.hls !== undefined) {
     flattened.hls = await flattenHls({ directory: options.outputDir, hls: result.hls, signal: options.signal })
   }

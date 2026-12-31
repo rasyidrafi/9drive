@@ -50,6 +50,7 @@
 /* Keep the poster out of grid track sizing: a portrait image can otherwise
    expand the implicit row beyond the player before Video.js mounts. */
 .folio-video-loading img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center; }
+.folio-video-preview-status { position: relative; padding: 8px 12px; border-radius: 6px; background: #101813eb; text-align: center; }
 .folio-video-tools {
   display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px;
   flex: none; padding: 6px; background: var(--surface); color: var(--ink); font: 500 12px/1.4 var(--ui, sans-serif);

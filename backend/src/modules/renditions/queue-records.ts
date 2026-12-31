@@ -81,6 +81,10 @@ async function hasValidArtifacts(directory: string, manifest: Partial<Manifest>)
   return manifest.state !== 'ready' || count > 0
 }
 
+function validPlaybackMetadata({ safeOriginal, playback }: { safeOriginal?: unknown; playback?: unknown }): boolean {
+  return (safeOriginal === undefined || safeOriginal === true) && playbackIndex.optional().safeParse(playback).success
+}
+
 // WHY: Check names and actual files so corruption cannot expose paths outside a private artifact directory.
 export async function readManifest(
   directory: string,
@@ -96,7 +100,7 @@ export async function readManifest(
     !Number.isSafeInteger(manifest.bytes) ||
     (manifest.bytes as number) < 0 ||
     !Number.isFinite(manifest.publishedAt) ||
-    !playbackIndex.optional().safeParse(manifest.playback).success
+    !validPlaybackMetadata(manifest)
   )
     return undefined
   return (await hasValidArtifacts(directory, manifest)) ? (manifest as Manifest) : undefined
