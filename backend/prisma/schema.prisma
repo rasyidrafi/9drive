@@ -999,6 +999,36 @@ model AiPeopleThumbnail {
   @@map("ai_people_thumbnails")
 }
 
+// Persistent ingress queue for thumbnail replica copies. Rows survive API restarts and deploys;
+// a row is removed only after its copy finishes or its retry budget is exhausted.
+model ThumbnailReplicaQueue {
+  id                  String    @id @default(uuid()) @db.Char(36)
+  userId              String    @map("user_id") @db.Char(36)
+  kind                String    @db.VarChar(16)
+  targetId            String    @map("target_id") @db.Char(64)
+  frame               Int       @default(-1)
+  ignored             Boolean   @default(false)
+  priority            Int       @default(1)
+  readyAt             DateTime  @map("ready_at")
+  attempts            Int       @default(0)
+  leaseHash           String?   @map("lease_hash") @db.Char(64)
+  leaseExpiresAt      DateTime? @map("lease_expires_at")
+  leaseWorkerId       String?   @map("lease_worker_id") @db.Char(36)
+  leaseCredentialHash String?   @map("lease_credential_hash") @db.Char(64)
+  coverRevision       String?   @map("cover_revision") @db.Char(64)
+  coverTask           String?   @map("cover_task") @db.VarChar(32)
+  receiptKey          String?   @map("receipt_key") @db.VarChar(512)
+  receiptBytes        Int?      @map("receipt_bytes")
+  receiptDigest       String?   @map("receipt_digest") @db.Char(64)
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@unique([userId, kind, targetId, frame, ignored], map: "thumbnail_replica_queue_target_key")
+  @@unique([leaseHash], map: "thumbnail_replica_queue_lease_key")
+  @@index([priority, readyAt], map: "thumbnail_replica_queue_claim_idx")
+  @@map("thumbnail_replica_queue")
+}
+
 model AiPeopleRejection {
   userId   String @map("user_id") @db.Char(36)
   profileId String @map("profile_id") @db.Char(64)

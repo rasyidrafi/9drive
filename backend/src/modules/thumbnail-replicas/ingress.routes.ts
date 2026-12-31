@@ -23,7 +23,7 @@ function handler(options: { auth: IngressAuth; jobs: IngressJobs; copy: IngressC
     if (req.method !== 'POST' || (req.url !== '/claim' && req.url !== '/copy')) return respond(res, HTTP.NOT_FOUND)
     const worker = await options.auth.authenticate(req)
     if (worker === null) return respond(res, HTTP.UNAUTHORIZED)
-    options.jobs.sweep()
+    await options.jobs.sweep()
     if (req.url === '/copy') return respond(res, await options.copy.copy(req, worker))
     if (!emptyClaim(req)) return respond(res, HTTP.BAD_REQUEST)
     const job = await options.jobs.claim(worker)
@@ -52,6 +52,16 @@ export async function startReplicaIngress(options: IngressOptions): Promise<() =
   const auth = new IngressAuth(options, () => stopped)
   const jobs = new IngressJobs(options, queue, auth, () => stopped)
   const copy = new IngressCopy(options, queue, jobs, auth)
+  if (options.store !== undefined) {
+    try {
+      const now = Date.now()
+      for (const stored of await options.store.load()) {
+        if (stored.lease !== undefined && stored.lease.expiresAt > now) jobs.restoreLease(stored)
+        else if (stored.lease !== undefined) queue.restoreDeferred(stored)
+        else queue.restorePending(stored)
+      }
+    } catch { console.warn('{"event":"thumbnail_queue_load_failed"}') }
+  }
   const server = await listen({ port: options.settings.port, handle: handler({ auth, jobs, copy }) })
   let unsubscribe: () => void
   try { unsubscribe = options.enqueueSource(queue.hint) } catch (error) { server.close(); throw error }

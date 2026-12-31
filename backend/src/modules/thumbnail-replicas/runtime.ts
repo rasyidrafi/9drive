@@ -3,6 +3,7 @@ import { resolveGalleryCovers } from '../media/thumbnail-batch.js'
 import { replicaSettings, type ReplicaSettings } from './config.js'
 import { maxBatch, type ReplicaClass, type Resolver, type Target } from './contract.js'
 import { ReplicaDisk } from './disk.js'
+import { createPrismaReplicaQueueStore } from './ingress-store.js'
 import { startReplicaIngress } from './ingress.routes.js'
 import { startReplicaMaintenance } from './maintenance.js'
 import { hintReplica, installReplicaDisk, installReplicaQueue } from './service.js'
@@ -51,7 +52,7 @@ export async function startThumbnailReplicas(settings = replicaSettings()) {
   const options = { settings, resolve: resolveTargets, disk: (kind: ReplicaClass) => disks.get(kind) }
   if (hasWritableDisk(disks, settings)) {
     try {
-      stop.push(await startReplicaIngress({ ...options, enqueueSource: installReplicaQueue }))
+      stop.push(await startReplicaIngress({ ...options, enqueueSource: installReplicaQueue, store: createPrismaReplicaQueueStore() }))
     } catch {
       console.warn('{"event":"thumbnail_ingress_unavailable"}')
     }

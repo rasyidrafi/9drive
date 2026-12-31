@@ -8,6 +8,7 @@ import sharp from 'sharp'
 import { tokenHash } from '../src/modules/workers/runtime.js'
 import type { Cover, Target } from '../src/modules/thumbnail-replicas/contract.js'
 import { ReplicaDisk } from '../src/modules/thumbnail-replicas/disk.js'
+import type { ReplicaQueueStore, StoredQueueEntry } from '../src/modules/thumbnail-replicas/ingress-store.js'
 
 const worker = { id: 'worker', userId: 'owner', credentialHash: tokenHash('secret'), grants: [{ task: 'image.thumbnail' }], processingGrants: [] }
 let active = true
@@ -145,4 +146,88 @@ test('quota failure never signs a storage grant', async () => {
     expect(resolutions).toBe(2)
     worker.grants = [{ task: 'image.thumbnail' }]
   } finally { stop() }
+})
+
+function fakeStore() {
+  const rows = new Map<string, StoredQueueEntry>()
+  const key = (entryTarget: Target) => JSON.stringify([entryTarget.userId, entryTarget.kind, entryTarget.id, entryTarget.frame ?? null, !!entryTarget.ignored])
+  const clone = (entry: StoredQueueEntry): StoredQueueEntry => JSON.parse(JSON.stringify(entry)) as StoredQueueEntry
+  const store: ReplicaQueueStore = {
+    load: async () => [...rows.values()].map(clone),
+    put: async entry => {
+      const previous = rows.get(key(entry.target))
+      rows.set(key(entry.target), { ...clone(entry), lease: entry.lease ?? previous?.lease })
+    },
+    clearLease: async entryTarget => { const row = rows.get(key(entryTarget)); if (row) delete row.lease },
+    remove: async entryTarget => { rows.delete(key(entryTarget)) },
+  }
+  return { store, rows }
+}
+
+async function until(condition: () => boolean) {
+  const deadline = Date.now() + 5_000
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+test('queue entries survive a restart through the store', async () => {
+  const { store, rows } = fakeStore()
+  const settings = { root: undefined, gallery: { read: false, write: true, bytes: 1 },
+    people: { read: false, write: false, bytes: 1 }, workers: new Set(['worker']), floor: 1, port: 0, hydrate: false }
+  const options = { settings, enqueueSource: () => () => {}, resolve: async () => [], disk: () => undefined, store }
+  const first = new IngressQueue(options)
+  first.hint(target)
+  first.hint({ ...target, id: 'bulk' }, 'bulk')
+  const taken = first.take(false)
+  if (taken === undefined) throw new Error('missing entry')
+  await first.retry(taken)
+  await first.flush()
+  expect(rows.size).toBe(2)
+  expect([...rows.values()].find(row => row.target.id === 'item')?.attempts).toBe(1)
+  const second = new IngressQueue(options)
+  for (const row of await store.load()) second.restorePending(row)
+  const restored = second.take(false)
+  expect(restored?.target.id).toBe('item')
+  expect(restored?.attempts).toBe(1)
+  second.stop()
+})
+
+test('leased copies survive an ingress restart through the store', async () => {
+  active = true
+  worker.id = 'worker'
+  worker.credentialHash = tokenHash('secret')
+  worker.grants = [{ task: 'image.thumbnail' }]
+  valid = true
+  const { store, rows } = fakeStore()
+  const persisted = { ...target, id: 'persist' }
+  const persistedCover = { ...cover, target: persisted, revision: 'e'.repeat(64) }
+  currentCover = persistedCover
+  const settings = (port: number) => ({ root: undefined, gallery: { read: false, write: true, bytes: 1 },
+    people: { read: false, write: false, bytes: 1 }, workers: new Set(['worker']), floor: 1, port, hydrate: false })
+  let enqueue: (value: Target) => void = () => {}
+  const firstPort = await freePort()
+  const stopFirst = await startReplicaIngress({ settings: settings(firstPort),
+    enqueueSource: fn => { enqueue = fn; return () => {} }, resolve: async () => [currentCover], disk: () => disk, store })
+  let lease = ''
+  try {
+    enqueue(persisted)
+    await until(() => rows.size === 1)
+    const claimed = await fetch(`http://127.0.0.1:${firstPort}/claim`, { method: 'POST', headers: { Authorization: 'Bearer secret' } })
+    const result = await claimed.json() as { job: { lease: string } }
+    lease = result.job.lease
+    expect(lease).toMatch(/^[a-f0-9]{64}$/)
+    expect([...rows.values()][0]?.lease?.hash).toBe(tokenHash(lease))
+  } finally { stopFirst() }
+  const secondPort = await freePort()
+  const stopSecond = await startReplicaIngress({ settings: settings(secondPort),
+    enqueueSource: () => () => {}, resolve: async () => [currentCover], disk: () => disk, store })
+  try {
+    const delivered = await fetch(`http://127.0.0.1:${secondPort}/copy`, { method: 'POST', headers: { Authorization: 'Bearer secret',
+      'X-Worker-Lease': lease, 'Content-Type': 'image/webp' }, body: image })
+    expect(delivered.status).toBe(204)
+    expect((await disk.read(persistedCover))?.equals(image)).toBe(true)
+    await until(() => rows.size === 0)
+  } finally { stopSecond() }
 })

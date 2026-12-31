@@ -44,15 +44,15 @@ export class IngressCopy {
   async copy(req: IncomingMessage, worker: Worker) {
     const token = single(req, 'x-worker-lease')
     if (token === undefined || !/^[a-f0-9]{64}$/.test(token)) return HTTP.BAD_REQUEST
-    const lease = this.jobs.consume(token, worker)
+    const lease = await this.jobs.consume(token, worker)
     if (lease === undefined) return HTTP.FORBIDDEN
     let status: number = HTTP.CONFLICT
     try {
       status = validHeaders(req, lease) ? await this.receive({ req, lease, worker }) : HTTP.BAD_REQUEST
       return status
     } finally {
-      this.queue.finish(lease.entry)
-      if (status !== HTTP.NO_CONTENT) this.queue.retry(lease.entry)
+      await this.queue.finish(lease.entry)
+      if (status !== HTTP.NO_CONTENT) await this.queue.retry(lease.entry)
     }
   }
 }
