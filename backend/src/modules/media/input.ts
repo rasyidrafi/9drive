@@ -6,7 +6,7 @@ import { HTTP } from '../../utils/http-status.js'
 import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { provider } from '../compression/provider.js'
 import { inspectVersion } from '../renditions/source.js'
-import { sourcePin } from '../s3/source-condition.js'
+import { sameValidatorGeneration, sourcePin } from '../s3/source-condition.js'
 import { signedInput } from '../workers/signed-input.js'
 import { checkLease } from './scheduler.js'
 import { databaseTime } from './scheduler-lease.js'
@@ -84,18 +84,27 @@ export async function inspectMediaSource(job: Job): Promise<string> {
 }
 
 export async function verifyMediaSource(job: Job): Promise<void> {
-  if (job.sourceEtag === null || job.sourceEtag === '' || await inspectMediaSource(job) !== job.sourceEtag) throw sourceChanged()
+  if (job.sourceEtag === null || job.sourceEtag === '') throw sourceChanged()
+  const fresh = await inspectMediaSource(job)
+  /* WHY: A dated pin and a synthesized strong ETag can name the same
+   * generation; the digest-bound equivalence decides, not string equality. */
+  if (fresh !== job.sourceEtag &&
+      !sameValidatorGeneration({ first: job.sourceEtag, second: fresh, digest: job.file.contentSha256 ?? undefined })) {
+    throw sourceChanged()
+  }
 }
 
 async function pinSource({ access, initial, etag }: { access: InputLease; initial: Job; etag: string }): Promise<Job> {
   return await prisma.$transaction(async tx => {
     const job = await checkLease(tx, access)
-    if (!sameSource(initial, job) || (job.sourceEtag !== null && job.sourceEtag !== etag)) throw sourceChanged()
+    const repin = job.sourceEtag !== null && job.sourceEtag !== etag &&
+      sameValidatorGeneration({ first: job.sourceEtag, second: etag, digest: job.file.contentSha256 ?? undefined })
+    if (!sameSource(initial, job) || (job.sourceEtag !== null && job.sourceEtag !== etag && !repin)) throw sourceChanged()
     const now = await databaseTime(tx)
     const updated = await tx.mediaJob.updateMany({ where: {
       id: job.id, userId: job.userId, fileId: job.fileId, status: 'leased', workerId: access.worker.id,
       leaseHash: leaseDigest(access.lease), leaseExpiresAt: { gt: now }, sourceVersion: job.sourceVersion,
-      OR: [{ sourceEtag: null }, { sourceEtag: etag }],
+      OR: [{ sourceEtag: null }, { sourceEtag: etag }, ...(job.sourceEtag !== null ? [{ sourceEtag: job.sourceEtag }] : [])],
     }, data: { sourceEtag: etag } })
     if (updated.count !== 1) throw sourceChanged()
     return { ...job, sourceEtag: etag }

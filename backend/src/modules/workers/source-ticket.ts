@@ -13,7 +13,9 @@ export const sourceFields = {
 type Condition = { etag?: string; lastModified?: string; sha256?: string }
 
 export function oneCondition(value: Condition): boolean {
-  return value.etag !== undefined ? value.lastModified === undefined && value.sha256 === undefined : value.lastModified !== undefined
+  /* WHY: A strong ticket may carry the content digest alongside its ETag so
+   * the consumer can verify bytes, not just the conditional validator. */
+  return value.lastModified === undefined || (value.sha256 !== undefined && value.etag === undefined)
 }
 
 export const sourceTicket = z.strictObject({ url: z.string().max(maxUrlLength), ...sourceFields }).refine(oneCondition)

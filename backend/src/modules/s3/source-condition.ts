@@ -33,7 +33,15 @@ export function sameReadGeneration(observed: Generation, verified: Generation) {
   if (verified.version !== observed.version) return false
   /* WHY: A generation confirmed through its dated proof (digest-bound at
    * write verification) stays readable only as that same dated generation. */
-  if (verified.etag === '""') return sameDatedGeneration(observed, verified)
+  if (verified.etag === '""') {
+    if (observed.etag === '""') return sameDatedGeneration(observed, verified)
+    /* WHY: Gateways that synthesize a strong ETag from size+modtime return a
+     * strong value for this same dated generation. Equal modtime is the same
+     * acceptance the blank-validator path always used; callers additionally
+     * fence size/digest where their generation model requires it. */
+    const time = verifiedDatedTime(verified)
+    return time !== undefined && observed.modifiedAt?.getTime() === time
+  }
   if (!isStrongEtagValue(verified.etag)) return false
   if (observed.etag !== '""') return observed.etag === verified.etag
   const time = verifiedDatedTime(verified)
@@ -79,11 +87,12 @@ export function sameValidatorGeneration({ first, second, digest }: {
   return isStrongEtagValue(first) && first === second
 }
 
-export function sourceCondition(pin: string) {
+export function sourceCondition(pin: string, expectedDigest?: string | null) {
   const match = timePin.exec(pin)
   if (!match) {
     const etag = requireStorageEtag(pin)
-    return { command: { IfMatch: etag }, header: 'if-match', ticket: { etag } }
+    const sha256 = typeof expectedDigest === 'string' && /^[0-9a-f]{64}$/.test(expectedDigest) ? expectedDigest : undefined
+    return { command: { IfMatch: etag }, header: 'if-match', ticket: { etag, ...(sha256 !== undefined ? { sha256 } : {}) } }
   }
   const date = new Date(Number(match[1]))
   if (!Number.isFinite(date.getTime()) || date.getTime() <= 0 || date.getTime() % second !== 0) throw new DirectStorageUnsupported()

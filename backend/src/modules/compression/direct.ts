@@ -91,8 +91,9 @@ async function directVerification(job: Job) {
     { ...signingWindow(job), signableHeaders: new Set([condition.header]) },
   )).catch(() => null)
   if (url === null || !approved(url, condition.header)) return unavailable()
-  if (condition.ticket.etag !== undefined) return { url, etag: condition.ticket.etag, sizeBytes: String(row.bytes), sha256 }
-  return { url, lastModified: condition.ticket.lastModified, sizeBytes: String(row.bytes), sha256 }
+  const ticket = condition.ticket
+  if ('etag' in ticket) return { url, etag: ticket.etag, sizeBytes: String(row.bytes), sha256 }
+  return { url, lastModified: ticket.lastModified, sizeBytes: String(row.bytes), sha256 }
 }
 
 async function directPart(job: Job, request: Extract<DirectRequest, { offset: string }>) {

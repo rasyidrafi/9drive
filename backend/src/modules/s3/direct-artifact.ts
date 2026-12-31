@@ -57,7 +57,7 @@ function mismatch(): never {
 }
 
 async function readbackTicket(store: Awaited<ReturnType<typeof storage>>, target: {
-  key: string; etag: string; version: string | null; expiresAt: Date | null; range?: string
+  key: string; etag: string; version: string | null; expiresAt: Date | null; range?: string; sha256?: string
 }): Promise<VerificationTicket> {
   const command = new GetObjectCommand({ Bucket: store.bucket, Key: target.key, VersionId: target.version ?? undefined, IfMatch: target.etag, Range: target.range })
   const url = signedStorageUrl(await getSignedUrl(store.client, command, {
@@ -65,7 +65,7 @@ async function readbackTicket(store: Awaited<ReturnType<typeof storage>>, target
   }))
   const signed = url.searchParams.get('X-Amz-SignedHeaders')?.split(';')
   if (!signed?.includes('if-match') || (target.range !== undefined && !signed.includes('range'))) mismatch()
-  return { url: url.href, etag: target.etag }
+  return { url: url.href, etag: target.etag, ...(target.sha256 !== undefined ? { sha256: target.sha256 } : {}) }
 }
 
 export function artifactNeedsRepair(error: unknown): boolean {
@@ -124,7 +124,7 @@ async function readbackTicketIfNeeded({ store, options, generation, needsReadbac
       modifiedAt: generation.modifiedAt, digest: options.digest,
     })
   }
-  return await readbackTicket(store, { key: options.key, ...generation, expiresAt: options.expiresAt })
+  return await readbackTicket(store, { key: options.key, ...generation, expiresAt: options.expiresAt, sha256: options.digest })
 }
 
 async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Acknowledgment) {
@@ -135,7 +135,11 @@ async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Ac
     const generation = checkHead(head, { options, checksum, multipart: options.multipart === true })
     if (options.verifiedEtag !== undefined && options.verifiedEtag !== generation.etag) mismatch()
     if (options.verifiedLastModified !== undefined) {
-      if (generation.etag !== '""' || generation.modifiedAt == null ||
+      /* WHY: The acknowledgment binds the exact Last-Modified the worker
+       * observed on its conditional readback. A gateway may present that
+       * same generation with ''""'' or a synthesized strong ETag; the exact
+       * timestamp, not the validator form, is the acknowledgment contract. */
+      if (generation.modifiedAt == null ||
           new Date(options.verifiedLastModified).getTime() !== generation.modifiedAt.getTime()) mismatch()
       return { generation } as const
     }
@@ -176,7 +180,7 @@ export async function signArtifactInput(file: ArtifactSource, options: Retrieval
   try {
     const generation = await checkedGeneration(file, { options, store, checksum })
     if (generation.etag !== '""') {
-      return await readbackTicket(store, { ...generation, key: options.key, range: options.range, expiresAt: options.expiresAt })
+      return await readbackTicket(store, { ...generation, key: options.key, range: options.range, expiresAt: options.expiresAt, sha256: options.digest })
     }
     const pin = sourcePin({ etag: generation.etag, modifiedMs: generation.modifiedAt?.getTime() }, { digest: options.digest })
     const condition = sourceCondition(pin)

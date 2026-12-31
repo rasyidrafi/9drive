@@ -2,7 +2,7 @@ import { requestPublicationCheck } from './publication-check.js'
 import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
 import { sameOutputPin, type provider } from '../compression/provider.js'
-import { sameValidatorGeneration } from '../s3/source-condition.js'
+import { datedPinParts, sameValidatorGeneration } from '../s3/source-condition.js'
 import { abortable, abortFailure, changed, unavailable, type SourceFile, type SourceRange } from './source-provider.js'
 
 type Provider = ReturnType<typeof provider>
@@ -16,6 +16,15 @@ function rejectSource(reason: Rejection): never {
 
 function matchesIdentity(info: ObjectInfo, { file, total }: { file: SourceFile; total: bigint }) {
   return info.id === file.providerFileId && info.size === total && typeof info.etag === 'string' && info.etag.length > 0
+}
+
+/* WHY: A dated pin binds the generation by digest. When the gateway now
+ * presents that same generation with a strong (possibly synthesized) ETag,
+ * identity + size + the pin's digest matching the file's current content
+ * hash prove it is the same bytes; only the validator form changed. */
+function isDatedRepin({ file, info, total }: { file: SourceFile; info: ObjectInfo; total: bigint }) {
+  const dated = datedPinParts(file.checksum ?? '')
+  return dated !== null && file.contentSha256 !== null && dated.digest === file.contentSha256 && info.size === total
 }
 
 export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
@@ -33,6 +42,7 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
   if (!matches || !hasExpectedMimeType(info, file)) {
     await requestPublicationCheck(file, info.etag)
     if (matches) rejectSource('MEDIA_TYPE')
+    if (isDatedRepin({ file, info, total })) return info
     rejectSource(info.etag === '""' ? 'DATED_GENERATION' : 'CHECKSUM')
   }
   return info

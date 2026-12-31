@@ -1,4 +1,4 @@
-import { sourcePin } from '../s3/source-condition.js'
+import { sameValidatorGeneration, sourcePin } from '../s3/source-condition.js'
 import { HTTP } from '../../utils/http-status.js'
 import type { ConnectedAccount, File, CompressionJob } from '@prisma/client'
 import { HttpError } from '../../utils/http-error.js'
@@ -94,15 +94,26 @@ export async function inspectVersion(file: StorageContext, expected: ExpectedVer
   const info = await provider(file).inspect(file, expected.id)
   return info === null ? null : pinOutput(info, expected.sha256)
 }
+function pinChanged({ stored, currentPin, digest }: { stored: string | null | undefined; currentPin: string; digest: string | null }): boolean {
+  const pin = stored ?? ''
+  return pin !== '' && pin !== currentPin &&
+    !sameValidatorGeneration({ first: pin, second: currentPin, digest: digest ?? undefined })
+}
+
+function sourceConflicts(job: Job, info: ObjectInfo): boolean {
+  const file = job.file
+  return info.id !== file.providerFileId || info.size !== job.originalBytes ||
+    pinChanged({ stored: job.sourceEtag, currentPin: info.etag, digest: file.contentSha256 }) ||
+    pinChanged({ stored: file.checksum, currentPin: info.checksum, digest: file.contentSha256 })
+}
+
 export async function inspectSource(job: Job) {
   const file = job.file
   current(job)
   const observed = await provider(file).inspect(file, file.providerFileId)
   if (!observed) conflict()
   const info = { ...observed, etag: sourcePin(observed, { digest: file.contentSha256 }) }
-  if (info.id !== file.providerFileId || info.size !== job.originalBytes ||
-    ((job.sourceEtag ?? '') !== '' && job.sourceEtag !== info.etag) ||
-    ((file.checksum ?? '') !== '' && file.checksum !== info.checksum)) conflict()
+  if (sourceConflicts(job, info)) conflict()
   return info
 }
 async function outputHead(job: Job) {
