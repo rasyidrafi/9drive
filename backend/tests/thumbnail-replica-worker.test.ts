@@ -136,6 +136,35 @@ describe('replica worker', () => {
       expect(count).toBe(1)
     }
   })
+  test('unpinned grants bind to the exact modification time', async () => {
+    const modified = Date.parse('Wed, 30 Dec 2026 04:40:46 GMT')
+    const unpinned = url.replace('host%3Bif-match', 'host')
+    const run = async (headers: Record<string, string>, extra: Record<string, unknown> = {}) => {
+      let count = 0
+      const mock = (async () => {
+        count++
+        if (count === 1) return Response.json({ job: { ...job, url: unpinned, ifMatch: undefined, verifiedModifiedMs: modified, ...extra } })
+        if (count === 2) return new Response(data, { headers })
+        return new Response(null, { status: 204 })
+      }) as unknown as typeof fetch
+      return { copied: await copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: mock }), count }
+    }
+    const exact = new Date(modified).toUTCString()
+    const base = { 'content-type': 'image/webp', 'content-length': String(data.length) }
+    expect(await run({ ...base, 'last-modified': exact })).toEqual({ copied: true, count: 3 })
+    expect(await run({ ...base, etag: '""', 'last-modified': exact })).toEqual({ copied: true, count: 3 })
+    expect(await run({ ...base, etag: '"other"', 'last-modified': exact })).toEqual({ copied: true, count: 3 })
+    await expect(run({ ...base, 'last-modified': new Date(modified + 1000).toUTCString() })).rejects.toMatchObject({ stage: 'source-modified' })
+    await expect(run({ ...base })).rejects.toMatchObject({ stage: 'source-modified' })
+    let unboundCount = 0
+    const unbound = (async () => {
+      unboundCount++
+      return Response.json({ job: { ...job, url: unpinned, ifMatch: undefined, verifiedModifiedMs: undefined } })
+    }) as unknown as typeof fetch
+    await expect(copyReplicaOnce({ endpoint, token: 'secret', signal: new AbortController().signal, fetcher: unbound }))
+      .rejects.toMatchObject({ stage: 'claim-shape' })
+    expect(unboundCount).toBe(1)
+  })
   test('aborts a stalled response stream and cancels it without copying', async () => {
     const controller = new AbortController()
     let cancelled = false

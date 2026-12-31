@@ -73,12 +73,13 @@ function validateVersion(params: URLSearchParams): string | null {
   return version
 }
 
-function validatePin(params: URLSearchParams, ifMatch: string | undefined): void {
+function validatePin(params: URLSearchParams, job: Pick<Job, 'ifMatch' | 'verifiedModifiedMs'>): void {
   const version = validateVersion(params)
   const signed = single(params, 'X-Amz-SignedHeaders')?.split(';') ?? []
   if (!signed.includes('host')) throw new Error('Missing signed host')
-  if (ifMatch !== undefined && !signed.includes('if-match')) throw new Error('Unsigned condition')
-  if (version === null && ifMatch === undefined) throw new Error('Missing storage pin')
+  if (job.ifMatch !== undefined && !signed.includes('if-match')) throw new Error('Unsigned condition')
+  // WHY: A grant rebound to the object's exact modification time carries neither pin; grants with no binding at all stay invalid.
+  if (version === null && job.ifMatch === undefined && job.verifiedModifiedMs === undefined) throw new Error('Missing storage pin')
 }
 
 function requireSigned(params: URLSearchParams): void {
@@ -94,7 +95,7 @@ function parseJob(value: unknown): Job | null {
   if (url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.hash !== '') throw new Error('Invalid storage grant')
   validateKey(decodeURIComponent(url.pathname), job.digest)
   requireSigned(url.searchParams)
-  validatePin(url.searchParams, job.ifMatch)
+  validatePin(url.searchParams, job)
   return job
 }
 
@@ -146,8 +147,13 @@ function checkResponse(response: Response, { status, signal, stage }: { status: 
 }
 
 function generationFailure(headers: Headers, job: Job): Stage | null {
+  if (job.ifMatch === undefined) {
+    if (job.verifiedModifiedMs === undefined) return null
+    // WHY: Grants rebound by exact modification time have no ETag to compare; the exact date binds the read and length plus SHA-256 still verify the body.
+    return headers.get('last-modified') === new Date(job.verifiedModifiedMs).toUTCString() ? null : 'source-modified'
+  }
   const etag = headers.get('etag')
-  if (job.ifMatch === undefined || etag === null || etag === job.ifMatch) return null
+  if (etag === null || etag === job.ifMatch) return null
   if (etag !== '""') return 'source-etag'
   // WHY: Some gateways lose the ETag after publication. The exact verified date and full digest must still match.
   if (job.verifiedModifiedMs === undefined ||
