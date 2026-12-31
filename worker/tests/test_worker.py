@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 from nine_drive_worker import Job, PluginError, siglip
 from nine_drive_worker.client import InvalidPreview, _read_frames, MAX_IMAGE, MAX_JSON
+from nine_drive_worker.input_policy import empty_result, should_skip_frame
 from nine_drive_worker.runner import _infer_frames
 from nine_drive_worker.client import ApiError, Client, Config, Credential, Grant, Lease, ProtocolError, WorkerError, parse_grants
 from nine_drive_worker.credentials import enroll, open_credential
@@ -136,6 +137,33 @@ class FrameTests(unittest.TestCase):
         with patch.object(siglip, '_frame_scores', return_value=weak):
             result = _infer_frames([WEBP, WEBP], job, siglip.process)
         self.assertAlmostEqual(result['labels'][0]['score'], .002)
+
+
+class InputPolicyTests(unittest.TestCase):
+    face_job = Job(JOB, 'face.analysis', 4, 'nine-drive/yunet-edgeface-s-gamma',
+                   'yunet23mar-edgeface-s-gamma-v2', 1, 'preview-1536', 'image/webp')
+
+    def test_face_bad_frames_complete_empty(self):
+        plugin = Mock(side_effect=PluginError('INVALID_INPUT'))
+        result = _infer_frames([WEBP, WEBP], self.face_job, plugin)
+        self.assertEqual(result, {'faces': []})
+
+    def test_face_zero_frames_complete_empty(self):
+        result = _infer_frames([], self.face_job, Mock())
+        self.assertEqual(result, {'faces': []})
+
+    def test_non_face_bad_frame_stays_strict(self):
+        job = Job(JOB, 'image.ocr', 1, 'test-model', 'V1', 1, 'preview-384', 'image/webp')
+        plugin = Mock(side_effect=PluginError('INVALID_INPUT'))
+        with self.assertRaises(PluginError):
+            _infer_frames([WEBP], job, plugin)
+
+    def test_policy_table(self):
+        self.assertTrue(should_skip_frame('face.analysis', PluginError('INVALID_INPUT')))
+        self.assertFalse(should_skip_frame('image.ocr', PluginError('INVALID_INPUT')))
+        self.assertFalse(should_skip_frame('face.analysis', ValueError('x')))
+        self.assertEqual(empty_result('face.analysis'), {'faces': []})
+        self.assertIsNone(empty_result('image.ocr'))
 
 
 class PreviewStorage(BaseHTTPRequestHandler):

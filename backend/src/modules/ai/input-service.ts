@@ -21,6 +21,7 @@ import {
   MAX_PREVIEW_BYTES,
 } from './input-rendition.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
+import { missingSourceAction } from './input-policy.js'
 import { getProfile, type ProfileSpec } from './profiles.js'
 import { resultSourceVersion } from './result-source.js'
 import { isModelAgnostic, permitsExecution } from './tasks.js'
@@ -343,7 +344,7 @@ function permanentPreviewFailure(error: unknown) {
   return error instanceof HttpError && !artifactNeedsRepair(error) && error.status < HTTP.INTERNAL_SERVER_ERROR && error.status !== HTTP.TOO_MANY_REQUESTS
 }
 
-/* WHY: A source object that no longer exists in storage can never become ready; deferring it forever would cycle the job indefinitely. Best-effort input returns no frames so the worker completes with an empty result. Transient inspect failures still defer below. */
+/* WHY: A source object that no longer exists in storage can never become ready; deferring it forever would cycle the job indefinitely. The input policy decides per task: empty-result tasks complete with no frames, others fail terminally. Transient inspect failures still defer below. */
 async function sourceObjectMissing(file: PreviewFile): Promise<boolean> {
   try {
     return await provider(file).inspect(file, file.providerFileId) === null
@@ -361,7 +362,10 @@ export async function leasedArtifact(request: RenderRequest) {
     return selected ? await leasedThumbnail(request, { before, selected }) : await signedFrames(before, request)
   } catch (error) {
     if (signal.aborted || !await currentLease(before, request)) return null
-    if (await sourceObjectMissing(before.file)) return { frames: [] }
+    if (await sourceObjectMissing(before.file)) {
+      if (missingSourceAction(before.job.task) === 'empty-frames') return { frames: [] }
+      throw new HttpError(HTTP.UNPROCESSABLE_CONTENT, 'AI_SOURCE_MISSING', 'Source object no longer exists.')
+    }
     if (permanentPreviewFailure(error)) throw error
     return await deferMissingArtifact(before.job, request)
   }

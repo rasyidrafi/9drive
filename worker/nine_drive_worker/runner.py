@@ -15,6 +15,7 @@ from .aggregation import aggregate
 from .client import (MAX_COMPLETION_BYTES, ApiError, InvalidPreview, TransportError, WorkerError,
                      completion_envelope, encode_json)
 from .faces import MAX_FRAME_CANDIDATES, QUALITY_FIELDS
+from .input_policy import empty_result, should_skip_frame
 from .profiles import frame_limit, job_profile, is_adaptive_face
 
 HEARTBEAT_INTERVAL = 60
@@ -483,9 +484,13 @@ def _validate_assembled_result(result, job, frame_count):
 
 def _infer_frames(frames, job, plugin):
     profile = job_profile(job, job.task)
-    # WHY: Best-effort face analysis: a corrupt frame, an undecodable still, or no frames at all (missing/broken source) must complete with an empty result instead of failing the job into a retry loop. Other tasks keep strict input accounting.
-    if job.task == 'face.analysis' and len(frames) == 0:
-        return validate_result({'faces': []}, job.task, job)
+    # WHY: Input defects are decided centrally in input_policy: tasks with a
+    # legitimate empty result (face analysis) skip bad frames and complete
+    # empty instead of failing into a retry loop; other tasks stay strict.
+    if len(frames) == 0:
+        empty = empty_result(job.task)
+        if empty is not None:
+            return validate_result(empty, job.task, job)
     if not 1 <= len(frames) <= frame_limit(profile):
         raise PluginError('INVALID_INPUT')
     if job.task == 'image.caption':
@@ -498,14 +503,18 @@ def _infer_frames(frames, job, plugin):
     inferred = 0
     for frame in frames:
         try:
-            results.append(validate_result(plugin(frame, job), job.task, job))
-            inferred += 1
-        except PluginError:
-            if job.task != 'face.analysis':
+            raw = plugin(frame, job)
+        except PluginError as error:
+            if not should_skip_frame(job.task, error):
                 raise
-            results.append(validate_result({'faces': []}, job.task, job))
-    if job.task == 'face.analysis' and inferred == 0:
-        return validate_result({'faces': []}, job.task, job)
+            results.append(validate_result(empty_result(job.task), job.task, job))
+            continue
+        results.append(validate_result(raw, job.task, job))
+        inferred += 1
+    if inferred == 0:
+        empty = empty_result(job.task)
+        if empty is not None:
+            return validate_result(empty, job.task, job)
     result = aggregate(results, job)
     # Validate the assembled result without permitting plugins to supply frame IDs.
     return _validate_assembled_result(result, job, len(frames))

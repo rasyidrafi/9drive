@@ -28,6 +28,7 @@ import {
   type ProcessingJob,
   type ProcessingTask,
 } from './protocol.js'
+import { failureDisposition } from './input-policy.js'
 import {
   createHostResourceReporter,
   type ProcessingResources,
@@ -404,7 +405,7 @@ async function reportFailure(
     timeoutMs: number
   },
 ): Promise<void> {
-  if (signal.aborted || (error instanceof ProcessingWorkerError && error.code === ERROR_LEASE_LOST)) {
+  if (failureDisposition(error, signal.aborted) === 'abandon') {
     return
   }
   logWorkerFailure(error)
@@ -428,7 +429,7 @@ async function handleJobError(
     options: ProcessingRunnerOptions
   },
 ): Promise<void> {
-  if (error instanceof ProcessingWorkerError && error.code === ERROR_LEASE_LOST) {
+  if (failureDisposition(error, false) === 'abandon') {
     leaseLost.abort()
   }
   await reportFailure(client, {
