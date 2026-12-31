@@ -71,6 +71,9 @@ export type CompressionRunnerOptions = CompressionWorkerTiming & {
   concurrency?: number
   capabilities?: Record<string, unknown>
   scratchBytes?: bigint
+  /* WHY: On shutdown the claim loop stops taking new work immediately while
+   * in-flight jobs (driven by `signal`) finish within the stop grace window. */
+  claimSignal?: AbortSignal
 }
 
 const DEFAULT_HEARTBEAT_MS = 15_000
@@ -469,8 +472,8 @@ async function sendHeartbeats(client: CompressionWorkerClientLike, { tasks, sign
   }
 }
 
-async function pollOnce(client: CompressionWorkerClientLike, { signal, options, concurrency, active, admission }: {
-  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
+async function pollOnce(client: CompressionWorkerClientLike, { signal, claimSignal, options, concurrency, active, admission }: {
+  signal: AbortSignal; claimSignal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
 }): Promise<void> {
   if (active.size >= concurrency) {
     await Promise.race(active)
@@ -478,13 +481,14 @@ async function pollOnce(client: CompressionWorkerClientLike, { signal, options, 
   }
   const limit = await admission.claimLimit(active.size)
   if (limit === undefined) {
-    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
-  const job = await raceAbort(client.claim(signal, limit), signal)
+  const job = await raceAbort(client.claim(claimSignal, limit), claimSignal)
   assertLease(signal)
+  if (claimSignal.aborted) return
   if (job === null) {
-    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
   const work = processCompressionJob(client, { job, signal, options })
@@ -494,15 +498,15 @@ async function pollOnce(client: CompressionWorkerClientLike, { signal, options, 
 }
 
 async function pollJobs(client: CompressionWorkerClientLike, context: {
-  signal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
+  signal: AbortSignal; claimSignal: AbortSignal; options: CompressionRunnerOptions; concurrency: number; active: Set<Promise<void>>; admission: ReturnType<typeof createScratchAdmission>
 }): Promise<void> {
-  const { signal, options, active } = context
+  const { claimSignal, options, active } = context
   try {
-    while (!signal.aborted) {
+    while (!claimSignal.aborted) {
       try {
         await pollOnce(client, context)
       } catch {
-        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, claimSignal)
       }
     }
   } finally {
@@ -521,11 +525,12 @@ export async function runCompressionWorker(
   const admission = createScratchAdmission({ compression: tasks.includes(VIDEO_TASK), workRoot: options.workRoot, budgetBytes: options.scratchBytes, concurrency })
   const capabilities = scratchCapabilities(options.capabilities, admission.maxInputBytes)
   const active = new Set<Promise<void>>()
+  const claimSignal = options.claimSignal ?? signal
   const heartbeat = sendHeartbeats(client, {
-    tasks, signal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities, admission,
+    tasks, signal: claimSignal, intervalMs: options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, concurrency: options.concurrency, active, capabilities, admission,
   })
   try {
-    await pollJobs(client, { signal, options: { ...options, tasks, engines, capabilities }, concurrency, active, admission })
+    await pollJobs(client, { signal, claimSignal, options: { ...options, tasks, engines, capabilities }, concurrency, active, admission })
   } finally {
     await Promise.allSettled([heartbeat])
   }

@@ -10,6 +10,7 @@ import { runProcessingWorker } from '../modules/processing-worker/runner.js'
 
 const DEFAULT_API_URL = 'http://backend:4000/worker/v2/processing'
 const DEFAULT_CONCURRENCY = 1
+const STOP_GRACE_MS = 40_000
 const CONCURRENCY_PATTERN = /^[1-9][0-9]*$/
 const CREDENTIAL_ERROR = 'Missing processing worker credential.'
 const TASKS_ERROR = 'Invalid processing tasks configuration.'
@@ -71,22 +72,40 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const config = await loadConfiguration(env)
   const endpoint = replicaEndpoint(env.THUMBNAIL_REPLICA_URL)
   const client = new ProcessingWorkerClient(config.apiUrl, config.token)
-  const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
-  const replica = runReplicaWorker({ endpoint, token: config.token, signal: controller.signal })
+  /* WHY: Stop claiming immediately on SIGTERM/SIGINT but let in-flight jobs
+   * finish within the unit's 45s TimeoutStopSec grace instead of aborting
+   * them mid-flight; a second signal aborts jobs right away. */
+  const jobController = new AbortController()
+  const claimController = new AbortController()
+  let stopping = false
+  let grace: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    if (stopping) {
+      jobController.abort()
+      return
+    }
+    stopping = true
+    claimController.abort()
+    grace = setTimeout(() => jobController.abort(), STOP_GRACE_MS)
+    grace.unref()
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  const replica = runReplicaWorker({ endpoint, token: config.token, signal: claimController.signal })
   try {
     await runProcessingWorker(client, {
-      signal: controller.signal,
+      signal: jobController.signal,
+      claimSignal: claimController.signal,
       tasks: config.tasks,
       concurrency: config.concurrency,
     })
   } finally {
-    controller.abort()
+    claimController.abort()
     await replica
-    process.removeListener('SIGINT', stop)
-    process.removeListener('SIGTERM', stop)
+    jobController.abort()
+    if (grace) clearTimeout(grace)
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
   }
 }
 

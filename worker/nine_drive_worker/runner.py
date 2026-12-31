@@ -4,6 +4,7 @@ from dataclasses import replace
 import importlib
 import math
 import re
+import signal
 import sys
 from threading import Event, Thread
 import time
@@ -592,6 +593,17 @@ def process_job(client, lease, plugin):
 
 
 def run(client, plugin, once):
+    if not once:
+        # WHY: systemd stops workers with SIGTERM, not SIGINT. Route it
+        # through the KeyboardInterrupt path in process_job so an in-flight
+        # lease is released instead of abandoned to expiry.
+        def _raise_keyboard_interrupt(_signum, _frame):
+            raise KeyboardInterrupt
+
+        try:
+            signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
+        except (ValueError, OSError):
+            pass
     heartbeat_due = 0
     backoff = 1
     while True:

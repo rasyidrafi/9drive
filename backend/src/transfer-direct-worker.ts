@@ -23,7 +23,7 @@ async function processNext(signal: AbortSignal, operation: () => Promise<boolean
   try {
     return await operation()
   } catch (error) {
-    if (!controller.signal.aborted) console.error('Direct worker attempt failed', failureStage(error))
+    if (!jobController.signal.aborted) console.error('Direct worker attempt failed', failureStage(error))
     return false
   }
 }
@@ -39,21 +39,36 @@ async function runQueue(signal: AbortSignal, operations: Array<() => Promise<boo
 }
 
 const config = await remoteTransferClientConfig()
-const controller = new AbortController()
-const stop = () => controller.abort()
-process.once('SIGINT', stop)
-process.once('SIGTERM', stop)
+const STOP_GRACE_MS = 40_000
+const jobController = new AbortController()
+const claimController = new AbortController()
+let stopping = false
+let grace: ReturnType<typeof setTimeout> | undefined
+const stop = () => {
+  if (stopping) {
+    jobController.abort()
+    return
+  }
+  stopping = true
+  claimController.abort()
+  grace = setTimeout(() => jobController.abort(), STOP_GRACE_MS)
+  grace.unref()
+}
+process.on('SIGINT', stop)
+process.on('SIGTERM', stop)
 try {
   await cleanupDirectScratch(config.root)
-  const { signal } = controller
-  const options = { ...config, signal }
+  const options = { ...config, signal: jobController.signal }
   await Promise.all([
-    runQueue(signal, [() => runVerification(options)]),
-    runQueue(signal, [
-      () => runArchive({ ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(archiveTimeoutMs)]) }),
+    runQueue(claimController.signal, [() => runVerification(options)]),
+    runQueue(claimController.signal, [
+      () => runArchive({ ...options, signal: AbortSignal.any([jobController.signal, AbortSignal.timeout(archiveTimeoutMs)]) }),
     ]),
   ])
 } finally {
-  process.removeListener('SIGINT', stop)
-  process.removeListener('SIGTERM', stop)
+  claimController.abort()
+  jobController.abort()
+  if (grace) clearTimeout(grace)
+  process.off('SIGINT', stop)
+  process.off('SIGTERM', stop)
 }

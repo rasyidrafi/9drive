@@ -85,18 +85,34 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
   const config = await loadConfiguration(env)
   const { engines, capabilities } = await compressionEngines(config, env)
   const client = new CompressionWorkerClient(config.apiUrl, config.token)
-  const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const STOP_GRACE_MS = 40_000
+  const jobController = new AbortController()
+  const claimController = new AbortController()
+  let stopping = false
+  let grace: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    if (stopping) {
+      jobController.abort()
+      return
+    }
+    stopping = true
+    claimController.abort()
+    grace = setTimeout(() => jobController.abort(), STOP_GRACE_MS)
+    grace.unref()
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
   try {
     await runCompressionWorker(client, {
-      signal: controller.signal, tasks: config.tasks, engines, capabilities,
+      signal: jobController.signal, claimSignal: claimController.signal, tasks: config.tasks, engines, capabilities,
       ...(config.concurrency === undefined ? {} : { concurrency: config.concurrency }),
     })
   } finally {
-    process.removeListener('SIGINT', stop)
-    process.removeListener('SIGTERM', stop)
+    claimController.abort()
+    jobController.abort()
+    if (grace) clearTimeout(grace)
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
   }
 }
 

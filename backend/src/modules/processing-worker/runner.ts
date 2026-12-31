@@ -108,6 +108,9 @@ export type ProcessingRunnerOptions = ProcessingWorkerTiming & {
   capabilities?: ProcessingCapabilities
   acquireSlot?: ProcessingSlotAcquirer
   scratchBytes?: bigint
+  /* WHY: On shutdown the claim loop stops taking new work immediately while
+   * in-flight jobs (driven by `signal`) finish within the stop grace window. */
+  claimSignal?: AbortSignal
 }
 
 type JobPaths = {
@@ -378,9 +381,13 @@ async function runJobPhases(
   await client.complete(job, { result, signal })
 }
 
+const ERROR_MESSAGE_MAX_LENGTH = 300
+
 function logWorkerFailure(error: unknown) {
   const known = error instanceof ProcessingWorkerError && Object.values(PROCESSING_ERROR_CODES).includes(error.code)
-  console.warn('[processing] Job failed:', known ? error.code : 'EXECUTION_FAILED')
+  const name = error instanceof Error ? error.name : typeof error
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, ERROR_MESSAGE_MAX_LENGTH)
+  console.warn('[processing] Job failed:', known ? error.code : 'EXECUTION_FAILED', `${name}: ${message}`)
 }
 
 async function reportFailure(
@@ -555,40 +562,41 @@ function trackJob(
 type PollContext = {
   options: ProcessingRunnerOptions
   signal: AbortSignal
+  claimSignal: AbortSignal
   concurrency: number
   activeCount: ActiveCounter
   admission: ReturnType<typeof createScratchAdmission>
 }
 
 async function pollOnce(client: ProcessingWorkerClientLike, context: PollContext & { active: Set<Promise<void>> }): Promise<void> {
-  const { options, signal, concurrency, activeCount, admission, active } = context
+  const { options, signal, claimSignal, concurrency, activeCount, admission, active } = context
   if (active.size >= concurrency) {
     await Promise.race(active)
     return
   }
   const limit = await admission.claimLimit(active.size)
   if (limit === undefined) {
-    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
-  const job = await client.claim(signal, limit)
-  if (signal.aborted) return
+  const job = await client.claim(claimSignal, limit)
+  if (claimSignal.aborted) return
   if (job === null) {
-    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+    await delay(options.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
     return
   }
   trackJob(client, { job, signal, options, active, activeCount })
 }
 
 async function pollJobs(client: ProcessingWorkerClientLike, context: PollContext): Promise<void> {
-  const { signal, options } = context
+  const { claimSignal, options } = context
   const active = new Set<Promise<void>>()
   try {
-    while (!stopped(signal)) {
+    while (!stopped(claimSignal)) {
       try {
         await pollOnce(client, { ...context, active })
       } catch {
-        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+        await delay(options.errorPollMs ?? DEFAULT_ERROR_POLL_MS, claimSignal)
       }
     }
   } finally {
@@ -608,17 +616,18 @@ export async function runProcessingWorker(
     ? capabilityReport({ tasks, concurrency, maxInputBytes })
     : limitCapabilities(options.capabilities, maxInputBytes)
   const activeCount: ActiveCounter = { value: 0 }
+  const claimSignal = options.claimSignal ?? signal
   const heartbeat = heartbeatLoop(client, {
     tasks,
     concurrency,
     capabilities,
     resources: options.resources ?? createHostResourceReporter(),
     activeCount,
-    signal,
+    signal: claimSignal,
     intervalMs: options.heartbeatMs ?? PROCESSING_HEARTBEAT_MS,
   })
   try {
-    await pollJobs(client, { options: { ...options, capabilities }, signal, concurrency, activeCount, admission })
+    await pollJobs(client, { options: { ...options, capabilities }, signal, claimSignal, concurrency, activeCount, admission })
   } finally {
     await Promise.allSettled([heartbeat])
   }

@@ -30,7 +30,7 @@ export type WorkerTiming = {
 }
 
 type ProcessJobOptions = { job: MediaClaim; shutdown: AbortSignal; timing?: WorkerTiming }
-type WorkerOptions = { signal: AbortSignal; timing?: WorkerTiming }
+type WorkerOptions = { signal: AbortSignal; claimSignal?: AbortSignal; timing?: WorkerTiming }
 
 async function delay(ms: number, signal: AbortSignal) {
   if (isStopped(signal)) return
@@ -138,22 +138,23 @@ async function sendHeartbeats(client: WorkerClient, { signal, intervalMs, active
   }
 }
 
-export async function runMediaWorker(client: WorkerClient, { signal, timing = {} }: WorkerOptions) {
+export async function runMediaWorker(client: WorkerClient, { signal, claimSignal: claimOption, timing = {} }: WorkerOptions) {
+  const claimSignal = claimOption ?? signal
   const active = new Set<Promise<void>>()
-  const heartbeat = sendHeartbeats(client, { signal, intervalMs: timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, active })
+  const heartbeat = sendHeartbeats(client, { signal: claimSignal, intervalMs: timing.heartbeatMs ?? DEFAULT_HEARTBEAT_MS, active })
   try {
-    while (!isStopped(signal)) {
+    while (!isStopped(claimSignal)) {
       try {
         if (active.size >= mediaCapacity) await Promise.race(active)
-        signal.throwIfAborted()
-        const job = await client.claim(signal)
-        signal.throwIfAborted()
+        claimSignal.throwIfAborted()
+        const job = await client.claim(claimSignal)
+        claimSignal.throwIfAborted()
         if (job) {
           const work = processMediaJob(client, { job, shutdown: signal, timing }).finally(() => active.delete(work))
           active.add(work)
-        } else await delay(timing.idlePollMs ?? DEFAULT_IDLE_POLL_MS, signal)
+        } else await delay(timing.idlePollMs ?? DEFAULT_IDLE_POLL_MS, claimSignal)
       } catch {
-        await delay(timing.errorPollMs ?? DEFAULT_ERROR_POLL_MS, signal)
+        await delay(timing.errorPollMs ?? DEFAULT_ERROR_POLL_MS, claimSignal)
       }
     }
   } finally {
@@ -171,24 +172,49 @@ async function credential(env: NodeJS.ProcessEnv = process.env): Promise<string>
   return token
 }
 
+const STOP_GRACE_MS = 40_000
+
+/* WHY: Stop claiming immediately on SIGTERM/SIGINT but let in-flight jobs
+ * finish within the unit's 45s TimeoutStopSec grace instead of aborting
+ * them mid-flight; a second signal aborts jobs right away. */
+function gracefulStopControllers() {
+  const jobController = new AbortController()
+  const claimController = new AbortController()
+  let stopping = false
+  let grace: ReturnType<typeof setTimeout> | undefined
+  const stop = () => {
+    if (stopping) {
+      jobController.abort()
+      return
+    }
+    stopping = true
+    claimController.abort()
+    grace = setTimeout(() => jobController.abort(), STOP_GRACE_MS)
+    grace.unref()
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  const clearGrace = () => { if (grace) clearTimeout(grace) }
+  return { jobController, claimController, stop, clearGrace }
+}
+
 async function main() {
   const token = await credential()
   const endpoint = replicaEndpoint(process.env.THUMBNAIL_REPLICA_URL)
   const client = new MediaWorkerClient(process.env.MEDIA_API_URL ?? DEFAULT_MEDIA_API, token)
   const { renderThumbnail: render } = await import('../modules/media-renderer/renderer.js')
-  const controller = new AbortController()
-  const stop = () => controller.abort()
-  process.once('SIGINT', stop)
-  process.once('SIGTERM', stop)
+  const { jobController, claimController, stop, clearGrace } = gracefulStopControllers()
   const metrics = setInterval(flushRenderMetrics, METRICS_INTERVAL_MS).unref()
-  const replica = runReplicaWorker({ endpoint, token, signal: controller.signal })
-  try { await runMediaWorker(client, { signal: controller.signal, timing: { render } }) } finally {
-    controller.abort()
+  const replica = runReplicaWorker({ endpoint, token, signal: claimController.signal })
+  try { await runMediaWorker(client, { signal: jobController.signal, claimSignal: claimController.signal, timing: { render } }) } finally {
+    claimController.abort()
     await replica
+    jobController.abort()
+    clearGrace()
     clearInterval(metrics)
     flushRenderMetrics()
-    process.removeListener('SIGINT', stop)
-    process.removeListener('SIGTERM', stop)
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
   }
 }
 
