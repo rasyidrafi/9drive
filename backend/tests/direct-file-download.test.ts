@@ -6,7 +6,7 @@ Object.assign(process.env, {
   JWT_ACCESS_SECRET: 'test-only'.repeat(4), TOKEN_ENCRYPTION_KEY: 'test-only'.repeat(4),
 })
 
-test('signs a short-lived HTTPS object GET with secure attachment disposition, without fetching content', async () => {
+test('signs HTTPS object GETs with secure attachment disposition, without fetching content', async () => {
   const { encryptText } = await import('../src/utils/crypto.js')
   const { prisma } = await import('../src/config/prisma.js')
   const { signedFileUrl } = await import('../src/modules/files/signed-file.js')
@@ -30,6 +30,8 @@ test('signs a short-lived HTTPS object GET with secure attachment disposition, w
   const signed = new URL(await signedFileUrl(file, 'attachment'))
   assert.equal(signed.protocol, 'https:')
   assert.equal(signed.searchParams.get('X-Amz-Expires'), '60')
+  const inline = new URL(await signedFileUrl({ ...file, mimeType: 'video/mp4' }, 'inline'))
+  assert.equal(inline.searchParams.get('X-Amz-Expires'), '600')
   assert.match(signed.searchParams.get('response-content-disposition') ?? '', /^attachment;/)
   await assert.rejects(signedFileUrl({ ...file, provider: 'google_drive' }, 'attachment'), { code: 'DIRECT_DOWNLOAD_UNSUPPORTED' })
   accountStatus = 'disconnected'

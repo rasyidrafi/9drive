@@ -10,7 +10,9 @@ import { acquireS3Client, getS3ConfigForAccount } from '../s3/s3.service.js'
 import type { Response } from 'express'
 
 type FileWithAccount = File & { connectedAccount: ConnectedAccount }
-const SIGNED_URL_TTL_SECONDS = 60
+const ATTACHMENT_SIGNED_URL_TTL_SECONDS = 60
+// WHY: Media pipelines pin the redirected URL for later range reads, so an inline URL must outlive the preview capability window (frontend renews at 540s, token lasts 600s). At 60s, ranges start failing about a minute after load and force a renew/remount cycle.
+const INLINE_SIGNED_URL_TTL_SECONDS = 600
 const REDIRECT_FOUND = 302
 
 export async function signedFileUrl(file: FileWithAccount, disposition: 'inline' | 'attachment') {
@@ -28,7 +30,7 @@ export async function signedFileUrl(file: FileWithAccount, disposition: 'inline'
         ResponseCacheControl: 'private, no-store',
         // WHY: S3 response headers cannot enforce the application's CSP; active HTML/SVG must not render inline.
         ResponseContentType: disposition === 'inline' && !/^(image\/(?!svg\+xml)|video\/|audio\/|application\/pdf$)/i.test(file.mimeType) ? 'application/octet-stream' : file.mimeType,
-      }), { expiresIn: SIGNED_URL_TTL_SECONDS })
+      }), { expiresIn: disposition === 'inline' ? INLINE_SIGNED_URL_TTL_SECONDS : ATTACHMENT_SIGNED_URL_TTL_SECONDS })
       const parsed = new URL(url)
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('HTTPS required')
       return parsed.href
