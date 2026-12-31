@@ -2,7 +2,7 @@ import { requestPublicationCheck } from './publication-check.js'
 import { prisma } from '../../config/prisma.js'
 import { sourceVersion } from '../media/version.js'
 import { sameOutputPin, type provider } from '../compression/provider.js'
-import { datedPinParts, sameValidatorGeneration } from '../s3/source-condition.js'
+import { datedPinParts, isStrongEtagValue, sameValidatorGeneration } from '../s3/source-condition.js'
 import { abortable, abortFailure, changed, unavailable, type SourceFile, type SourceRange } from './source-provider.js'
 
 type Provider = ReturnType<typeof provider>
@@ -22,9 +22,25 @@ function matchesIdentity(info: ObjectInfo, { file, total }: { file: SourceFile; 
  * presents that same generation with a strong (possibly synthesized) ETag,
  * identity + size + the pin's digest matching the file's current content
  * hash prove it is the same bytes; only the validator form changed. */
+/* WHY: The gateway proxy synthesizes ETags as sha256(size:lastModified)[:32]. Object modtime can drift by a few seconds between the publication HEAD and later HEADs (finalization), changing the synthetic value for identical bytes. Only this well-formed synthetic shape gets the digest-bound fallbacks below; blank or dated HEADs keep the exact published-output contract. */
+const SYNTHETIC_ETAG = /^"[0-9a-f]{32}"$/
+
+function isSyntheticEtag(value: unknown): boolean {
+  return typeof value === 'string' && SYNTHETIC_ETAG.test(value)
+}
+
 function isDatedRepin({ file, info, total }: { file: SourceFile; info: ObjectInfo; total: bigint }) {
   const dated = datedPinParts(file.checksum ?? '')
-  return dated !== null && file.contentSha256 !== null && dated.digest === file.contentSha256 && info.size === total
+  return dated !== null && file.contentSha256 !== null && dated.digest === file.contentSha256 && info.size === total && isSyntheticEtag(info.etag)
+}
+
+/* WHY: A strong pin recorded under an earlier synthetic generation (or a blank pin never upgraded) no longer string-matches HEAD, yet identity and size are exact and the readback ticket carries the content digest the worker verifies. The digest, not the stale form, is the integrity proof here; a dated pin with a mismatched digest still rejects above. */
+function isStalePinWithDigest({ file, info }: { file: SourceFile; info: ObjectInfo }) {
+  if (file.contentSha256 === null || file.contentSha256 === '') return false
+  if (datedPinParts(file.checksum ?? '') !== null) return false
+  if (!isSyntheticEtag(info.etag)) return false
+  const pin = file.checksum ?? ''
+  return pin === '' || pin === '""' || isStrongEtagValue(pin)
 }
 
 export async function inspectVersion(file: SourceFile, { store, total, signal }: SourceRange & { store: Provider }): Promise<ObjectInfo> {
@@ -43,6 +59,7 @@ export async function inspectVersion(file: SourceFile, { store, total, signal }:
     await requestPublicationCheck(file, info.etag)
     if (matches) rejectSource('MEDIA_TYPE')
     if (isDatedRepin({ file, info, total })) return info
+    if (isStalePinWithDigest({ file, info })) return info
     rejectSource(info.etag === '""' ? 'DATED_GENERATION' : 'CHECKSUM')
   }
   return info
