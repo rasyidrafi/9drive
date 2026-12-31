@@ -133,7 +133,10 @@ async function inspectUpload(file: ArtifactSource, options: ArtifactOptions & Ac
   try {
     const head = await inspectMetadata(store, options.key)
     const generation = checkHead(head, { options, checksum, multipart: options.multipart === true })
-    if (options.verifiedEtag !== undefined && options.verifiedEtag !== generation.etag) mismatch()
+    if (options.verifiedEtag !== undefined && !sameReadGeneration(generation, {
+      etag: options.verifiedEtag, version: generation.version,
+      modifiedAt: options.verifiedLastModified !== undefined ? new Date(options.verifiedLastModified) : generation.modifiedAt,
+    })) mismatch()
     if (options.verifiedLastModified !== undefined) {
       /* WHY: The acknowledgment binds the exact Last-Modified the worker
        * observed on its conditional readback. A gateway may present that
