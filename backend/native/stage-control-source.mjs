@@ -2,7 +2,8 @@ import { copyFile, mkdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 const [, , target, destination] = process.argv
-if (!['ai', 'core'].includes(target) || !destination) throw new Error('Usage: bun native/stage-control-source.mjs <ai|core> <destination>')
+if (!['ai', 'core'].includes(target) || !destination) throw new Error('Usage: bun native/stage-control-source.mjs <ai|core> <destination|--check>')
+const checkOnly = destination === '--check'
 
 // Include computed imports and the metadata-only commands used by operators.
 const entries = [
@@ -22,7 +23,8 @@ const build = await Bun.build({
 })
 if (!build.success || !build.metafile) throw new Error('Cannot trace control services')
 const files = new Map()
-const forbidden = /^(?:transfer-direct-worker\.ts|scripts\/.*-worker\.ts|modules\/(?:compressor|processing-worker|media-worker|media-renderer)\/|modules\/media-frames\/(?!(?:limits|dimensions|abortable)\.ts$)|modules\/archive\/worker|modules\/renditions\/remote-engine)/
+// WHY: Only these exact media-frames files are pure synchronous descriptor/allocator modules with no I/O or decoder imports.
+const forbidden = /^(?:transfer-direct-worker\.ts|scripts\/.*-worker\.ts|modules\/(?:compressor|processing-worker|media-worker|media-renderer)\/|modules\/media-frames\/(?!(?:limits|dimensions|abortable|face-events|face-reservoir)\.ts$)|modules\/archive\/worker|modules\/renditions\/remote-engine)/
 const blocked = []
 for (const [path, input] of Object.entries(build.metafile.inputs)) {
   const file = await realpath(path)
@@ -37,9 +39,12 @@ for (const [path, input] of Object.entries(build.metafile.inputs)) {
 }
 if (blocked.length) throw new Error('Control graph contains worker code: ' + blocked.join(', '))
 for (const name of entries) if (!files.has(name)) throw new Error('Missing control service ' + name)
-for (const [name, file] of files) {
-  const output = resolve(destination, name)
-  await mkdir(dirname(output), { recursive: true })
-  await copyFile(file, output)
+if (checkOnly) console.log('Checked ' + files.size + ' control source files for ' + target)
+else {
+  for (const [name, file] of files) {
+    const output = resolve(destination, name)
+    await mkdir(dirname(output), { recursive: true })
+    await copyFile(file, output)
+  }
+  console.log('Staged ' + files.size + ' control source files for ' + target)
 }
-console.log('Staged ' + files.size + ' control source files for ' + target)

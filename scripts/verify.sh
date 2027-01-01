@@ -25,6 +25,7 @@ verify_backend() (
     bun run test:ai
   else
     bun run build
+    bun native/stage-control-source.mjs ai --check
     bun run test:1
     bun run test:2
     bun run test:3
