@@ -9,6 +9,19 @@ test('processing input never falls back to an API byte stream', async () => {
     request: async () => { requests++; return new Response('media') },
     receive: async () => { received = true },
   })).rejects.toThrow('Direct input unavailable')
+  // WHY: A 200 response without the direct ticket marker is a deterministic protocol
+  // violation, not a transient ticket failure, so it fails fast without fallback.
+  expect(requests).toBe(1)
+  expect(received).toBe(false)
+})
+
+test('processing input retries transient ticket failures without falling back to bytes', async () => {
+  let requests = 0
+  let received = false
+  await expect(fetchInput({ signal: new AbortController().signal, timeoutMs: 1000 }, {
+    request: async () => { requests++; return new Response('media', { status: 503 }) },
+    receive: async () => { received = true },
+  })).rejects.toThrow('Direct input unavailable')
   // WHY: Transient ticket/provider failures retry with a fresh ticket (3 attempts) before failing.
   expect(requests).toBe(3)
   expect(received).toBe(false)
