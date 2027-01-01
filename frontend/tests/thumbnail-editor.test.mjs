@@ -6,6 +6,8 @@ import { createServer } from 'vite'
 
 let dom, vite, createElement, act, createRoot, ThumbnailEditor, ThumbnailWorkflow
 let root, container, props
+const thumbnailVersion = 'a'.repeat(64)
+const nextThumbnailVersion = 'b'.repeat(64)
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'development'
@@ -24,6 +26,16 @@ beforeAll(async () => {
   })
   ;({ ThumbnailEditor } = await vite.ssrLoadModule('/src/components/drive/ThumbnailEditor.tsx'))
   ;({ ThumbnailWorkflow } = await vite.ssrLoadModule('/src/components/drive/ThumbnailWorkflow.tsx'))
+  const { setAuthSession } = await vite.ssrLoadModule('/src/lib/auth.ts')
+  const { bindThumbnailSession } = await vite.ssrLoadModule('/src/lib/thumbnail-policy.ts')
+  const token = `x.${Buffer.from(JSON.stringify({
+    sub: 'owner', sid: 'thumbnail-editor', exp: Math.floor(Date.now() / 1000) + 3600,
+  })).toString('base64url')}.x`
+  setAuthSession({
+    accessToken: token, sessionId: 'thumbnail-editor',
+    user: { id: 'owner', name: 'Test', email: 'owner@example.test', role: 'admin' },
+  })
+  bindThumbnailSession()
 })
 
 afterEach(async () => {
@@ -43,12 +55,17 @@ async function render(overrides = {}) {
 }
 
 async function renderWorkflow(overrides) {
-  const settings = { x: 0.25, y: 0.75, timestampMs: 500, status: 'ready', thumbnailVersion: 'v1' }
+  const settings = { x: 0.25, y: 0.75, timestampMs: 500, status: 'ready', thumbnailVersion }
   const writes = []
   const paths = []
   spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
     const { pathname, search } = new URL(url)
     paths.push(pathname + search)
+    // WHY: Saved stills now load through the authorized preview batch, not a direct GET.
+    if (pathname === '/files/batch/thumbnails' && options.method === 'POST') {
+      const { items } = JSON.parse(options.body)
+      return Response.json({ items: items.map(({ id, version }) => ({ id, version, state: 'resolve' })) })
+    }
     if (pathname.endsWith('/thumbnail')) {
       const header = Buffer.from('524946461600000057454250565038580a00000000000000090000090000', 'hex')
       return new Response(header, { headers: { 'Content-Type': 'image/webp' } })
@@ -56,7 +73,7 @@ async function renderWorkflow(overrides) {
     if (options.method !== 'PUT') return Response.json(settings)
     const value = JSON.parse(options.body)
     writes.push(value)
-    return Response.json({ ...settings, ...value, thumbnailVersion: 'v2' })
+    return Response.json({ ...settings, ...value, thumbnailVersion: nextThumbnailVersion })
   })
   container = document.createElement('div')
   document.body.append(container)
@@ -84,7 +101,8 @@ test('repositions the saved still for an animation without submitting a new time
   }
   onTestFinished(() => { delete globalThis.Image })
   const { paths, writes } = await renderWorkflow({ action: 'position' })
-  assert.ok(paths.includes('/files/animated/thumbnail?v=v1'))
+  await flush()
+  assert.ok(paths.includes(`/files/animated/thumbnail?v=${thumbnailVersion}`))
   assert.match(image().getAttribute('src'), /^blob:/)
   assert.notEqual(image().getAttribute('src'), 'blob:original')
   await load(100, 100)
@@ -117,6 +135,10 @@ const button = label => [...container.querySelectorAll('button')].find(item => i
 const preview = label => [...container.querySelectorAll('.thumbnail-editor-preview')].find(item => item.textContent.includes(label))
 const position = () => preview('Desktop').querySelector('img').style.objectPosition.split(' ').map(value => parseFloat(value) / 100)
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} should be close to ${expected}`)
+
+async function flush() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+}
 
 async function load(width, height) {
   Object.defineProperties(image(), {
