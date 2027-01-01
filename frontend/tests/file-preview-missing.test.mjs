@@ -78,19 +78,19 @@ test('a preview already resolved closes when it disappears from the listing', as
 })
 
 
-test('file listing presentation routes a generic or misdeclared source to its effective media viewer', async () => {
+test('file preview routes by the file mimeType', async () => {
   const file = mapFile({ id: 'missing', name: 'unknown.bin', mimeType: 'application/octet-stream',
-    sizeBytes: '10', createdAt: '2026-01-01T00:00:00Z', thumbnailVersion: 'v1',
-    presentation: { mimeType: 'video/mp4', outcome: 'PARTIAL', version: 'artifact-v1' } })
+    sizeBytes: '10', createdAt: '2026-01-01T00:00:00Z', thumbnailVersion: 'v1' })
   const view = await mount({ files: [file] })
   assert.equal(file.mimeType, 'application/octet-stream')
   assert.equal(file.kind, 'doc')
+  assert.equal(view.selectedKind, null)
+  assert.equal(view.isMedia, false)
+  await view.update({ files: [{ ...file, mimeType: 'video/mp4' }] })
   assert.equal(view.selectedKind, 'video')
   assert.equal(view.isMedia, true)
   assert.equal(view.mediaIndex, 0)
-  assert.equal(view.media[0].presentation.version, 'artifact-v1')
-  await view.update({ files: [{ ...file, mimeType: 'video/mp4',
-    presentation: { mimeType: 'image/jpeg', outcome: 'REPAIRED', version: 'artifact-v2' } }] })
+  await view.update({ files: [{ ...file, mimeType: 'image/jpeg' }] })
   assert.equal(view.selectedKind, 'image')
   assert.equal(view.isMedia, true)
 })

@@ -133,6 +133,22 @@ try {
   assert.deepEqual(parts, [1, 2, 2, 2, 2, 2, 3])
   const { files } = await request('/files', owner)
   assert.equal(files.length, 1)
+  // WHY: Upload verification finishes asynchronously in a worker; download
+  // conflicts until it clears, so poll like the duplicates lookup below.
+  {
+    const seen = []
+    const deadline = Date.now() + 60_000
+    for (;;) {
+      const probe = await fetch(`${origin}/api/files/${files[0].id}/download`, {
+        headers: { Authorization: `Bearer ${owner}` }, redirect: 'manual',
+      })
+      seen.push(probe.status)
+      await probe.arrayBuffer()
+      if (probe.status === 302) break
+      assert.ok(Date.now() < deadline, `download never became ready: ${seen.join(',')}`)
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
   const result = await downloadDirect(`${origin}/api/files/${files[0].id}/download`, owner)
   assert.equal(result.status, 200)
   assert.ok(bytes.equals(Buffer.from(await result.arrayBuffer())))
@@ -185,13 +201,13 @@ try {
   await page.getByRole('button', { name: 'Open sample.png menu' }).waitFor()
   await page.goto(origin + '/gallery')
   const photo = page.getByRole('button', { name: 'Preview photo: sample.png' })
-  await photo.locator('.private-thumbnail[data-ready="true"] img').waitFor()
+  await photo.locator('.private-thumbnail[data-ready="true"] img').waitFor({ timeout: 60_000 })
   const overview = await request('/system/media/overview', owner)
   assert.ok(overview.jobs.some(j => j.task === 'image.thumbnail' && j.status === 'completed' && j.workerId && j.workerId !== 'builtin'),
     'thumbnail must be produced by a registered external worker')
   assert.ok(overview.outputBytes > 0)
   await photo.click()
-  await page.getByRole('dialog').locator('.media-stage[data-ready=true] img').waitFor()
+  await page.getByRole('dialog').locator('.media-stage[data-ready=true] img').waitFor({ timeout: 60_000 })
   await page.keyboard.press('Escape')
   const gallery = await request('/gallery', owner)
   assert.equal((await request('/gallery?q=sample', owner)).files.length, 1)
@@ -229,6 +245,9 @@ try {
     await page.getByRole('button', { name: 'Open animated.gif menu' }).waitFor()
     await page.goto(origin + '/gallery')
     const poster = page.getByRole('button', { name: 'Preview photo: animated.gif' }).locator('.private-thumbnail[data-ready="true"] img')
+    // WHY: Worker-produced posters are asynchronous; readiness can exceed the
+    // default 15s wait under load.
+    await poster.waitFor({ timeout: 60_000 })
     const red = await poster.evaluate(async img => {
       await img.decode()
       const ctx = document.createElement('canvas').getContext('2d')

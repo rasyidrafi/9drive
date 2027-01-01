@@ -15,16 +15,48 @@ Object.assign(process.env, {
   AI_ENABLED: 'false',
   MEDIA_WORKER_TOKEN: MEDIA_TOKEN,
   COMPRESSION_WORKER_TOKEN: COMPRESSION_TOKEN,
+  TRUSTED_COMPRESSION_WORKER_ID: 'compression-worker-1',
 })
 
 const { prisma } = require('../src/config/prisma.js') as typeof import('../src/config/prisma.js')
 const { app } = require('../src/app.js') as typeof import('../src/app.js')
+const { leaseDigest } = require('../src/modules/media/types.js') as typeof import('../src/modules/media/types.js')
+const { tokenHash } = require('../src/modules/workers/runtime.js') as typeof import('../src/modules/workers/runtime.js')
 
 let server: Server
 let base: string
 
 beforeAll(async () => {
-  Reflect.set(prisma.registeredWorker, 'findFirst', async () => null)
+  // WHY: Env-token builtin auth was removed; workers authenticate only as registered credentials.
+  const mediaHash = leaseDigest(MEDIA_TOKEN)
+  const compressionHash = tokenHash(COMPRESSION_TOKEN)
+  const mediaWorker = {
+    id: 'media-worker-1', userId: 'owner-1', status: 'active', managedKey: null,
+    grants: [{ task: 'image.thumbnail' }, { task: 'video.thumbnail' }],
+    compressionGrants: [], credentialHash: mediaHash,
+    mediaHeartbeatAt: null, mediaOnlineSince: null, user: { status: 'active' },
+  }
+  const compressionWorker = {
+    id: 'compression-worker-1', userId: 'owner-1', status: 'active', managedKey: null,
+    grants: [], compressionGrants: ['image.compress', 'video.compress'],
+    credentialHash: compressionHash,
+    mediaHeartbeatAt: null, mediaOnlineSince: null, user: { status: 'active' },
+  }
+  const findFirst = async (args: { where?: { credentialHash?: string; id?: string } }) => {
+    if (args?.where?.credentialHash === mediaHash || args?.where?.id === mediaWorker.id) return mediaWorker
+    if (args?.where?.credentialHash === compressionHash || args?.where?.id === compressionWorker.id) return compressionWorker
+    return null
+  }
+  Reflect.set(prisma.registeredWorker, 'findFirst', findFirst)
+  const tx = {
+    $queryRaw: async () => [{ id: compressionWorker.id }],
+    registeredWorker: {
+      findFirst,
+      update: async () => ({}),
+      updateMany: async () => ({ count: 1 }),
+    },
+  }
+  Reflect.set(prisma, '$transaction', async (run: (txClient: typeof tx) => Promise<unknown>) => run(tx))
   server = app.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address()

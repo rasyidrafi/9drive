@@ -66,8 +66,10 @@ async function waitForStoredCover(page, { id, revision }) {
 }
 
 async function assertLoaded(image) {
-  await image.waitFor()
-  await image.page().waitForFunction(node => node.complete && node.naturalWidth > 0, await image.elementHandle())
+  // WHY: Worker-produced covers are asynchronous; readiness can exceed the
+  // default 15s wait under load.
+  await image.waitFor({ timeout: 60_000 })
+  await image.page().waitForFunction(node => node.complete && node.naturalWidth > 0, await image.elementHandle(), { timeout: 60_000 })
 }
 
 async function checkResidentTransition({ page, file, grant, label, action, image }) {

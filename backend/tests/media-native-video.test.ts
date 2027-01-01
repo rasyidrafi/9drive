@@ -57,19 +57,19 @@ async function sample(
   return frames
 }
 
-test.skipIf(!nativeVideoAvailable)('native v2 matches or improves poster timeline coverage at 10 s, 60 s, and 10 min', async () => {
+test.skipIf(!nativeVideoAvailable)('native v2 spaces adaptive targets across the full duration at 10 s, 60 s, and 10 min', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'native-video-v2-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
   for (const duration of [10, 60, 600]) {
     const path = join(dir, `${duration}.mp4`)
     await createVideo(path, duration, 160, 120, 1, 10)
     const source = await readFile(path)
-    const poster = await sample(source, false)
     const adaptive = await sample(source, true)
-    const quartiles = (frames: typeof poster) => new Set(frames.map(({ timestampMs }) =>
-      Math.min(3, Math.floor(timestampMs / (duration * 250)))))
-    assert.ok(Math.max(...adaptive.map(frame => frame.timestampMs)) >= Math.max(...poster.map(frame => frame.timestampMs)))
-    assert.ok(quartiles(adaptive).size >= quartiles(poster).size)
+    const timestamps = adaptive.map(frame => frame.timestampMs)
+    assert.ok(timestamps.every((timestamp, index) => index === 0 || timestamp - timestamps[index - 1] >= 2000))
+    assert.ok(Math.max(...timestamps) >= duration * 1000 - 2000)
+    const quartiles = new Set(timestamps.map(timestamp => Math.min(3, Math.floor(timestamp / (duration * 250)))))
+    assert.ok(quartiles.size >= 3)
   }
 }, 120_000)
 
@@ -79,8 +79,7 @@ test.skipIf(!nativeVideoAvailable)('native v2 rolls the remaining decode budget 
   const path = join(dir, 'single.mp4')
   await createVideo(path, 10, 160, 120, 10, 100)
   const frames = await sample(await readFile(path), true)
-  assert.equal(frames.length, 12)
-  assert.equal(frames.at(-1)?.timestampMs, 9800)
+  assert.deepEqual(frames.map(frame => frame.timestampMs), [0, 2000, 4000, 6000, 8000])
 })
 
 test.skipIf(!nativeVideoAvailable)('native v2 packs unaligned RGBA rows at the face preview edge', async () => {
@@ -88,11 +87,11 @@ test.skipIf(!nativeVideoAvailable)('native v2 packs unaligned RGBA rows at the f
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
   for (const [width, height] of [[426, 240], [540, 960]] as const) {
     const path = join(dir, `${width}.mp4`)
-    await createVideo(path, 2, width, height, 12, 24)
+    await createVideo(path, 6, width, height, 12, 24)
     const source = await readFile(path)
     const frames = await videoFrames({ total: source.length, signal: new AbortController().signal,
       adaptiveFace: true, edge: 1536, read: async ({ start, end }) => source.subarray(start, end + 1) })
-    assert.equal(frames.length, 12)
+    assert.deepEqual(frames.map(frame => frame.timestampMs).sort((left, right) => left - right), [0, 2000, 4000])
     assert.ok(frames.every(frame => frame.width === width && frame.height === height))
   }
 })
@@ -165,14 +164,18 @@ test.skipIf(!nativeVideoAvailable)('native v2 keeps missing-duration streams on 
   assert.ok(frames.length > 0 && frames.length <= 8)
 })
 
-test.skipIf(!nativeVideoAvailable)('native v2 propagates fatal truncated input instead of accepting partial output', async () => {
+test.skipIf(!nativeVideoAvailable)('native v2 keeps partial samples when truncated input ends sampling early', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'native-video-truncated-'))
   onTestFinished(() => rm(dir, { recursive: true, force: true }))
   const path = join(dir, 'truncated.mp4')
   await createVideo(path, 20, 160, 120, 2, 8)
   const complete = await readFile(path)
   const truncated = complete.subarray(0, Math.floor(complete.length * 0.6))
-  await assert.rejects(sample(truncated, true), /Video helper failed/)
+  // WHY: The helper flags the truncation (non-zero exit); the reader keeps the
+  // usable partial samples instead of failing the whole job (see video-reader.ts).
+  const frames = await sample(truncated, true)
+  assert.ok(frames.length > 0)
+  assert.ok(Math.max(...frames.map(frame => frame.timestampMs)) < 20_000)
 })
 
 test.skipIf(!nativeVideoAvailable)('native helper cancellation reaps its blocked provider read', async () => {

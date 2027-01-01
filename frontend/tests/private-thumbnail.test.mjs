@@ -68,6 +68,7 @@ test('consumer uses cache leases, promotes visible tiles, releases safely and ke
   assert.match(lease, /acquireThumbnail\(/)
   assert.match(lease, /lease\.promote\(\)/)
   assert.match(lease, /next\.invalidated\.then\(/)
+  assert.match(lease, /this\.acquire\(retryPriority\)/)
   assert.match(lease, /next\.url !== resolved/)
   assert.match(source, /removeAttribute\('src'\)/)
   assert.match(lease, /current\?\.release\(\)/)

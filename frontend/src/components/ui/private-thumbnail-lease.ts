@@ -75,12 +75,15 @@ export class ThumbnailTileLease {
     const warm = url !== null && url !== ''
     if (warm) this.display.show(url, true)
     void next.invalidated.then(() => {
-      if (!this.active || this.lease !== next) return
-      this.failed = true
-      this.invalidated = true
-      this.active = false
+      if (!this.active || this.failed || this.lease !== next) return
+      /* WHY: Cache clears, listing updates and superseded entries dispose
+       * live leases without invalidating the file itself. Genuine failures
+       * arrive through ready rejection first and set failed, so re-acquire
+       * here instead of leaving a mounted tile on permanent artwork. */
+      const retryPriority = this.priority ?? 'visible'
       this.release(false)
-      this.display.invalidate()
+      this.display.pending()
+      this.acquire(retryPriority)
     })
     void next.ready.then(
       (resolved) => {
@@ -88,8 +91,10 @@ export class ThumbnailTileLease {
         if (next.url !== resolved) return
         if (!warm) this.display.show(resolved, false)
       },
-      () => {
+      (error: unknown) => {
         if (!this.active || this.failed || this.lease !== next) return
+        // WHY: Aborted acquisitions are retried by the invalidated handler.
+        if (error instanceof DOMException && error.name === 'AbortError') return
         this.fail()
       },
     )

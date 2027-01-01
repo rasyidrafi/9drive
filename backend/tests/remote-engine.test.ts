@@ -78,7 +78,7 @@ test.skipIf(!available)('remote video uses job tiers rather than executor tier s
     const previous = process.env.RENDITION_TIERS
     process.env.RENDITION_TIERS = '1080'
     try {
-      const result = await execute({ task: 'video.rendition', input, outputDir, params: { tiers: '720', storyboard: true }, signal: signal() })
+      const result = await execute({ task: 'video.rendition', input, outputDir, params: { tiers: '720', storyboard: true, compressed: true }, signal: signal() })
       assert.equal(result.hls, 'master.m3u8')
       assert.ok(Array.isArray(result.variants))
       assert.equal(result.variants.length, 1)
@@ -129,7 +129,7 @@ test.skipIf(!available)('remote engine flattens HLS so every artifact is a safe 
     const input = await video(directory, '1280x960')
     const outputDir = path.join(directory, 'out')
     const result = await execute({
-      task: 'video.rendition', input, outputDir, params: {}, signal: signal(),
+      task: 'video.rendition', input, outputDir, params: { compressed: true }, signal: signal(),
     })
     assert.equal(result.state, 'ready')
     assert.equal(result.hls, 'master.m3u8')

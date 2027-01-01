@@ -93,6 +93,7 @@ typedef struct {
     int external_width;
     int external_height;
     int decode_fatal;
+    int input_eof;
     int allocation_limit;
     int draining;
     int key_packets;
@@ -686,6 +687,7 @@ static int next_frame(Sampler *s)
                     s->decode_fatal = 1;
                     return 0;
                 }
+                s->input_eof = 1;
                 s->draining = 1;
                 ret = avcodec_send_packet(s->codec, NULL);
                 if (s->allocation_limit) return 0;
@@ -1148,6 +1150,21 @@ static int sample_adaptive(Sampler *s)
         if (s->frames >= s->decoded_frame_limit || s->packets >= s->video_packet_limit ||
             s->pixels >= s->decode_pixel_limit || s->allocated_frames >= s->decoded_frame_limit)
             break;
+    }
+    /* WHY: Input that ends before the last target is truncated, not merely
+       budget-limited; never present partial samples as a complete timeline.
+       Budget exhaustion above keeps its partial-coverage behavior. */
+    if (s->input_eof && !s->decode_fatal && !s->allocation_limit &&
+        s->output_count < s->output_limit &&
+        s->frames < s->decoded_frame_limit && s->packets < s->video_packet_limit &&
+        s->pixels < s->decode_pixel_limit && s->allocated_frames < s->decoded_frame_limit) {
+        double covered_max = 0;
+        int64_t last_target = targets[target_count - 1].pts;
+        int i;
+        for (i = 0; i < covered_count; i++)
+            if (covered[i] > covered_max) covered_max = covered[i];
+        if (s->start + covered_max * (double)s->duration < (double)last_target)
+            s->decode_fatal = 1;
     }
     return 0;
 }
