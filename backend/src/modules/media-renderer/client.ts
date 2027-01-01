@@ -36,9 +36,9 @@ async function boundedBody(response: Response, limit: number): Promise<Buffer> {
       const result = await reader.read()
       if (result.done) break
       const value: unknown = result.value
-      if (!(value instanceof Uint8Array)) throw new MediaWorkerError('INPUT_UNAVAILABLE')
+      if (!(value instanceof Uint8Array)) throw new MediaWorkerError('INPUT_UNAVAILABLE', undefined, true)
       size += value.byteLength
-      if (size > limit) throw new MediaWorkerError('INPUT_UNAVAILABLE')
+      if (size > limit) throw new MediaWorkerError('INPUT_UNAVAILABLE', undefined, true)
       chunks.push(Buffer.from(value))
     }
     return Buffer.concat(chunks, size)
@@ -60,13 +60,14 @@ async function readExactRange(response: Response, length: number) {
   if ((declared !== null && (!/^\d+$/.test(declared) || Number(declared) !== length)) ||
       (encoding !== null && encoding.toLowerCase() !== 'identity')) {
     await discard(response)
-    throw new MediaWorkerError('INPUT_UNAVAILABLE')
+    throw new MediaWorkerError('INPUT_UNAVAILABLE', undefined, true)
   }
   try {
     const bytes = await boundedBody(response, length)
     if (bytes.length !== length) throw new MediaWorkerError('INPUT_UNAVAILABLE')
     return bytes
-  } catch {
+  } catch (error) {
+    if (error instanceof MediaWorkerError && error.permanent) throw error
     throw new MediaWorkerError('INPUT_UNAVAILABLE')
   }
 }
@@ -181,11 +182,11 @@ export class MediaWorkerClient {
       receive: async response => {
         if (response.status !== HTTP.PARTIAL_CONTENT) {
           await discard(response)
-          throw new MediaWorkerError('INPUT_UNAVAILABLE')
+          throw new MediaWorkerError('INPUT_UNAVAILABLE', response.status, true)
         }
         if (!hasExactContentRange(response.headers, { start, end, total })) {
           await discard(response)
-          throw new MediaWorkerError('INPUT_UNAVAILABLE')
+          throw new MediaWorkerError('INPUT_UNAVAILABLE', undefined, true)
         }
         return await readExactRange(response, length)
       },

@@ -212,7 +212,7 @@ test('a queued rendition gets one dispatch attempt while an inline producer can 
       const { dispatch } = await import('../src/modules/workers/dispatch.js')
       const options = { userId: state.current.userId, params: {}, signal: new AbortController().signal }
       await assert.rejects(dispatch({ ...options, task: 'image.rendition', sourceRef: ref(state.current) }), /attempts exhausted/)
-      await assert.rejects(dispatch({ ...options, task: 'people.grouping' }), /attempts exhausted/)
+      await assert.rejects(dispatch({ ...options, task: 'people.grouping', params: { request: {} } }), /attempts exhausted/)
       assert.deepEqual(created.map(({ task, attempt }) => [task, attempt]), [
         ['image.rendition', 0], ['people.grouping', 0], ['people.grouping', 1], ['people.grouping', 2],
       ])

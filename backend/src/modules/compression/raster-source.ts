@@ -1,6 +1,6 @@
 import { parsePng } from './validate-image-png.js'
 import { identifyMedia } from '../verification/identify.js'
-import { maxRasterPixels, withinRasterBudget } from './raster-budget.js'
+import { animationDurationMs, maxRasterPixels, withinAnimationBudget, withinRasterBudget } from './raster-budget.js'
 import { decodeHeif } from './heif.js'
 import sharp, { type Metadata } from 'sharp'
 import { maxBufferedImageBytes, maxImageInputBytes } from './policy.js'
@@ -77,7 +77,16 @@ async function raster(asset: Asset, signal: AbortSignal) {
 
 function checkRasterSize(meta: Metadata, pages: number) {
   if (!Number.isInteger(pages) || pages < 1 || !meta.width || !meta.height) unsafe()
-  if (!withinRasterBudget(meta.width * (meta.pageHeight ?? meta.height), pages)) {
+  const width = meta.width
+  const height = meta.pageHeight ?? meta.height
+  if (pages === 1) {
+    if (!withinRasterBudget(width * height, pages)) {
+      throw Object.assign(new Error('Raster budget exceeded'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
+    }
+    return
+  }
+  const durationMs = animationDurationMs(meta.delay)
+  if (durationMs === undefined || !withinAnimationBudget({ width, height, frames: pages, durationMs })) {
     throw Object.assign(new Error('Raster budget exceeded'), { code: 'RESOURCE_LIMIT_EXCEEDED' })
   }
 }

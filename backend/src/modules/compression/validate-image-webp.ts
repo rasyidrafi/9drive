@@ -1,5 +1,5 @@
 import type { WebpFrameInput } from '../media-frames/webp-frame-input.js'
-import { maxAnimationFrames } from './raster-budget.js'
+import { maxAnimationParseFrames } from './raster-budget.js'
 import { unsafe } from './validate-io.js'
 import type { WebpFacts } from './validate-image-types.js'
 
@@ -188,7 +188,7 @@ function parseWebpFrameSubchunks(state: WebpState, frame: WebpFrame): void {
 function parseWebpAnimationFrame(state: WebpState, chunk: WebpChunk): void {
   const frame = validateWebpAnimationFrameHeader(state, chunk)
   parseWebpFrameSubchunks(state, frame)
-  if (state.frames >= maxAnimationFrames) unsafe()
+  if (state.frames >= maxAnimationParseFrames) unsafe()
   state.framesForDecode?.push({ width: frame.width, height: frame.height, image: state.bytes.subarray(frame.subchunkStart, frame.subchunkEnd) })
   state.frames++
 }
@@ -217,7 +217,7 @@ function applyWebpChunk(state: WebpState, chunk: WebpChunk): void {
 }
 
 function validateWebpLayout(state: WebpState): void {
-  if (state.position !== state.bytes.length || state.frames > maxAnimationFrames) unsafe()
+  if (state.position !== state.bytes.length || state.frames > maxAnimationParseFrames) unsafe()
   if (state.frames > 0) {
     if (state.imageChunks !== 0 || state.animationChunks !== 1 || state.extendedChunks !== 1) unsafe()
     return

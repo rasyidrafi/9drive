@@ -33,6 +33,7 @@ type VisualFrameOptions = {
   singleFrame?: boolean
   adaptiveFace?: boolean
   authorize: () => Promise<boolean>
+  onSubmission?: (id: string) => Promise<void>
   dispatch?: PreviewDispatch
 }
 

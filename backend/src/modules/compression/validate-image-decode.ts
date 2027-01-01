@@ -1,4 +1,4 @@
-import { maxRasterPixels, withinRasterBudget } from './raster-budget.js'
+import { animationDurationMs, maxRasterPixels, withinAnimationBudget, withinRasterBudget } from './raster-budget.js'
 import sharp, { type Metadata } from 'sharp'
 import { check, unsafe } from './validate-io.js'
 
@@ -28,13 +28,15 @@ function validateDecodedDimensions(meta: Metadata, layout: DecodedLayout): void 
     unsafe()
 }
 
-function validateDecodedPages(layout: DecodedLayout, frames: number): void {
-  if (
-    !Number.isInteger(layout.pages) ||
-    layout.pages !== frames ||
-    !withinRasterBudget(layout.width * layout.height, layout.pages)
-  )
-    unsafe()
+function validateDecodedPages(options: { layout: DecodedLayout; frames: number; delays: number[] | undefined }): void {
+  const { layout, frames, delays } = options
+  if (!Number.isInteger(layout.pages) || layout.pages !== frames) unsafe()
+  if (layout.pages === 1) {
+    if (!withinRasterBudget(layout.width * layout.height, layout.pages)) unsafe()
+    return
+  }
+  const durationMs = animationDurationMs(delays)
+  if (durationMs === undefined || !withinAnimationBudget({ width: layout.width, height: layout.height, frames: layout.pages, durationMs })) unsafe()
 }
 
 function validateDecodedFormat(meta: Metadata, expected: string): void {
@@ -84,7 +86,7 @@ function validateDecodedMetadata(options: MetadataCheckOptions): DecodedLayout {
   const height = options.meta.pageHeight ?? options.meta.height
   const layout = { width, height, pages }
   validateDecodedDimensions(options.meta, layout)
-  validateDecodedPages(layout, options.frames)
+  validateDecodedPages({ layout, frames: options.frames, delays: options.meta.delay })
   validateDecodedFormat(options.meta, options.expected)
   validateDecodedSideMetadata(options.meta)
   validateAnimationDelays(options.meta, layout)

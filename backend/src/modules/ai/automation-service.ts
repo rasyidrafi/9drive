@@ -8,6 +8,7 @@ import { loadCurrentTaxonomy } from './taxonomy-repository.js'
 import { isModelAgnostic } from './tasks.js'
 import { delayAiForFiles } from './compression.js'
 import { getProfile, historicalProfile } from './profiles.js'
+import { attachUploadPreparations } from './prepared-input-admission.js'
 import { automationSnapshot } from './automation-snapshot.js'
 import { lockOwnerProfile, profileUnavailable } from './owner-profile.js'
 
@@ -247,6 +248,7 @@ export function reconcileUploads(userId: string) {
     `
     if (files.length === 0) return { queued: 0, more: false }
     const jobs = await buildUploadJobs(tx, { userId, files, policy, profiles })
+    await attachUploadPreparations(tx, { userId, jobs })
     const { count: queued } = jobs.length ? await tx.aiJob.createMany({ data: jobs, skipDuplicates: true }) : { count: 0 }
     await delayAiForFiles({ tx, userId, fileIds: [...new Set(jobs.map(job => job.fileId))] })
     await tx.$executeRaw(Prisma.sql`

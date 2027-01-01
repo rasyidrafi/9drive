@@ -20,6 +20,7 @@ export type RemotePreviewOptions = {
   adaptiveFace?: boolean
   signal: AbortSignal
   authorize: () => Promise<boolean>
+  onSubmission?: (id: string) => Promise<void>
   dispatch?: PreviewDispatch
 }
 export type WebpReceipt = { key: string; bytes: number; digest: string; mime: 'image/webp' }
@@ -68,7 +69,7 @@ export async function remotePreviewFrames(options: RemotePreviewOptions): Promis
   if (file.provider !== 's3' || !await check()) throw unavailable()
   let frames: PreviewFrame[] | undefined
   await (options.dispatch ?? dispatch)({
-    task: 'ai.preview', userId: file.userId, signal, check,
+    task: 'ai.preview', userId: file.userId, signal, check, onSubmission: options.onSubmission,
     sourceRef: { id: file.id, size, version: sourceVersion(file) },
     ...(video ? { rangeSource: { size } } : {}),
     params: { mediaTask: task, edge, mimeType, singleFrame, adaptiveFace: options.adaptiveFace ?? false,

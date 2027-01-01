@@ -191,14 +191,26 @@ function MergedDetectionSection({ rows, now, overlay, onChange, refreshing }: { 
   </section>
 }
 
+function detectionStatus({ jobs, task, now }: {
+  jobs: DisplayJob[]; task: typeof faceAnalysisTask | typeof objectDetectionTask; now: number
+}) {
+  const matching = jobs.filter(job => job.task === task)
+  if (!matching.length) return null
+  const label = task === faceAnalysisTask ? 'Faces' : 'Objects'
+  const incomplete = matching.find(job => job.status === 'failed') ?? matching.find(job => job.status !== 'completed')
+  const attempt = incomplete ? jobStatusText(incomplete, now).toLowerCase() : null
+  if (matching.some(job => job.resultId !== null)) return `${label} published${attempt === null ? '' : ` (job: ${attempt})`}`
+  return `${label} ${attempt ?? 'completed'}`
+}
+
 function MergedDetectionHeader({ jobs, now, open, toggle }: {
   jobs: DisplayJob[]; now: number; open: boolean; toggle: () => void
 }) {
-  const incomplete = jobs.find(job => job.status === 'failed') ?? jobs.find(job => job.status !== 'completed')
+  const status = ([faceAnalysisTask, objectDetectionTask] as const)
+    .map(task => detectionStatus({ jobs, task, now })).filter(Boolean).join(' · ')
   return <button type="button" aria-expanded={open} className="flex w-full items-center gap-2 py-3 text-left" onClick={toggle}>
     <Scan size={16} className="shrink-0 text-accent"/><span className="grow font-semibold">Face &amp; object detection</span>
-    {!jobs.length ? <span className="text-xs text-dim">Not started</span> : incomplete
-      ? <span className="text-xs text-dim">{jobStatusText(incomplete, now)}</span> : <Check aria-label="Completed" size={15} className="text-accent"/>}
+    <span className="text-right text-xs text-dim">{status || 'Not started'}</span>
     <ChevronDown className={open ? 'shrink-0 rotate-180' : 'shrink-0'} size={15}/>
   </button>
 }

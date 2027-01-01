@@ -891,7 +891,7 @@ test('ignoring and restoring a face in the People inspector does not restart the
       previewRequests++
       return Response.json({ path: '/preview/clip', version: '1' })
     }
-    if (pathname.endsWith('/media.json')) return Response.json({ state: 'original' })
+    if (pathname.endsWith('/media.json')) return Response.json({ state: 'original', safeOriginal: true })
     if (pathname.endsWith('/policy')) return Response.json({ videoFaceEnabled: true })
     if (pathname.endsWith('/frame-action')) {
       const input = JSON.parse(request.body)
@@ -925,7 +925,9 @@ test('ignoring and restoring a face in the People inspector does not restart the
   const inspector = document.querySelector('aside.media-details')
   const button = (text, scope = inspector) => [...scope.querySelectorAll('button')].find(control => control.textContent === text)
   await click(button('AI results'))
-  assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'true')
+  const detectionHeader = [...inspector.querySelectorAll('button[aria-expanded]')]
+    .find(control => control.textContent.startsWith('Face & object detection'))
+  assert.equal(detectionHeader.getAttribute('aria-expanded'), 'true')
   const expectPreview = (time, paused) => {
     assert.ok(video() === player, 'the original video element stays mounted')
     assert.equal(player.getAttribute('src'), source)

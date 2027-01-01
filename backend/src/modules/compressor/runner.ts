@@ -385,6 +385,11 @@ function selectedEngine(job: CompressionJob, engines: CompressionEngines = defau
   return job.profileId === undefined ? engineFor(job.task, engines) : engines.videos?.get(job.profileId)
 }
 
+// WHY: Animated WebP and GIF share the video envelope; reserve the matching host slot for them.
+function slotTaskFor(job: CompressionJob, task: CompressionTask) {
+  return task === IMAGE_TASK && (job.mimeType === 'image/webp' || job.mimeType === 'image/gif') ? 'image.compress.animation' : task
+}
+
 export async function processCompressionJob(
   client: CompressionWorkerClientLike,
   { job, signal: shutdown, options = {} }: JobRun & { options?: CompressionRunnerOptions },
@@ -402,7 +407,8 @@ export async function processCompressionJob(
       return await skipJob(client, { job, signal: workSignal, reason: 'unsupported', detail: 'INPUT_SIZE' })
     }
 
-    hostSlot = await acquireHostSlot({ task, signal: workSignal })
+    // WHY: Animated WebP and GIF share the video envelope; reserve the matching host slot for them.
+    hostSlot = await acquireHostSlot({ task: slotTaskFor(job, task), signal: workSignal })
     assertLease(workSignal)
     directory = await mkdtemp(join(options.workRoot ?? tmpdir(), '9drive-compression-'))
     await encodeJob(client, { job, task, signal: workSignal, engine, directory, report })

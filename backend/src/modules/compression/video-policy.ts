@@ -17,7 +17,7 @@ export const maxVideoPixels = 8_294_400
 // WHY: Account for source decoding separately from the output rate. Even 4K60 fits three hours.
 const fullResolutionFps = 60
 const recordRateLimit = 240
-const decodedPixelBudget = maxVideoPixels * fullResolutionFps * maxDurationSeconds
+export const decodedPixelBudget = maxVideoPixels * fullResolutionFps * maxDurationSeconds
 export const maxFrameRecords = maxDurationSeconds * recordRateLimit
 export function videoFrameBudget(width: number, height: number) {
   return Math.min(maxFrameRecords, Math.floor(decodedPixelBudget / (width * height)))

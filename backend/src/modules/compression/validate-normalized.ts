@@ -11,9 +11,9 @@ type Validation = { source: Asset; output: Asset; expectedHash: string; signal: 
 
 const brandOffset = 4
 const brandEnd = 12
-function inspect(bytes: Buffer, mime: string) {
-  if (mime === 'image/avif' && bytes.toString('latin1', brandOffset, brandEnd) === 'ftypavif') return 'heif'
-  if (mime === 'image/webp') { parseWebp(bytes); return 'webp' }
+function inspect(bytes: Buffer, mime: string): { kind: string; frames: number } {
+  if (mime === 'image/avif' && bytes.toString('latin1', brandOffset, brandEnd) === 'ftypavif') return { kind: 'heif', frames: 1 }
+  if (mime === 'image/webp') return { kind: 'webp', frames: parseWebp(bytes).frames }
   return unsafe()
 }
 
@@ -22,14 +22,14 @@ async function verifyImage({ source, output, expectedHash, signal }: Validation)
   const { image, meta, pages, bytes: sourceBytes } = await prepareImage(source, signal)
   const { bytes, hash } = await collect(output, signal)
   if (hash !== expectedHash) unsafe()
-  const expected = inspect(bytes, output.mimeType)
-  if (pages > 1 && expected !== 'webp') unsafe()
-  const candidate = await decodeImage({ bytes, expected, frames: pages, signal })
+  const inspected = inspect(bytes, output.mimeType)
+  if (pages > 1 && inspected.kind !== 'webp') unsafe()
+  const candidate = await decodeImage({ bytes, expected: inspected.kind, frames: inspected.frames, signal })
   if (pages > 1) {
     if (sourceBytes === undefined) unsafe()
     const original = await decodeImage({ bytes: sourceBytes, expected: meta.format, frames: pages, signal })
-    validateAnimationShape({ source: meta, output: candidate.meta, sourceFrames: pages, outputFrames: pages })
-    await compareDecodedPixels({ source: original, output: candidate, frames: pages, lossless: false, signal })
+    validateAnimationShape({ source: meta, output: candidate.meta, sourceFrames: pages, outputFrames: inspected.frames })
+    await compareDecodedPixels({ source: original, output: candidate, lossless: false, signal })
   } else {
     const { data: pixels, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true })
     if (info.width !== candidate.width || info.height !== candidate.height) unsafe()

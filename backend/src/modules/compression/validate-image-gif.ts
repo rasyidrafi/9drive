@@ -1,4 +1,4 @@
-import { maxAnimationFrames } from './raster-budget.js'
+import { maxAnimationParseFrames } from './raster-budget.js'
 import { unsafe } from './validate-io.js'
 
 const GIF_SIGNATURE_BYTES = 6
@@ -241,7 +241,7 @@ function parseGifBlocks(state: GifState, final: boolean) {
       return final ? finishGif(state) : unsafe()
     }
     applyGifBlock(state, kind)
-    if (state.frames > maxAnimationFrames) unsafe()
+    if (state.frames > maxAnimationParseFrames) unsafe()
   }
   if (final) unsafe()
 }

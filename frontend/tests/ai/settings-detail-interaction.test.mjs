@@ -94,6 +94,8 @@ async function render(panel, jobs = [], options = {}) {
   await act(async () => {})
 }
 const button = text => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === text)
+const detectionHeader = () => [...container.querySelectorAll('button[aria-expanded]')]
+  .find(node => node.textContent.startsWith('Face & object detection'))
 async function choose(select, value) {
   await act(async () => { select.value = value; select.dispatchEvent(new window.Event('change', { bubbles: true })) })
 }
@@ -1129,8 +1131,9 @@ test('published video detections open by default, register markers with boxes hi
   function Observe() { observed = useTimedDetections(); return null }
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: true },
     createElement(Observe), createElement(TimedOverlay, { timestampMs: frame.timestampMs }), createElement(FileImageTasks, { fileId: 'video' }))))
-  const header = button('Face & object detection')
+  const header = detectionHeader()
   assert.equal(header.getAttribute('aria-expanded'), 'true')
+  assert.match(header.textContent, /Faces published$/)
   assert.match(container.textContent, /Detected across 1 frame/)
   assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Face', frame.timestampMs]])
   assert.equal(observed.enabled, false)
@@ -1165,7 +1168,7 @@ test('OCR and faces share one overlay and classification displays scores without
   assert.doesNotMatch(container.textContent, /Raw match scores, not detection confidence/)
   await act(async () => button('Show on image').click())
   assert.deepEqual(boxes, [{ label: 'Hello', box, score: 0.9 }])
-  const face = button('Face & object detection')
+  const face = detectionHeader()
   await act(async () => face.click())
   await act(async () => container.querySelector('[aria-label="Show Face"]').click())
   assert.deepEqual(boxes.map(({ label, box, score }) => ({ label, box, score })), [{ label: 'Face', box, score: 0.8 }])
@@ -1180,6 +1183,29 @@ test('OCR and faces share one overlay and classification displays scores without
 
 const person = { label: 'Person', box: [0.1, 0.1, 0.9, 0.9], score: 0.78 }
 const detectedFace = { box: [0.3, 0.2, 0.5, 0.4], score: 0.92 }
+
+test('merged detection header distinguishes published faces from queued objects', async () => {
+  const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
+  const face = resultJob('face.analysis', { detections: [detection(detectedFace)] })
+  const task = 'image.object_detection'
+  let object = resultJob(task, null, { status: 'queued' })
+  globalThis.fetch = async () => Response.json({ tasks: [
+    { task, jobs: [object] },
+    { task: face.task, jobs: [face] },
+  ] })
+  container = document.createElement('div'); document.body.append(container); root = createRoot(container)
+  await act(async () => root.render(createElement(FileImageTasks, { fileId: 'animated-image', onBoxes() {} })))
+  const header = detectionHeader()
+  assert.equal(header.getAttribute('aria-expanded'), 'false')
+  assert.match(header.textContent, /Faces published · Objects queued$/)
+  await act(async () => header.click())
+  assert.match(container.textContent, /Object detection.*Queued/)
+  assert.ok(container.querySelector('[aria-label="Show Face"]'))
+  object = resultJob(task, { detections: [detection(person)] })
+  await act(async () => container.querySelector('[aria-label="Refresh results"]').click())
+  assert.match(header.textContent, /Faces published · Objects published$/)
+})
+
 test('result details combine published metadata with the attempt without hiding a different rerun model', async () => {
   const { FileImageTasks } = await vite.ssrLoadModule('/src/modules/ai/file-image-tasks.tsx')
   const task = 'image.caption'
@@ -1208,7 +1234,7 @@ test('empty merged detections only claim absence for analyses with published res
   ] })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file' })))
-  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.startsWith('Face & object detection'))
+  const header = detectionHeader()
   await act(async () => header.click())
   assert.match(container.textContent, /No objects detected/)
   assert.doesNotMatch(container.textContent, /No faces/)
@@ -1229,7 +1255,8 @@ test('merged detections show all profiles and preserve previous results and sepa
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { boxes = value } })))
   assert.equal(container.querySelectorAll('section').length, 1)
-  const header = [...container.querySelectorAll('button[aria-expanded]')].find(el => el.textContent.startsWith('Face & object detection'))
+  const header = detectionHeader()
+  assert.match(header.textContent, /Faces published \(job: in progress\) · Objects published$/)
   await act(async () => header.click())
   assert.match(container.textContent, /Face analysis · Profile A: In progress. The previous result is still shown./)
   const shows = [...container.querySelectorAll('[aria-label="Show Face"]')]
@@ -1285,7 +1312,7 @@ test('detections disclose chronological observations, count distinct frames and 
   ].map(([task, output]) => ({ task, jobs: [resultJob(task, output, { multiFrame: true })] })) })
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: () => {} })))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.match(container.textContent, /Face · Detected across 2 frames/)
   assert.match(container.textContent, /Object · Detected across 3 frames/)
   const [faces, objects] = [...container.querySelectorAll('details')]
@@ -1314,8 +1341,8 @@ for (const video of [true, false]) {
     function Observe() { observed = useTimedDetections(); return null }
     await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video },
       createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
-    if (!video) await act(async () => button('Face & object detection').click())
-    assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'true')
+    if (!video) await act(async () => detectionHeader().click())
+    assert.equal(detectionHeader().getAttribute('aria-expanded'), 'true')
     const times = []
     for (const show of container.querySelectorAll('button[aria-label^="Show Face at"]')) {
       await act(async () => show.click())
@@ -1339,7 +1366,7 @@ test('still face results show the assigned name in the overlay and the crop inli
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'still', onBoxes: next => { boxes = next } })))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.ok(container.querySelector('li :is(img[alt="Ada thumbnail"], [aria-label="Ada thumbnail"])'))
   assert.ok(container.querySelector('li :is(img[alt="Unnamed face thumbnail"], [aria-label="Unnamed face thumbnail"])'))
   assert.doesNotMatch(container.textContent, /Frame 1|Detected across/)
@@ -1360,7 +1387,7 @@ test('animated results merge object and face markers from multiple models and cl
   function Observe() { observed = useTimedDetections(); return null }
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
     createElement(Observe), createElement(FileImageTasks, { fileId: 'file' }))))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.deepEqual(observed.markers.map(marker => [marker.label, marker.timestampMs]), [['Person', 0], ['Person', 1000], ['Ada', 2000]])
   const named = container.querySelector(':is(img[alt="Ada thumbnail"], [aria-label="Ada thumbnail"])').closest('details')
   assert.equal(named.open, true)
@@ -1368,7 +1395,7 @@ test('animated results merge object and face markers from multiple models and cl
   await act(async () => container.querySelector('[aria-label="Show Ada at Frame 3 · 2.000 s"]').click())
   assert.equal(observed.seek.timestampMs, 2000)
   assert.equal(observed.seek.selected.label, 'Ada')
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.deepEqual(observed.markers, [])
 })
 
@@ -1388,10 +1415,10 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false },
     createElement(Observe), createElement(TimedOverlay, { timestampMs: frame.timestampMs }), createElement(FileImageTasks, { fileId: 'file', onBoxes: value => { staticBoxes = value } }))))
   const expected = { label: 'Person', isFace: false, timestampMs: frame.timestampMs, box: frame.box, score: frame.score }
-  assert.equal(button('Face & object detection').getAttribute('aria-expanded'), 'false')
+  assert.equal(detectionHeader().getAttribute('aria-expanded'), 'false')
   assert.deepEqual(observed.markers, [])
 
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.match(container.textContent, /Detected across 1 frame/)
   assert.ok(container.querySelector('[data-testid="timed-overlay"]') === null)
   assert.match(container.textContent, /Frame 1 · 1\.234 s/)
@@ -1406,7 +1433,7 @@ test('playable single-frame results register disclosed markers and Show seeks us
   await act(async () => { lowDetails.open = true; lowDetails.dispatchEvent(new document.defaultView.Event('toggle')) })
   assert.deepEqual(observed.markers, [expected, { ...expected, label: 'Bike', score: low.score }])
   assert.equal(container.querySelector('[data-testid="timed-overlay"]').textContent, 'Person')
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   assert.deepEqual(observed.markers, [])
   await act(async () => root.render(createElement(TimedDetectionsProvider, { playable: true, video: false }, createElement(Observe))))
   assert.deepEqual(observed.markers, [])
@@ -1502,7 +1529,7 @@ test('ignoring and restoring one sampled face preserves other rows and clears st
   container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   let boxes = []
   await act(async () => root.render(createElement(FileImageTasks, { fileId: 'file', onBoxes: next => { boxes = next } })))
-  await act(async () => button('Face & object detection').click())
+  await act(async () => detectionHeader().click())
   const row = (index) => container.querySelectorAll('ol li')[index]
   const clickRow = (index, text) => act(async () => [...row(index).querySelectorAll('button')].find(control => control.textContent === text).click())
   await clickRow(1, 'Assign Face')

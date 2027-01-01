@@ -352,7 +352,7 @@ test('zero GIF delay becomes 100ms while valid short delays remain unchanged', a
   assert.deepEqual(frames.map(f => f.timestampMs), [0, 100, 110])
 })
 
-test('frame budget still samples the reachable prefix and preserves actual timeline times', async () => {
+test('frame budget samples across the full timeline and preserves actual timeline times', async () => {
   const source = gif(1, 1, Array.from({ length: 300 }, (_, i) => ({
     x: 0, y: 0, width: 1, height: 1, pixels: [1 + i % 3], delay: 100,
   })))
@@ -360,7 +360,7 @@ test('frame budget still samples the reachable prefix and preserves actual timel
   assert.ok(frames.length >= 5 && frames.length <= 8)
   assert.equal(frames[0].time, 0)
   assert.equal(frames[0].timestampMs, 0)
-  assert.ok(frames.at(-1)!.time >= 0.7 && frames.at(-1)!.time < 0.8)
+  assert.ok(frames.at(-1)!.time >= 0.85 && frames.at(-1)!.time < 1)
   for (const frame of frames) assert.equal(frame.time * 300, Math.round(frame.time * 300))
   for (const frame of frames) assert.equal(frame.timestampMs, Math.round(frame.time * 300) * 100)
 })

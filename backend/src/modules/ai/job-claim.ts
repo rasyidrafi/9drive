@@ -4,6 +4,7 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { activeCompressionStatuses, compressionDelay } from './compression.js'
 import { notWaitingForCompression } from './compression-claim-sql.js'
+import { preparedInputReady } from './prepared-input-admission.js'
 import { inputRendition } from './input-rendition.js'
 import { databaseTime, plusMs } from './job-transaction.js'
 import { eligibleMediaSql, videoGrantSql } from './media-task-policy-sql.js'
@@ -122,7 +123,7 @@ function candidatePage(
           AND f.status = 'active' AND f.deleted_at IS NULL AND f.provider = 's3' AND f.pending_sha256 IS NULL AND ${eligibleMediaSql()}
           AND (j.profile_id IS NULL OR EXISTS (SELECT 1 FROM ai_owner_profiles p
             WHERE p.user_id = j.user_id AND p.profile_id = j.profile_id AND p.disposition = 'available'))
-          AND ${notWaitingForCompression(now)}
+          AND ${notWaitingForCompression(now)} AND ${preparedInputReady}
           ${after}
         ORDER BY ${rank}, j.id LIMIT ${CLAIM_PAGE}
       `)
@@ -179,7 +180,7 @@ async function lockClaimCandidate(
           WHERE j.id = ${row.jobId} AND j.file_id = ${file.id} AND ${claimableProfile(worker)}
             ${isVideo(file.mimeType) ? Prisma.sql`AND ${videoGrantSql()}` : Prisma.empty}
             AND j.status = 'queued' AND j.available_at <= ${now} AND j.automatic_revoked = FALSE
-            AND j.attempt < ${MAX_ATTEMPTS} ${route} FOR UPDATE SKIP LOCKED
+            AND j.attempt < ${MAX_ATTEMPTS} ${route} AND ${preparedInputReady} FOR UPDATE SKIP LOCKED
         `)
   const locked = locks.at(0)
   if (locked == null) return null

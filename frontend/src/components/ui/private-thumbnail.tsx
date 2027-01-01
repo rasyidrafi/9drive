@@ -80,8 +80,9 @@ function useThumbnailDecode({
       () => {
         if (!cancelled && !lease.isInvalidated) onReady('ready')
       },
-      () => {
-        if (!cancelled && !lease.isInvalidated) lease.fail()
+      (decodeError: unknown) => {
+        console.warn('THUMB-FAIL decode-reject', String(decodeError instanceof Error ? decodeError.name : undefined), String(decodeError instanceof Error ? decodeError.message : undefined))
+        if (!cancelled && !lease.isInvalidated) lease.fail('decode')
       },
     )
     return () => {
@@ -111,7 +112,7 @@ function Tile({ path, alt, fallback, objectPosition = '', acquire }: Props) {
             onError={(event) => {
               if (image.current !== event.currentTarget) return
               if (url !== null && url !== '' && event.currentTarget.getAttribute('src') === url)
-                leaseRef.current?.fail()
+                leaseRef.current?.fail('img-onerror')
             }}
           />
           <span aria-hidden="true" className="skeleton-thumbnail" />

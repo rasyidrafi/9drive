@@ -27,6 +27,7 @@ export type ImageJob = {
   errorCode: string | null
   updatedAt: string
   published: (Pick<ImageJob, 'modelId' | 'modelRevision' | 'taxonomyVersion'> & { completedAt: string }) | null
+  preparingInput?: boolean
   delay: { reason: 'compression' | 'review'; deadline: string } | null
 }
 
@@ -39,11 +40,15 @@ export const jobStatusLabels: Record<JobStatus, string> = {
   queued: 'Queued', leased: 'In progress', completed: 'Completed', failed: 'Failed',
   cancelled: 'Cancelled', deleted: 'Result deleted',
 }
-export function jobStatusText(job: Pick<ImageJob, 'status' | 'delay'>, now = Date.now()): string {
-  return job.status === 'queued' && job.delay && Date.parse(job.delay.deadline) > now ? 'Delayed' : jobStatusLabels[job.status]
+export function jobStatusText(job: Pick<ImageJob, 'status' | 'delay' | 'preparingInput'>, now = Date.now()): string {
+  if (job.status === 'queued') {
+    if (job.delay && Date.parse(job.delay.deadline) > now) return 'Delayed'
+    if (job.preparingInput === true) return 'Preparing preview'
+  }
+  return jobStatusLabels[job.status]
 }
 const millisecondsPerMinute = 60_000
-export function delayDescription(job: Pick<ImageJob, 'status' | 'delay'>, now = Date.now()): string | null {
+export function delayDescription(job: Pick<ImageJob, 'status' | 'delay' | 'preparingInput'>, now = Date.now()): string | null {
   if (jobStatusText(job, now) !== 'Delayed' || !job.delay) return null
   const minutes = Math.max(1, Math.ceil((Date.parse(job.delay.deadline) - now) / millisecondsPerMinute))
   return `Waiting for ${job.delay.reason === 'review' ? 'compression review' : 'compression'} · up to ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} remaining`
@@ -64,6 +69,7 @@ const workerErrors = new Map([
   ['UNSUPPORTED', 'The worker does not support this image.'],
   ['INVALID_INPUT', 'The worker could not read the image preview.'],
   ['TEMPORARY', 'A temporary processing error occurred.'],
+  ['AI_PREPARATION_FAILED', 'Could not prepare a preview for analysis.'],
   ['INFERENCE_FAILED', 'The worker could not process the preview.'],
   ['LEASE_EXPIRED', 'The worker did not finish the job in time.'],
   ['WORKER_PAUSED', 'The worker was paused before the job could finish.'],

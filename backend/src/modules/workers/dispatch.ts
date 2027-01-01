@@ -24,6 +24,7 @@ type Dispatch = {
   userId: string; task: string; signal: AbortSignal; outputDir?: string
   readReceipts?: (options: { directory: string; jobId: string; result: Record<string, unknown> }) => Promise<Record<string, unknown>>
   sourceRef?: SourceRef; rangeSource?: RangeSource; params: Record<string, unknown>; priority?: number; check?: () => Promise<boolean>
+  onSubmission?: (id: string) => Promise<void>;
   onState?: (state: { status: string; claimed: boolean }) => void
 }
 type Submission = { verifyObject?: () => Promise<void>; id: string; options: Dispatch; route: Rule; attempt: number }
@@ -191,6 +192,7 @@ async function waitForOutput(submission: Submission) {
 async function submit(submission: Submission) {
   const { id, options } = submission
   try {
+    await options.onSubmission?.(id)
     await enqueue(submission)
     return await waitForOutput(submission)
   } finally {
@@ -215,8 +217,8 @@ export async function dispatch(options: Dispatch): Promise<Record<string, unknow
   if (queuedRendition && !options.sourceRef) {
     throw new Error('Renditions require a direct source and external executor')
   }
-  // WHY: Rendition queues already back off attempts; only inline producers retry here with a fresh workspace.
-  const attempts = queuedRendition ? 1 : MAX_INLINE_ATTEMPTS
+  // WHY: Renditions and durable AI preparation already back off outside the dispatcher.
+  const attempts = queuedRendition || options.onSubmission !== undefined ? 1 : MAX_INLINE_ATTEMPTS
   for (let attempt = 0; attempt < attempts; attempt++) {
     await checkSource(options)
     const result = await submit({ id: randomUUID(), options, route, attempt })

@@ -58,6 +58,8 @@ const BUILT_IN_TASK_COSTS: ReadonlyMap<string, WorkerBudgetTaskCost> = new Map([
   ['image.thumbnail', { cpuMillis: ONE_CORE_MILLIS, ramMb: RAM_256_MB, gpuMemoryMb: 0, heavy: false }],
   ['video.thumbnail', { cpuMillis: ONE_CORE_MILLIS, ramMb: RAM_512_MB, gpuMemoryMb: 0, heavy: false }],
   ['image.compress', { cpuMillis: ONE_CORE_MILLIS, ramMb: RAM_512_MB, gpuMemoryMb: 0, heavy: true }],
+  // WHY: Animated WebP and GIF share the video envelope; admit them at the video tier without a GPU reservation.
+  ['image.compress.animation', { cpuMillis: TWO_CORES_MILLIS, ramMb: RAM_2_048_MB, gpuMemoryMb: 0, heavy: true }],
   ['video.compress', { cpuMillis: TWO_CORES_MILLIS, ramMb: RAM_2_048_MB, gpuMemoryMb: GPU_512_MB, heavy: true }],
   ['validation.image.compress', {
     cpuMillis: ONE_CORE_MILLIS, ramMb: RAM_512_MB, gpuMemoryMb: 0, heavy: true,

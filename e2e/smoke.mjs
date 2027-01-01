@@ -93,6 +93,7 @@ try {
   page.setDefaultTimeout(15000)
   const errors = []
   page.on('pageerror', error => errors.push(error.name))
+  page.on('console', message => { if (message.text().includes('THUMB-FAIL')) console.log('PAGE-THUMB:', message.text()) })
   await page.goto(origin + '/login')
   await page.getByLabel('Email', { exact: true }).fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)

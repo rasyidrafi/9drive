@@ -95,7 +95,6 @@ export async function validateImage(options: ValidateImageOptions): Promise<void
   await compareDecodedPixels({
     source: sourceDecoded,
     output: outputDecoded,
-    frames: sourceState.frames,
     lossless: sourceState.lossless,
     signal,
   })

@@ -27,6 +27,7 @@ export const jobSelect = {
   updatedAt: true,
   createdAt: true,
   compressionDeadline: true,
+  inputPreparation: { select: { status: true } },
   task: true,
 } satisfies Prisma.AiJobSelect
 
@@ -60,13 +61,15 @@ export function publicJob(job: JobRow, { delay = null, result }: { delay?: Compr
     executionModelRevision: _executionModelRevision,
     createdAt: _createdAt,
     compressionDeadline: _deadline,
+    inputPreparation,
     ...fields
   } = job
   const published = result ? {
     modelId: result.modelId, modelRevision: result.modelRevision, taxonomyVersion: result.taxonomyVersion,
     completedAt: result.completedAt,
   } : null
-  return { ...fields, ...attemptModel(job), delay, isVideo: isVideo(file.mimeType), resultId: result?.id ?? null, published }
+  const preparingInput = job.status === 'queued' && inputPreparation != null && inputPreparation.status !== 'ready'
+  return { ...fields, ...attemptModel(job), ...(preparingInput ? { preparingInput } : {}), delay, isVideo: isVideo(file.mimeType), resultId: result?.id ?? null, published }
 }
 
 type JobSnapshot = { userId: string; jobs: JobRow[] }

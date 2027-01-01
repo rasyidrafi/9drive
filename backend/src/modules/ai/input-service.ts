@@ -23,9 +23,11 @@ import {
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import { missingSourceAction } from './input-policy.js'
 import { getProfile, type ProfileSpec } from './profiles.js'
+import { preparedSourceProof } from './prepared-input-source.js'
+import { invalidatePreparedInput, loadPreparedInput } from './prepared-input-store.js'
 import { resultSourceVersion } from './result-source.js'
 import { isModelAgnostic, permitsExecution } from './tasks.js'
-import { isPreviewPending } from '../verification/restrictions.js'
+import { assertOriginalPreviewAllowed, isPreviewPending } from '../verification/restrictions.js'
 import { profileVersion } from '../media/profile.js'
 import { sourceVersion, activeThumbnailOverride } from '../media/version.js'
 import { thumbnailArtifact } from '../media/artifact.js'
@@ -189,7 +191,8 @@ async function previewLeaseIsLive(snapshot: LeaseSnapshot | null, { request, sig
 }
 
 function samePreviewLease(before: LeaseSnapshot, after: LeaseSnapshot): boolean {
-  return sameFileVersion(before.file, after.file) && sameJob(before.job, after.job)
+  return sameFileVersion(before.file, after.file) && sameJob(before.job, after.job) &&
+    before.job.inputPreparationId === after.job.inputPreparationId
 }
 
 async function authorizedThumbnail({ file, job, profile }: LeaseSnapshot) {
@@ -454,6 +457,47 @@ async function signedFrames(before: LeaseSnapshot, request: RenderRequest) {
   return await currentLease(before, request) ? { frames } : null
 }
 
+async function signAndBindPreparation(before: LeaseSnapshot, { request, rendered }: {
+  request: RenderRequest; rendered: PreviewFrame[]
+}) {
+  const { file, job } = before
+  const frames = await mapFrameIo(rendered, { signal: request.signal, run: async (frame, signal) => ({
+    url: await signArtifactGet(file, { ...frame, signal, expiresAt: job.leaseExpiresAt }),
+    bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
+  }) })
+  if (!await currentLease(before, request) || !await persistFrames(before, { request, frames: rendered, proof: null })) return null
+  return await currentLease(before, request) ? { frames } : null
+}
+
+function invalidPreparedStorage(error: unknown) {
+  return artifactNeedsRepair(error) || (error instanceof HttpError && error.code === 'RENDITION_SOURCE_CHANGED')
+}
+
+async function preparedArtifacts(before: LeaseSnapshot, original: RenderRequest) {
+  const request = { ...original, signal: AbortSignal.any([original.signal, AbortSignal.timeout(preparedInputRequestMs)]) }
+  const { job, file } = before
+  if (job.inputPreparationId == null || job.sourceVersion === null) return null
+  const ref = { id: job.inputPreparationId, userId: job.userId, fileId: job.fileId, sourceVersion: job.sourceVersion }
+  const input = await loadPreparedInput({ ...ref, task: job.task })
+  if (!input) return await deferMissingArtifact(job, request)
+  const invalidate = async () => {
+    await invalidatePreparedInput({ ...ref, processingJobId: input.processingJobId })
+    return await deferMissingArtifact(job, request)
+  }
+  const rendered = input.frames
+  if (!rendered) return await invalidate()
+  await assertOriginalPreviewAllowed(file)
+  try {
+    if (await preparedSourceProof(file, request.signal) === input.sourceProof)
+      return await signAndBindPreparation(before, { request, rendered })
+  } catch (error) {
+    if (invalidPreparedStorage(error)) return await invalidate()
+    if (original.signal.aborted) return null
+    return await deferMissingArtifact(job, original)
+  }
+  return await invalidate()
+}
+
 function permanentPreviewFailure(error: unknown) {
   return error instanceof HttpError && !artifactNeedsRepair(error) && error.status < HTTP.INTERNAL_SERVER_ERROR && error.status !== HTTP.TOO_MANY_REQUESTS
 }
@@ -471,6 +515,12 @@ export async function leasedArtifact(request: RenderRequest) {
   const { worker, id, leaseHash, signal } = request
   const before = await loadLease(id)
   if (!before || !await previewLeaseIsLive(before, { request: { worker, leaseHash, now: new Date() }, signal })) return null
+  return typeof before.job.inputPreparationId === 'string'
+    ? await preparedArtifacts(before, request) : await legacyArtifacts(before, request)
+}
+
+async function legacyArtifacts(before: LeaseSnapshot, request: RenderRequest) {
+  const { signal } = request
   try {
     const selected = await authorizedThumbnail(before)
     return selected ? await leasedThumbnail(request, { before, selected }) : await signedFrames(before, request)
@@ -485,6 +535,7 @@ export async function leasedArtifact(request: RenderRequest) {
   }
 }
 
+const preparedInputRequestMs = 25_000
 const previewRetryMs = 60_000
 
 async function deferMissingArtifact(job: AiJob, request: RenderRequest): Promise<null> {

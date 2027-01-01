@@ -14,3 +14,13 @@ test('delayed tasks describe the reason and a bounded countdown, and remain canc
   assert.equal(delayDescription({ ...job, delay: { ...job.delay, reason: 'compression' } }, now),
     'Waiting for compression · up to 2 minutes remaining')
 })
+
+
+test('queued staged work distinguishes preview preparation from inference', () => {
+  const job = { status: 'queued', delay: null, preparingInput: true }
+  assert.equal(jobStatusText(job), 'Preparing preview')
+  assert.equal(jobStatusText({ ...job, preparingInput: false }), 'Queued')
+  assert.equal(jobStatusText({ ...job, status: 'leased' }), 'In progress')
+  const now = Date.parse('2027-01-01T00:00:00Z')
+  assert.equal(jobStatusText({ ...job, delay: { reason: 'compression', deadline: '2027-01-01T00:01:00Z' } }, now), 'Delayed')
+})

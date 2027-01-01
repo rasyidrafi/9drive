@@ -52,7 +52,9 @@ mock.module('../../src/modules/ai/canonical-preview.js', () => ({
   getPublishedCanonicalPreview: async () => cachedFrame,
   putCanonicalPreviews: async (_db: unknown, options: any) => { published = options; return await options.bind(prisma) },
 }))
-mock.module('../../src/modules/verification/restrictions.js', () => ({ isPreviewPending: async () => false }))
+let cachedProof = 'ready-source'
+mock.module('../../src/modules/ai/prepared-input-source.js', () => ({ preparedSourceProof: async () => cachedProof }))
+mock.module('../../src/modules/verification/restrictions.js', () => ({ isPreviewPending: async () => false, assertOriginalPreviewAllowed: async () => {} }))
 const { HttpError } = await import('../../src/utils/http-error.js')
 const { prisma } = await import('../../src/config/prisma.js')
 const { resultSourceVersion } = await import('../../src/modules/ai/result-source.js')
@@ -78,6 +80,7 @@ let bindingCount = 1
 function request() { return { worker: worker() as never, id: 'job', leaseHash: 'lease', signal: signal() } }
 beforeEach(() => {
   cachedFrame = null
+  cachedProof = 'ready-source'
   frames = [frame()]; renderCalls = heads = signs = loads = 0; updates = []; bindingCount = 1
   activeHeads = maxConcurrentHeads = 0; headHook = undefined
   signedExpiry = undefined; published = undefined; renderSignal = undefined; useRealArtifact = false; proofs = ['proof']; onRender = onSign = undefined; failHead = failRender = false
@@ -97,6 +100,41 @@ test('returns presigned HTTPS receipt references and binds the live lease, not p
   expect(updates[0].where).toMatchObject({ id: 'job', userId: 'owner', workerId: 'worker', status: 'leased', leaseHash: 'lease', attempt: 1, automaticRevoked: false })
   expect(updates[0].data.frameDigests).toEqual([{ digest: DIGEST, timestampMs: 0 }])
   expect(loads).toBeGreaterThanOrEqual(4)
+})
+
+function usePreparedInput() {
+  const processingJobId = '11111111-1111-4111-8111-111111111111'
+  row = context({ job: { inputPreparationId: 'preparation' } })
+  Reflect.set(prisma.aiInputPreparation, 'findFirst', async (input: unknown) => {
+    expect(input).toMatchObject({ where: { id: 'preparation', userId: 'owner', status: 'ready', variant: 'detailed-exact-v1' } })
+    return { frames: [frame()], processingJobId, sourceProof: 'ready-source' }
+  })
+  return processingJobId
+}
+
+test('serves prepared input without rendering and rechecks the lease after signing', async () => {
+  usePreparedInput()
+  expect(await leasedArtifact(request())).toEqual({ frames: [{ url: 'https://storage.example/signed', bytes: 42, sha256: DIGEST, mimeType: 'image/webp' }] })
+  expect(renderCalls).toBe(0)
+  expect(updates[0].data.frameDigests).toEqual([{ digest: DIGEST, timestampMs: 0 }])
+  onSign = () => { row = context({ job: { inputPreparationId: 'preparation', automaticRevoked: true } }) }
+  expect(await leasedArtifact(request())).toBeNull()
+})
+
+test('changed prepared input is invalidated and the AI attempt is refunded without rendering', async () => {
+  const processingJobId = usePreparedInput()
+  cachedProof = 'new-generation'
+  let invalidated = false
+  Reflect.set(prisma.aiInputPreparation, 'updateMany', async (input: unknown) => {
+    expect(input).toMatchObject({ where: { id: 'preparation', userId: 'owner', processingJobId, status: 'ready' }, data: { status: 'pending' } })
+    invalidated = true
+    return { count: 1 }
+  })
+  await expect(leasedArtifact(request())).rejects.toMatchObject({ status: 503, code: 'AI_PREVIEW_PENDING' })
+  expect(invalidated).toBe(true)
+  expect(updates.at(-1).data).toMatchObject({ status: 'queued', attempt: 0 })
+  expect(signs).toBe(0)
+  expect(renderCalls).toBe(0)
 })
 
 test('rejects stale lease, wrong owner, invalid session and ungranted executions before any artifact access', async () => {

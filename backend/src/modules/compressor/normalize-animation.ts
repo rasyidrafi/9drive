@@ -1,4 +1,5 @@
 import sharp, { type Metadata } from 'sharp'
+import { animationTargetSize, planAnimationResample } from '../compression/raster-budget.js'
 import { decodeImage, decodeImageBatch, imageBatchSize, type DecodedImage, type RasterInput } from '../compression/validate-image-decode.js'
 import { unsafe } from '../compression/validate-io.js'
 import { maxBufferedImageBytes, acceptsOutputSize } from '../compression/policy.js'
@@ -49,7 +50,7 @@ function framePayload(encoded: Buffer): Buffer {
   return Buffer.concat(parts)
 }
 
-function headers({ width, height, meta }: DecodedImage) {
+function headers({ width, height, meta }: { width: number; height: number; meta: Metadata }) {
   const loop = meta.loop ?? 0
   if (!Number.isInteger(loop) || loop < 0 || loop > maxLoop) unsafe()
   const canvas = Buffer.alloc(canvasHeader)
@@ -61,7 +62,7 @@ function headers({ width, height, meta }: DecodedImage) {
   return [chunk('VP8X', canvas), chunk('ANIM', anim)]
 }
 
-async function encodeFrame({ width, height }: DecodedImage, { pixels, delay, quality }: { pixels: Buffer; delay: number; quality: number }) {
+async function encodeFrame({ width, height }: { width: number; height: number }, { pixels, delay, quality }: { pixels: Buffer; delay: number; quality: number }) {
   if (delay > maxDelay) unsafe()
   const encoded = await sharp(pixels, { raw: { width, height, channels: rgba } })
     .webp({ quality, alphaQuality: 100, effort: 6 }).timeout({ seconds: 100 }).toBuffer()
@@ -75,23 +76,74 @@ async function encodeFrame({ width, height }: DecodedImage, { pixels, delay, qua
 }
 
 type AnimationPass = { sourceBytes: bigint; pages: number; signal: AbortSignal; quality: number; delays: number[] }
+type FrameWork = { source: DecodedImage; pass: AnimationPass; plan: { delays: number[]; sources: number[] }; target: { width: number; height: number }; chunks: Buffer[]; outputBytes: number }
 
-async function encodeAnimation(source: DecodedImage, { sourceBytes, pages, signal, quality, delays }: AnimationPass) {
-  const chunks = headers(source)
-  let outputBytes = riffHeader + chunks.reduce((total, part) => total + part.length, 0)
+async function resizePixels(options: { source: DecodedImage; pixels: Buffer; target: { width: number; height: number } }) {
+  const { source, pixels, target } = options
+  if (target.width === source.width && target.height === source.height) return pixels
+  try {
+    return await sharp(pixels, { raw: { width: source.width, height: source.height, channels: rgba } })
+      .resize(target.width, target.height).raw().timeout({ seconds: 100 }).toBuffer()
+  } catch {
+    unsafe()
+  }
+}
+
+function appendFrame(options: { chunks: Buffer[]; outputBytes: number; frame: Buffer; sourceBytes: bigint }) {
+  const next = options.outputBytes + options.frame.length
+  if (!acceptsOutputSize({ task: 'image.compress', input: options.sourceBytes, output: BigInt(next) }) || BigInt(next) > maxBufferedImageBytes) return null
+  options.chunks.push(options.frame)
+  return next
+}
+
+async function encodeIdentityFrames(work: FrameWork) {
+  const { source, pass, plan, target, chunks } = work
+  let outputBytes = work.outputBytes
   const frameBytes = source.width * source.height * rgba
   const batchSize = imageBatchSize(source.width, source.height)
-  for (let page = 0; page < pages; page += batchSize) {
-    const count = Math.min(batchSize, pages - page)
-    const pixels = await decodeImageBatch(source, { page, pages: count, signal })
+  for (let page = 0; page < plan.delays.length; page += batchSize) {
+    const count = Math.min(batchSize, plan.delays.length - page)
+    const pixels = await decodeImageBatch(source, { page, pages: count, signal: pass.signal })
     for (let index = 0; index < count; index++) {
-      signal.throwIfAborted()
-      const frame = await encodeFrame(source, { pixels: pixels.subarray(index * frameBytes, (index + 1) * frameBytes), delay: delays[page + index], quality })
-      outputBytes += frame.length
-      if (!acceptsOutputSize({ task: 'image.compress', input: sourceBytes, output: BigInt(outputBytes) }) || BigInt(outputBytes) > maxBufferedImageBytes) return null
-      chunks.push(frame)
+      pass.signal.throwIfAborted()
+      const frame = await encodeFrame(target, { pixels: pixels.subarray(index * frameBytes, (index + 1) * frameBytes), delay: plan.delays[page + index], quality: pass.quality })
+      const next = appendFrame({ chunks, outputBytes, frame, sourceBytes: pass.sourceBytes })
+      if (next === null) return null
+      outputBytes = next
     }
   }
+  return outputBytes
+}
+
+async function encodeResampledFrames(work: FrameWork) {
+  const { source, pass, plan, target, chunks } = work
+  let outputBytes = work.outputBytes
+  for (const [index, sourcePage] of plan.sources.entries()) {
+    pass.signal.throwIfAborted()
+    const decoded = await decodeImageBatch(source, { page: sourcePage, pages: 1, signal: pass.signal })
+    const pixels = await resizePixels({ source, pixels: decoded, target })
+    const delay = plan.delays.at(index)
+    if (delay === undefined) return null
+    const frame = await encodeFrame(target, { pixels, delay, quality: pass.quality })
+    const next = appendFrame({ chunks, outputBytes, frame, sourceBytes: pass.sourceBytes })
+    if (next === null) return null
+    outputBytes = next
+  }
+  return outputBytes
+}
+
+async function encodeAnimation(source: DecodedImage, pass: AnimationPass) {
+  const plan = planAnimationResample(pass.delays)
+  const target = animationTargetSize(source.width, source.height)
+  const chunks = headers({ width: target.width, height: target.height, meta: source.meta })
+  const outputBytes = riffHeader + chunks.reduce((total, part) => total + part.length, 0)
+  const identity = plan.sources.every((candidate, index) => candidate === index) &&
+    target.width === source.width && target.height === source.height
+  const work = { source, pass, plan, target, chunks, outputBytes }
+  const next = identity
+    ? await encodeIdentityFrames(work)
+    : await encodeResampledFrames(work)
+  if (next === null) return null
   return chunk('RIFF', Buffer.concat([Buffer.from('WEBP'), ...chunks]))
 }
 

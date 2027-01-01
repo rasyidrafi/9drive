@@ -333,6 +333,7 @@ model File {
   albumFiles         AlbumFile[]
   mediaJobs          MediaJob[]
   aiJobs             AiJob[]
+  aiInputPreparations AiInputPreparation[]
   thumbnailOverride  ThumbnailOverride?
   savedFrames        SavedFrame[]
   canonicalPreviews  AiCanonicalPreview[]
@@ -778,6 +779,30 @@ model AiAutomationGrant {
   @@map("ai_automation_grants")
 }
 
+model AiInputPreparation {
+  id             String    @id @default(uuid()) @db.Char(36)
+  userId         String    @map("user_id") @db.Char(36)
+  fileId         String    @map("file_id") @db.Char(36)
+  sourceVersion  String    @map("source_version") @db.Char(64)
+  variant        String    @db.VarChar(32)
+  status         String    @default("pending") @db.VarChar(16)
+  attempt        Int       @default(0)
+  availableAt    DateTime  @default(now()) @map("available_at")
+  leaseId        String?   @map("lease_id") @db.Char(36)
+  processingJobId String?  @map("processing_job_id") @db.Char(36)
+  sourceProof    String?   @map("source_proof") @db.Char(64)
+  frames         Json?
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  file           File      @relation(fields: [userId, fileId], references: [userId, id], onDelete: Cascade, map: "ai_input_preparation_file_fkey")
+  jobs           AiJob[]
+
+  @@unique([userId, fileId, sourceVersion, variant], map: "ai_input_preparation_identity")
+  @@index([status, availableAt, id], map: "ai_input_preparation_queue_idx")
+  @@index([updatedAt, id], map: "ai_input_preparation_sweep_idx")
+  @@index([userId, variant, status], map: "ai_input_preparation_ready_idx")
+  @@map("ai_input_preparations")
+}
+
 model AiJob {
   queuedAt DateTime @default(now())
   processingFinishedAt DateTime?
@@ -814,6 +839,8 @@ model AiJob {
   errorCode      String?   @map("error_code") @db.VarChar(48)
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
+  inputPreparationId String? @map("input_preparation_id") @db.Char(36)
+  inputPreparation   AiInputPreparation? @relation(fields: [inputPreparationId], references: [id], onDelete: SetNull, map: "ai_job_input_preparation_fkey")
   published      AiResult? @relation("AiPublishedResult")
   pinnedResult   AiResult? @relation("AiPinnedResult")
   worker         RegisteredWorker? @relation(fields: [workerId], references: [id], onDelete: SetNull)
@@ -827,6 +854,7 @@ model AiJob {
   @@index([userId, task, modelId, modelRevision, status, priority, availableAt, id], map: "ai_job_claim_idx")
   @@index([userId, task, status, priority, availableAt, id], map: "ai_job_task_claim_idx")
   @@index([workerId, status, leaseExpiresAt])
+  @@index([inputPreparationId, status], map: "ai_job_input_preparation_idx")
   @@index([status, leaseExpiresAt])
   @@index([userId, updatedAt])
   @@index([userId, automatic, status, task], map: "ai_job_auto_revoke_idx")

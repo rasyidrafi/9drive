@@ -34,7 +34,8 @@ export async function verifyConvertedAudio(source: AudioInput, output: AudioOutp
     program: 'ffmpeg', assets: [source.asset, output.asset], signal: output.signal, outputLimit: audioReportLimit,
     args: ['-nostdin', '-v', 'error', '-xerror', '-max_alloc', '67108864', '-filter_complex_threads', '1',
       ...source.args, ...(output.asset.mimeType === 'video/webm' ? webmInput : RESTRICTED_MOV_INPUT_ARGS), '-i', 'pipe:3', '-filter_complex',
-      `[0:${source.track}]${audioWindow}[a];[1:a:0]${audioWindow}[b];[a][b]${compare}`, '-f', 'null', '-'],
+      `[0:${source.track}]${audioWindow}[a];[1:a:0]${audioWindow}[b];[a][b]${compare}[comparison]`,
+      '-map', '[comparison]', '-f', 'null', '-'],
   })
   if (result.hashes[0] !== source.hash || result.hashes[1] !== output.hash || result.stderr.trim()) unsafe()
   const windows = result.stdout.split('frame:').slice(1)

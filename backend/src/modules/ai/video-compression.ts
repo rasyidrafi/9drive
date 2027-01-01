@@ -175,7 +175,8 @@ export async function preserveAnalysis(tx: Prisma.TransactionClient, replacement
       peopleSource: { select: { available: true, userId: true, resultId: true, profileId: true, fileId: true, version: true } },
     },
   })
-  await tx.aiJob.updateMany({ where, data: { sourceVersion } })
+  // WHY: Prepared frames belong to the original bytes, not the verified replacement.
+  await tx.aiJob.updateMany({ where, data: { sourceVersion, ...(before.mimeType === 'image/webp' ? { inputPreparationId: null } : {}) } })
   await tx.aiResult.updateMany({ where: published, data: { sourceVersion } })
   await carryCrops(tx, { replacement, previous, sourceVersion, results })
   // WHY: Published observations read their original canvas by exact digest. Never relabel

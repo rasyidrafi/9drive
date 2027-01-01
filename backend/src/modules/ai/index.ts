@@ -12,7 +12,10 @@ import { syncProfiles } from './profiles.js'
 import { workerAuthRouter } from './worker-auth.js'
 import { inputRouter } from './input.routes.js'
 import { jobRouter } from './job.routes.js'
-import { startQueue } from './queue.js'
+import { notifyQueue, startQueue } from './queue.js'
+import { aiConfig } from './config.js'
+import { preparedInputCutoff } from './prepared-input-policy.js'
+import { startPreparedInputWorker } from './prepared-input-worker.js'
 import { vectorConfig } from './vector/config.js'
 import { vectorRouter } from './vector.routes.js'
 import { startSync } from './vector-sync.js'
@@ -43,6 +46,7 @@ function configure() {
 let configured: ReturnType<typeof configure> | undefined
 
 export async function initialize() {
+  preparedInputCutoff(aiConfig.preparedPreviewsAfter)
   await syncProfiles()
   configured = configure()
 }
@@ -57,6 +61,7 @@ export function start() {
   // DESIGN: Seed at startup; reads also recover an empty taxonomy table.
   void ensureDefaultTaxonomy().catch(() => undefined)
   startQueue()
+  startPreparedInputWorker(() => { void notifyQueue() })
   if (vectors && vectors.indexingMode !== 'dedicated') startSync(vectors)
   if (people) {
     startPeople(people)

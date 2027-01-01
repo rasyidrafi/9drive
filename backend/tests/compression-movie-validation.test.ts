@@ -78,3 +78,28 @@ test('only a complete source with a damaged final moov length can be remuxed, en
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('encodes a source with audio to WebM and verifies the converted audio', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'movie-webm-'))
+  try {
+    const path = join(dir, 'source.mp4')
+    await exec('ffmpeg', ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=25',
+      '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '2', '-c:v', 'libx264', '-crf', '8', '-c:a', 'aac', path])
+    const output = `${path}.candidate`
+    const signal = AbortSignal.timeout(60_000)
+    const convert = bestEffort('video', videoSettings({ VIDEO_ENCODER: 'libsvtav1' }))
+    const details: string[] = []
+    assert.deepEqual(await convert(path, { output, signal, onSkip: detail => details.push(detail) }), { normalized: 'video/webm' }, details.join(','))
+    const source = await asset(path, 'video/mp4')
+    const candidate = await asset(output, 'video/webm')
+    const bytes = await readFile(output)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const verify = () => validate({ source, output: candidate, signal, normalized: true, expectedHash: digest })
+    await verify()
+    bytes[0] ^= 1
+    await writeFile(output, bytes)
+    await assert.rejects(verify())
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 120_000)

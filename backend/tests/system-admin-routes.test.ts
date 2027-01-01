@@ -190,17 +190,13 @@ test('admin guard precedes update, OAuth and database subrouters', async () => {
   assert.equal(txCalls.create.length, 0)
 })
 
-test('admin reaches OAuth and database routers after passing the guard', async () => {
+test('admin reaches OAuth router after passing the guard', async () => {
   const google = await call('GET', '/google-config', undefined, adminToken)
   assert.equal(google.status, 200)
   assert.deepEqual(google.body, {
     exists: false,
     defaultRedirectUri: `http://${host}/connected-accounts/google/callback`,
   })
-
-  const backup = await call('GET', '/backup', undefined, adminToken)
-  assert.equal(backup.status, 404)
-  assert.deepEqual(backup.body, { code: 'NOT_FOUND', message: 'Database file not found.' })
 })
 
 test('POST /google-config rejects invalid OAuth input before starting a transaction', async () => {

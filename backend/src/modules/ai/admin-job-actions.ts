@@ -85,6 +85,7 @@ async function queueAgain(request: RequeueRequest) {
     await requireRequeueProfile(tx, { job, video })
     const sourceVersion = resultSourceVersion(file)
     const intent = await replacementIntent(tx, { job, request, sourceVersion })
+    const inputPreparationId = await retryInputPreparation(tx, { job, request, sourceVersion })
 
     await tx.aiJob.update({
       where: { id },
@@ -96,6 +97,7 @@ async function queueAgain(request: RequeueRequest) {
         executionModelId: null,
         executionModelRevision: null,
         ...manualJob,
+        ...(typeof job.inputPreparationId === 'string' ? { inputPreparationId } : {}),
         status: 'queued',
         attempt: 0,
         availableAt: new Date(),
@@ -117,6 +119,16 @@ async function lockedJob(tx: Prisma.TransactionClient, { userId, id }: { userId:
 }
 
 type LockedJob = Awaited<ReturnType<typeof lockedJob>>
+
+async function retryInputPreparation(tx: Prisma.TransactionClient, { job, request, sourceVersion }: {
+  job: LockedJob; request: RequeueRequest; sourceVersion: string
+}) {
+  if (request.reprocess || typeof job.inputPreparationId !== 'string' || job.sourceVersion !== sourceVersion) return null
+  const id = job.inputPreparationId
+  await tx.aiInputPreparation.updateMany({ where: { id, userId: job.userId, fileId: job.fileId, sourceVersion, status: 'failed' },
+    data: { status: 'pending', attempt: 0, availableAt: new Date() } })
+  return id
+}
 
 async function requireRequeueProfile(tx: Prisma.TransactionClient, { job, video }: { job: LockedJob; video: boolean }) {
   if (job.profileId === null && isModelAgnostic(job.task)) return

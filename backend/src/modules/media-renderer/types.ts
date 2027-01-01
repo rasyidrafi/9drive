@@ -8,7 +8,11 @@ export type WorkerFailureCode =
 
 // WHY: Static codes keep source bytes, server responses and credentials out of failure reports.
 export class MediaWorkerError extends Error {
-  constructor(public readonly code: WorkerFailureCode) {
+  constructor(
+    public readonly code: WorkerFailureCode,
+    public readonly status?: number,
+    public readonly permanent?: boolean,
+  ) {
     super(code)
   }
 }

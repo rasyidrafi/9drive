@@ -73,11 +73,13 @@ function ticketStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined
 }
 
-/* WHY: Permanent ticket rejections (auth/lease/not-found) cannot heal by
- * retrying; only transient statuses and provider fetch failures do. */
+/* WHY: Permanent rejections (auth/lease/not-found, deterministic protocol
+ * violations) cannot heal by retrying; only transient statuses, explicitly
+ * transient validation failures and provider fetch failures do. */
 function isPermanentTicketError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && (error as { permanent?: unknown }).permanent === true) return true
   const status = ticketStatus(error)
-  return status !== undefined && status >= HTTP.BAD_REQUEST && status < HTTP.INTERNAL_SERVER_ERROR &&
+  return status !== undefined && status < HTTP.INTERNAL_SERVER_ERROR &&
     status !== REQUEST_TIMEOUT_STATUS && status !== TOO_EARLY_STATUS &&
     status !== HTTP.CONFLICT && status !== HTTP.TOO_MANY_REQUESTS
 }

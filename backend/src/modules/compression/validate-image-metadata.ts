@@ -1,8 +1,9 @@
 import { unsafe } from './validate-io.js'
 import { validateGeneratedExif } from './validate-image-exif.js'
+import { animationTargetSize, planAnimationResample } from './raster-budget.js'
 import { decodeImageBatch, imageBatchSize, type DecodedImage } from './validate-image-decode.js'
 import type { Density, ImageFacts } from './validate-image-types.js'
-import type { Metadata } from 'sharp'
+import sharp, { type Metadata } from 'sharp'
 
 const DEFAULT_METADATA_DPI = 72
 const DEFAULT_ORIENTATION = 1
@@ -91,12 +92,43 @@ export function validateAnimationShape(options: {
   validateAnimationTiming(options)
 }
 
+function frameSize(meta: Metadata) {
+  return { width: meta.width, height: meta.pageHeight ?? meta.height }
+}
+
+function validateStillGeometry(source: Metadata, output: Metadata): void {
+  const sourceSize = frameSize(source)
+  const outputSize = frameSize(output)
+  if (sourceSize.width !== outputSize.width || sourceSize.height !== outputSize.height) unsafe()
+}
+
+function validateAnimatedGeometry(source: Metadata, output: Metadata): void {
+  const sourceSize = frameSize(source)
+  const outputSize = frameSize(output)
+  const target = animationTargetSize(sourceSize.width, sourceSize.height)
+  if (outputSize.width !== target.width || outputSize.height !== target.height) unsafe()
+}
+
 function validateAnimationGeometry(source: Metadata, output: Metadata): void {
-  if (
-    source.width !== output.width ||
-    (source.pageHeight ?? source.height) !== (output.pageHeight ?? output.height)
-  )
-    unsafe()
+  if ((source.pages ?? 1) <= 1) {
+    validateStillGeometry(source, output)
+    return
+  }
+  validateAnimatedGeometry(source, output)
+}
+
+function validateStillTiming(options: { source: Metadata; output: Metadata; outputFrames: number }): void {
+  if (options.outputFrames !== 1) unsafe()
+  if (JSON.stringify(options.source.delay ?? []) !== JSON.stringify(options.output.delay ?? [])) unsafe()
+}
+
+function validateAnimatedTiming(options: { source: Metadata; output: Metadata; sourceFrames: number; outputFrames: number }): void {
+  if (!Array.isArray(options.source.delay)) unsafe()
+  if (options.source.delay.length !== options.sourceFrames) unsafe()
+  const plan = planAnimationResample(options.source.delay)
+  if (options.outputFrames !== plan.delays.length) unsafe()
+  if (!Array.isArray(options.output.delay)) unsafe()
+  if (JSON.stringify(options.output.delay) !== JSON.stringify(plan.delays)) unsafe()
 }
 
 function validateAnimationTiming(options: {
@@ -105,12 +137,12 @@ function validateAnimationTiming(options: {
   sourceFrames: number
   outputFrames: number
 }): void {
-  if (
-    options.sourceFrames !== options.outputFrames ||
-    (options.source.loop ?? 0) !== (options.output.loop ?? 0) ||
-    JSON.stringify(options.source.delay ?? []) !== JSON.stringify(options.output.delay ?? [])
-  )
-    unsafe()
+  if ((options.source.loop ?? 0) !== (options.output.loop ?? 0)) unsafe()
+  if (options.sourceFrames === 1) {
+    validateStillTiming(options)
+    return
+  }
+  validateAnimatedTiming(options)
 }
 
 function validateFrameDifference(options: {
@@ -151,16 +183,76 @@ export function compareImageFrame(options: {
   validateFrameDifference({ difference, bad, frameBytes: options.frameBytes })
 }
 
+const RESAMPLE_TIMEOUT_SECONDS = 15
+
+async function resizePixels(options: { source: DecodedImage; pixels: Buffer; target: { width: number; height: number } }) {
+  const { source, pixels, target } = options
+  if (target.width === source.width && target.height === source.height) return pixels
+  try {
+    return await sharp(pixels, { raw: { width: source.width, height: source.height, channels: BYTES_PER_PIXEL } })
+      .resize(target.width, target.height).raw().timeout({ seconds: RESAMPLE_TIMEOUT_SECONDS }).toBuffer()
+  } catch {
+    unsafe()
+  }
+}
+
+type ComparisonPlan = { plan: { delays: number[]; sources: number[] }; target: { width: number; height: number }; identity: boolean }
+
+function resolveComparison(options: { source: DecodedImage; output: DecodedImage; outputPages: number }): ComparisonPlan {
+  if (!Array.isArray(options.source.meta.delay)) unsafe()
+  if (options.source.meta.delay.length !== (options.source.meta.pages ?? 1)) unsafe()
+  const plan = planAnimationResample(options.source.meta.delay)
+  if (options.outputPages !== plan.delays.length) unsafe()
+  const target = animationTargetSize(options.source.width, options.source.height)
+  if (options.output.width !== target.width || options.output.height !== target.height) unsafe()
+  const identity = plan.sources.every((candidate, index) => candidate === index) &&
+    target.width === options.source.width && target.height === options.source.height
+  return { plan, target, identity }
+}
+
 // WHY: PNG, GIF and lossless WebP require identical decoded RGBA; JPEG allows global/per-frame similarity plus exact alpha.
+// WHY: Resampled or downscaled animations compare on the output timeline with lossy tolerance, never identical RGBA.
 // WHY: This is not a proof of provenance.
 export async function compareDecodedPixels(options: {
   source: DecodedImage
   output: DecodedImage
-  frames: number
+  lossless: boolean
+  signal: AbortSignal
+}): Promise<void> {
+  const sourcePages = options.source.meta.pages ?? 1
+  const outputPages = options.output.meta.pages ?? 1
+  if (sourcePages === 1 && outputPages === 1) {
+    await compareStillPixels(options)
+    return
+  }
+  const { plan, target, identity } = resolveComparison({ source: options.source, output: options.output, outputPages })
+  if (identity) {
+    await compareIdentityPixels({ source: options.source, output: options.output, lossless: options.lossless, signal: options.signal, frames: plan.delays.length })
+    return
+  }
+  await compareResampledPixels({ source: options.source, output: options.output, signal: options.signal, sources: plan.sources, target })
+}
+
+async function compareStillPixels(options: {
+  source: DecodedImage
+  output: DecodedImage
   lossless: boolean
   signal: AbortSignal
 }): Promise<void> {
   if (options.source.width !== options.output.width || options.source.height !== options.output.height) unsafe()
+  const frameBytes = options.source.width * options.source.height * BYTES_PER_PIXEL
+  const sourcePixels = await decodeImageBatch(options.source, { page: 0, pages: 1, signal: options.signal })
+  const outputPixels = await decodeImageBatch(options.output, { page: 0, pages: 1, signal: options.signal })
+  compareImageFrame({ sourcePixels, outputPixels, frameStart: 0, frameBytes, lossless: options.lossless })
+}
+
+async function compareIdentityPixels(options: {
+  source: DecodedImage
+  output: DecodedImage
+  lossless: boolean
+  signal: AbortSignal
+  frames: number
+}): Promise<void> {
   const frameBytes = options.source.width * options.source.height * BYTES_PER_PIXEL
   const batchSize = imageBatchSize(options.source.width, options.source.height)
   for (let page = 0; page < options.frames; page += batchSize) {
@@ -170,5 +262,21 @@ export async function compareDecodedPixels(options: {
     for (let index = 0; index < count; index++) {
       compareImageFrame({ sourcePixels, outputPixels, frameStart: index * frameBytes, frameBytes, lossless: options.lossless })
     }
+  }
+}
+
+async function compareResampledPixels(options: {
+  source: DecodedImage
+  output: DecodedImage
+  sources: number[]
+  target: { width: number; height: number }
+  signal: AbortSignal
+}): Promise<void> {
+  const frameBytes = options.target.width * options.target.height * BYTES_PER_PIXEL
+  for (const [index, sourcePage] of options.sources.entries()) {
+    const decoded = await decodeImageBatch(options.source, { page: sourcePage, pages: 1, signal: options.signal })
+    const sourcePixels = await resizePixels({ source: options.source, pixels: decoded, target: options.target })
+    const outputPixels = await decodeImageBatch(options.output, { page: index, pages: 1, signal: options.signal })
+    compareImageFrame({ sourcePixels, outputPixels, frameStart: 0, frameBytes, lossless: false })
   }
 }

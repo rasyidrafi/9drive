@@ -47,6 +47,7 @@ Default estimates are in CPU cores, MiB and heavy units. Unknown tasks use the c
 | `image.thumbnail` | 1 | 256 | 0 | No |
 | `video.thumbnail` | 1 | 512 | 0 | No |
 | `image.compress` | 1 | 512 | 0 | Yes |
+| `image.compress.animation` | 2 | 2048 | 0 | Yes |
 | `video.compress` | 2 | 2048 | 512 | Yes |
 | `image.rendition` | 1 | 512 | 0 | Yes |
 | `video.rendition` | 2 | 2048 | 512 | Yes |
@@ -61,7 +62,7 @@ Default estimates are in CPU cores, MiB and heavy units. Unknown tasks use the c
 | `image.embedding` | 1 | 1024 | 1024 | Yes |
 | `face.analysis` | 1 | 1024 | 1024 | Yes |
 
-The external compression runner acquires `image.compress` or `video.compress` before scratch processing. Its lease renewal loop stays active while it waits for a host slot. The external processing runner uses this module for its processing task names. Worker-side proof and verification are part of the job; there is no API-host validation queue or media-processing fallback.
+The external compression runner acquires `image.compress`, `image.compress.animation` for animated WebP and GIF, or `video.compress` before scratch processing. Its lease renewal loop stays active while it waits for a host slot. The external processing runner uses this module for its processing task names. Worker-side proof and verification are part of the job; there is no API-host validation queue or media-processing fallback.
 
 Python AI inference also participates when configured with the same directory and limits. Its job lease keeper remains active while waiting; loss of the lease cancels admission. The budget surrounds inference, not input download or result submission. AI task estimates match the table above; unknown Python inference tasks default to one core, 1024 MiB RAM, 512 MiB GPU and heavy.
 
