@@ -27,7 +27,7 @@ beforeAll(async () => {
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   ;({ MemoryRouter } = await import('react-router'))
-  vite = await createServer({ configFile: false, envFile: false, resolve: { alias: [{ find: '@admin-extension', replacement: fileURLToPath(new URL('../../src/modules/ai/settings-machine-learning.tsx', import.meta.url)) }, { find: '@', replacement: fileURLToPath(new URL('../../src', import.meta.url)) }] },
+  vite = await createServer({ configFile: false, envFile: false, resolve: { alias: [{ find: '@admin-extension', replacement: fileURLToPath(new URL('../../src/modules/ai/settings-machine-learning.tsx', import.meta.url)) }, { find: '@people-extension', replacement: fileURLToPath(new URL('../../src/people-extension.ts', import.meta.url)) }, { find: '@', replacement: fileURLToPath(new URL('../../src', import.meta.url)) }] },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ AdminExtension } = await vite.ssrLoadModule('/src/modules/ai/settings-machine-learning.tsx'))
   ;({ SettingsAdministration } = await vite.ssrLoadModule('/src/modules/settings/administration.tsx'))

@@ -12,7 +12,7 @@ test('history switches between thumbnail jobs and face thumbnails', async () => 
   const { createElement, act } = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { MemoryRouter } = await import('react-router')
-  const vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  const vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)), '@people-extension': fileURLToPath(new URL('../src/people-extension.ts', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   const { MediaHistory } = await vite.ssrLoadModule('/src/modules/settings/media-settings-history.tsx')
   const { MediaProcessing } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx')
@@ -118,6 +118,7 @@ test('processing tabs keep their subtab and do not refetch history on return', a
   const { MemoryRouter, useLocation } = await import('react-router')
   const vite = await createServer({ configFile: false, envFile: false, resolve: { alias: [
     { find: '@admin-extension', replacement: fileURLToPath(new URL('../src/admin-extension.ts', import.meta.url)) },
+    { find: '@people-extension', replacement: fileURLToPath(new URL('../src/people-extension.ts', import.meta.url)) },
     { find: '@', replacement: fileURLToPath(new URL('../src', import.meta.url)) },
   ] },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })

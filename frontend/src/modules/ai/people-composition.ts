@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { PeopleAccess } from '@/people-extension'
+import type { FaceThumbnailLink, PeopleAccess } from '@/people-extension'
 import { PeopleRoute } from './people-extension'
 import { isPeopleUnavailable, peopleApi } from './people/api'
+import { faceThumbnailPath as buildFaceThumbnailPath } from './people/people-paths'
 
+export const faceThumbnailPath: FaceThumbnailLink = buildFaceThumbnailPath
 export type { PeopleAccess } from '@/people-extension'
 
 export const peopleRoute = { path: '/people', Component: PeopleRoute }

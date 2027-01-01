@@ -22,7 +22,7 @@ beforeAll(async () => {
   ;({ createElement, act } = await import('react'))
   ;({ createRoot } = await import('react-dom/client'))
   ;({ MemoryRouter } = await import('react-router'))
-  vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  vite = await createServer({ configFile: false, envFile: false, resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)), '@people-extension': fileURLToPath(new URL('../src/people-extension.ts', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ CompressionSettings, CompressionJobsAdmin, CompressionWorkersAdmin } = await vite.ssrLoadModule('/src/modules/settings/compression-settings.tsx'))
   ;({ MediaJobs, MediaWorkers } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))

@@ -36,7 +36,7 @@ const bundle = await build({
   configFile: false,
   envFile: false,
   logLevel: 'warn',
-  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+  resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)), '@people-extension': fileURLToPath(new URL('../src/people-extension.ts', import.meta.url)) } },
   plugins: [{
     name: entry,
     resolveId: (id) => id === entry ? `\0${entry}` : null,

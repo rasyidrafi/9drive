@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ScanFace } from 'lucide-react'
+import { faceThumbnailPath } from '@people-extension'
 import { RequestFailureNotice } from '@/components/ui/connection-notice'
 import { CompactEmptyState } from '@/components/ui/empty-state'
 import { PrivateThumbnail } from '@/components/ui/private-thumbnail'
@@ -181,16 +182,14 @@ function ThumbnailHistoryList({ data, loading, filtered, retry }: {
   />
 }
 
-// WHY: The crop URL mirrors the AI People endpoint without importing the optional AI feature into settings.
-function faceCropPath(faceId: string) {
-  return `/system/ai/people/faces/${encodeURIComponent(faceId)}/thumbnail`
-}
-
 function FaceThumbnailRow({ row }: { row: FaceThumbnail }) {
+  const path = faceThumbnailPath({ id: row.faceId })
   return <SettingsJobRow faceId={row.faceId} file={row.personName ?? 'Unnamed face'} note={row.fileName}
     task="Face thumbnail" status={jobStatusLabel('completed')} tone="completed"
     thumbnail={<span className="settings-file-thumbnail" aria-hidden="true">
-      <PrivateThumbnail path={faceCropPath(row.faceId)} alt="" acquire={acquirePeopleThumbnail} fallback={<ScanFace size={18} />} />
+      {path === undefined
+        ? <ScanFace size={18} />
+        : <PrivateThumbnail path={path} alt="" acquire={acquirePeopleThumbnail} fallback={<ScanFace size={18} />} />}
     </span>}>
     <dl className="settings-media-job-meta">
       <div><dt>Size</dt><dd>{formatBytes(row.sizeBytes)}</dd></div>

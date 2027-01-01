@@ -16,7 +16,7 @@ beforeAll(async () => {
   ;({ MemoryRouter } = await import('react-router'))
   vite = await createServer({ configFile: false, envFile: false,
     define: { 'import.meta.env.VITE_API_URL': JSON.stringify('/api') },
-    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)) } },
+    resolve: { alias: { '@': fileURLToPath(new URL('../src', import.meta.url)), '@people-extension': fileURLToPath(new URL('../src/people-extension.ts', import.meta.url)) } },
     server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   ;({ ConnectionNoticeProvider } = await vite.ssrLoadModule('/src/components/ui/connection-notice.tsx'))
   ;({ MediaProcessing } = await vite.ssrLoadModule('/src/modules/settings/media-settings.tsx'))
