@@ -26,6 +26,8 @@ type Dispatch = {
   sourceRef?: SourceRef; rangeSource?: RangeSource; params: Record<string, unknown>; priority?: number; check?: () => Promise<boolean>
   onSubmission?: (id: string) => Promise<void>;
   onState?: (state: { status: string; claimed: boolean }) => void
+  // WHY: Internal callers such as event-mode previews must not re-enqueue a fresh provider budget.
+  singleAttempt?: boolean
 }
 type Submission = { verifyObject?: () => Promise<void>; id: string; options: Dispatch; route: Rule; attempt: number }
 const external = { mode: 'external-only' } as const
@@ -217,8 +219,10 @@ export async function dispatch(options: Dispatch): Promise<Record<string, unknow
   if (queuedRendition && !options.sourceRef) {
     throw new Error('Renditions require a direct source and external executor')
   }
-  // WHY: Renditions and durable AI preparation already back off outside the dispatcher.
-  const attempts = queuedRendition || options.onSubmission !== undefined ? 1 : MAX_INLINE_ATTEMPTS
+  // WHY: Renditions, durable AI preparation and event previews already back off outside the dispatcher.
+  const attempts = queuedRendition || options.onSubmission !== undefined || options.singleAttempt === true
+    ? 1
+    : MAX_INLINE_ATTEMPTS
   for (let attempt = 0; attempt < attempts; attempt++) {
     await checkSource(options)
     const result = await submit({ id: randomUUID(), options, route, attempt })

@@ -19,6 +19,7 @@ let stored: ReturnType<typeof receipt> | null = null
 let frames: ReturnType<typeof receipt>[] = []
 let renders = 0
 let restricted = false
+let renderOptions: any
 let canonicalLookups = 0
 mock.module('../../src/modules/verification/restrictions.js', () => ({ ...restrictions,
   assertOriginalPreviewAllowed: async () => { if (restricted) throw new Error('restricted') },
@@ -33,6 +34,7 @@ mock.module('../../src/modules/ai/canonical-preview.js', () => ({ ...canonical,
 }))
 mock.module('../../src/modules/ai/still-preview.js', () => ({ ...visual, createVisualFrames: async (options: any) => {
   renders++
+  renderOptions = options
   assert.equal(options.file.id, id)
   assert.equal(options.task, 'face.analysis')
   if (!await options.authorize()) throw new Error('revoked')
@@ -42,7 +44,7 @@ const { loadOwnedActiveFile, reconstructSourceFrame, parseBox } = require('../..
 let row: any
 beforeAll(loadProfileCatalog)
 beforeEach(() => {
-  stored = null; frames = []; renders = 0; restricted = false
+  stored = null; frames = []; renders = 0; restricted = false; renderOptions = undefined
   canonicalLookups = 0
   row = { id, userId: owner, status: 'active', deletedAt: null, provider: 's3', mimeType: 'image/jpeg',
     connectedAccountId: 'account', connectedAccount: { id: 'account', userId: owner, status: 'connected' } }
@@ -108,4 +110,29 @@ test('reconstruction defers if authorization is revoked before remote rendering'
   await assert.rejects(reconstruct(async () => ++checks === 1), /revoked/)
   assert.equal(renders, 1)
   assert.equal(checks, 2)
+})
+
+test('historical reconstruction keeps face-v2 and exact digest even when event rollout is enabled', async () => {
+  const original = process.env.AI_FACE_EVENTS_NOT_BEFORE
+  process.env.AI_FACE_EVENTS_NOT_BEFORE = '2027-01-01T00:00:00Z'
+  try {
+    stored = receipt(digest)
+    assert.deepEqual(await reconstruct(), stored)
+    assert.equal(renders, 0)
+
+    stored = null
+    frames = [receipt(otherDigest), receipt(digest)]
+    assert.deepEqual(await reconstruct(), receipt(digest))
+    assert.equal(renders, 1)
+    assert.equal(renderOptions.faceSampling, undefined)
+    assert.equal(renderOptions.adaptiveFace, true)
+    assert.equal(renderOptions.singleFrame, false)
+
+    frames = [receipt(otherDigest)]
+    await assert.rejects(reconstruct(), (error: any) => error.status === 404)
+    assert.equal(renders, 2)
+  } finally {
+    if (original === undefined) delete process.env.AI_FACE_EVENTS_NOT_BEFORE
+    else process.env.AI_FACE_EVENTS_NOT_BEFORE = original
+  }
 })

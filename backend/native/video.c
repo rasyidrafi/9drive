@@ -1,8 +1,47 @@
 /*
  * Seekable, range-backed video thumbnail sampler.
  *
- * stdout: R offset length\n (followed by exactly length bytes on stdin), or
- *         F width height normalized-presentation-time timestamp-ms\n followed by RGBA.
+ * Modes (argv[3], optional):
+ *   poster (omitted): legacy preview protocol.
+ *   face-v2: legacy detailed face samples, unchanged.
+ *   face-events-v1: versioned event-aware face observation protocol.
+ *
+ * Legacy and face-v2 stdout:
+ *   R offset length\n (followed by exactly length bytes on stdin), or
+ *   F width height normalized-presentation-time timestamp-ms\n followed by RGBA.
+ *
+ * face-events-v1 stdout starts with exactly V 1\n before any other output,
+ * then uses the same R and F packets plus:
+ *   D widthxheight\n (opt-in via NINEDRIVE_VIDEO_DIMENSIONS, as before)
+ *   O ordinal region width height normalized-time timestamp-ms short\n
+ *     followed by exactly width*height*4 bytes of low-resolution RGBA.
+ *   The parent answers every O with one binary decision byte on stdin:
+ *     0x00 = skip, 0x01 = promote.
+ *   A promoted O emits exactly one paired F packet with the same normalized
+ *   time and timestamp (and the detailed RGBA); there is no bare F.  R and D
+ *   are never interleaved while a promotion decision is pending, and no
+ *   trailing packet type is sent.  Observation width/height fit within 96x54
+ *   while preserving display aspect ratio; short is 1 only for a known
+ *   duration <= 2 s (0 otherwise) and is constant for the stream.
+ *
+ * Why bounded decoding is preserved: observations are cheap screening taps
+ * inside the existing target/GOP walks.  The event mode keeps the same
+ * adaptive target plan, seek count, decode budgets and stopping bounds as
+ * face-v2 (tracking equivalent legacy target emission separately from actual
+ * promotions), caps observations at 512, and allocates that cap across the
+ * existing groups.  Each walk's share reserves target and last-real-PTS
+ * observations, then paces cadence and a decisive-change sub-budget over the
+ * walk's time progress.  A re-seek into the opening indexed GOP keeps the
+ * opening region only when the first decoded frame matches the opening PTS
+ * and exact visible-plane fingerprint with no intervening observation; real
+ * seek gaps and reorders keep a new region.  Known short videos use a bounded
+ * sequential opening walk that only reads already cached native range windows
+ * (no extra R or seek).  Unknown-duration videos keep the bounded sequential
+ * batches and observe intermediate decoded frames inside them.  No extra
+ * decoder surfaces or detailed RGBA canvases are retained; only the current
+ * decoded frame is screened, and detailed conversion happens solely for
+ * promoted frames.
+ *
  * No filename, URL, credentials, or media bytes are passed in argv.  The
  * parent enforces the lease, the shared provider budget, and the wall-clock
  * deadline; EOF on stdin means no more ranges are available.
@@ -57,6 +96,26 @@
 #define MAX_PACKET_BYTES (8 * 1024 * 1024)
 #define MAX_CANDIDATES 12
 #define MAX_ADAPTIVE_TARGETS 12
+/* face-events-v1: one version line, then at most 512 O exchanges per stream. */
+#define EVENT_PROTOCOL_VERSION "V 1\n"
+#define MAX_EVENT_OBSERVATIONS 512
+#define EVENT_SCREEN_COLUMNS 12
+#define EVENT_SCREEN_ROWS 8
+#define EVENT_SCREEN_SAMPLES (EVENT_SCREEN_COLUMNS * EVENT_SCREEN_ROWS)
+#define EVENT_OBSERVATION_MAX_WIDTH 96
+#define EVENT_OBSERVATION_MAX_HEIGHT 54
+#define EVENT_OBSERVATION_INTERVAL_MS INT64_C(125)
+#define EVENT_SHORT_DURATION_MS INT64_C(2000)
+#define EVENT_SHORT_MAX_FRAMES 240
+#define EVENT_SHORT_MAX_PIXELS INT64_C(2000000000)
+#define EVENT_DECISION_SKIP 0x00
+#define EVENT_DECISION_PROMOTE 0x01
+
+typedef struct {
+    uint8_t luma[EVENT_SCREEN_SAMPLES];
+    uint8_t cb[EVENT_SCREEN_SAMPLES];
+    uint8_t cr[EVENT_SCREEN_SAMPLES];
+} ScreenSignature;
 
 typedef struct {
     int64_t start;
@@ -70,10 +129,13 @@ typedef struct {
     int count;
     int input_closed;
     int output_closed;
+    int cache_only;
+    int cache_miss;
     Window windows[MAX_RANGES];
 } RangeInput;
 
 typedef struct {
+    RangeInput *input;
     AVFormatContext *format;
     AVCodecContext *codec;
     AVStream *stream;
@@ -107,7 +169,30 @@ typedef struct {
     int64_t decode_pixel_limit;
     int64_t external_pixel_limit;
     int report_dimensions;
-    int64_t emitted_pts[MAX_CANDIDATES];
+    int64_t emitted_pts[MAX_EVENT_OBSERVATIONS];
+    int event_mode;
+    int short_video;
+    int short_video_known;
+    int observation_count;
+    int observation_quota;
+    int decisive_quota;
+    int observation_used;
+    int decisive_used;
+    int64_t observation_walk_start_ms;
+    int64_t observation_walk_end_ms;
+    int region_id;
+    int region_has_observation;
+    int64_t region_next_observation_ms;
+    int opening_overlap_pending;
+    int64_t opening_pts;
+    uint64_t opening_fingerprint;
+    int opening_fingerprint_valid;
+    int has_last_signature;
+    ScreenSignature last_signature;
+    int64_t observed_pts[MAX_EVENT_OBSERVATIONS];
+    int observed_regions[MAX_EVENT_OBSERVATIONS];
+    int legacy_output_count;
+    int64_t legacy_emitted_pts[MAX_CANDIDATES];
     int64_t start;
     int64_t duration;
     int infer_start;
@@ -159,6 +244,12 @@ static int range_read(void *opaque, uint8_t *buffer, int requested)
         }
     }
     if (!window) {
+        /* face-events-v1 short walk: only already cached native windows may be
+           read; a miss ends input without emitting a new R request. */
+        if (input->cache_only) {
+            input->cache_miss = 1;
+            return AVERROR_EOF;
+        }
         if (input->input_closed || input->output_closed)
             return AVERROR_EOF;
         if (input->count >= MAX_RANGES) {
@@ -524,6 +615,18 @@ static int64_t frame_timestamp_ms(const Sampler *s, int64_t pts)
                : -1;
 }
 
+/* The parent parses this as the normalized timeline position used by F and O. */
+static long double normalized_time(const Sampler *s, int64_t pts)
+{
+    long double time = 0;
+    if (pts != AV_NOPTS_VALUE && s->duration > 0) {
+        time = ((long double)pts - s->start) / s->duration;
+        if (time < 0) time = 0;
+        if (time > 1) time = 1;
+    }
+    return time;
+}
+
 static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
 {
     struct SwsContext *scale = NULL;
@@ -536,17 +639,23 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
     int w, h, ow, oh, x, y, result = 0;
     char header[96];
     int header_size, i, src_range, cs;
-    long double time = 0;
+    long double time;
     const int *coeff;
     int64_t timestamp_ms;
 
-    if (!valid_dimensions(frame->width, frame->height) || frame->format < 0 ||
-        s->output_count >= s->output_limit) return 0;
+    if (!valid_dimensions(frame->width, frame->height) || frame->format < 0) return 0;
+    if (s->event_mode) {
+        /* A promoted observation always emits exactly one F, even past the 12
+           legacy detailed slots; the TS reader owns the 12-slot reservoir. */
+        if (s->output_count >= MAX_EVENT_OBSERVATIONS) return 0;
+    } else if (s->output_count >= s->output_limit) {
+        return 0;
+    }
     /* Untimeable frames are skipped, never stamped 0: a guessed timestamp
      * would place detection boxes at a presentation time they never had. */
     timestamp_ms = frame_timestamp_ms(s, pts);
     if (timestamp_ms < 0) return 0;
-    if (pts != AV_NOPTS_VALUE) {
+    if (!s->event_mode && pts != AV_NOPTS_VALUE) {
         for (i = 0; i < s->output_count; i++)
             if (s->emitted_pts[i] == pts) return 0;
     }
@@ -608,11 +717,7 @@ static int emit_frame(Sampler *s, const AVFrame *frame, int64_t pts)
                        scaled + ((size_t)sy * w + sx) * 4, 4);
         }
     }
-    if (pts != AV_NOPTS_VALUE && s->duration > 0) {
-        time = ((long double)pts - s->start) / s->duration;
-        if (time < 0) time = 0;
-        if (time > 1) time = 1;
-    }
+    time = normalized_time(s, pts);
     header_size = snprintf(header, sizeof(header), "F %d %d %.9f %" PRId64 "\n", ow, oh, (double)time, timestamp_ms);
     /* Report display dimensions before thumbnail scaling, once per opt-in reader. */
     if (s->report_dimensions && s->output_count == 0 &&
@@ -639,6 +744,473 @@ done:
     av_free(scaled);
     av_free(out);
     return result;
+}
+
+static int read_plane_value(const AVFrame *frame, const AVComponentDescriptor *component,
+                             int plane_width, int plane_height, int x, int y, int big_endian)
+{
+    const uint8_t *row;
+    int bytes, value;
+    if (!frame->data[component->plane] || x < 0 || y < 0 ||
+        x >= plane_width || y >= plane_height || component->step <= 0 ||
+        component->offset < 0 || component->depth <= 0 || component->depth > 16 ||
+        frame->linesize[component->plane] <= 0) return -1;
+    bytes = (component->depth + 7) / 8;
+    if (bytes > 2 || component->step < bytes) return -1;
+    row = frame->data[component->plane] +
+          (ptrdiff_t)y * frame->linesize[component->plane] +
+          (ptrdiff_t)x * component->step + component->offset;
+    if (bytes == 1) {
+        value = row[0];
+    } else if (big_endian) {
+        value = ((int)row[0] << 8) | row[1];
+    } else {
+        value = ((int)row[1] << 8) | row[0];
+    }
+    value >>= component->shift;
+    if (component->depth > 8) value >>= component->depth - 8;
+    else if (component->depth < 8) value <<= 8 - component->depth;
+    if (value < 0) value = 0;
+    if (value > 255) value = 255;
+    return value;
+}
+
+/* Cheap screening reads three planar YUV taps per cell directly from decoded
+   planes.  No scaling, color conversion or allocation happen here. */
+static int planar_yuv_descriptor(const AVPixFmtDescriptor *desc, const AVFrame *frame)
+{
+    int i, chroma_width, chroma_height;
+    if (!desc || (desc->flags & (AV_PIX_FMT_FLAG_HWACCEL | AV_PIX_FMT_FLAG_PAL |
+                                  AV_PIX_FMT_FLAG_BITSTREAM | AV_PIX_FMT_FLAG_RGB)))
+        return 0;
+    if (desc->nb_components < 3) return 0;
+    for (i = 0; i < 3; i++) {
+        const AVComponentDescriptor *component = &desc->comp[i];
+        if (component->plane != i || component->step <= 0 || component->offset < 0 ||
+            component->depth < 8 || component->depth > 16 || !frame->data[i] ||
+            frame->linesize[i] <= 0) return 0;
+    }
+    chroma_width = AV_CEIL_RSHIFT(frame->width, desc->log2_chroma_w);
+    chroma_height = AV_CEIL_RSHIFT(frame->height, desc->log2_chroma_h);
+    if (chroma_width <= 0 || chroma_height <= 0) return 0;
+    if ((int64_t)frame->width * desc->comp[0].step + desc->comp[0].offset >
+        frame->linesize[0]) return 0;
+    if ((int64_t)chroma_width * desc->comp[1].step + desc->comp[1].offset >
+        frame->linesize[1]) return 0;
+    if ((int64_t)chroma_width * desc->comp[2].step + desc->comp[2].offset >
+        frame->linesize[2]) return 0;
+    return 1;
+}
+
+static int screen_signature_direct(const AVFrame *frame, const AVPixFmtDescriptor *desc,
+                                    ScreenSignature *signature)
+{
+    int chroma_width = AV_CEIL_RSHIFT(frame->width, desc->log2_chroma_w);
+    int chroma_height = AV_CEIL_RSHIFT(frame->height, desc->log2_chroma_h);
+    int big_endian = !!(desc->flags & AV_PIX_FMT_FLAG_BE);
+    int row, column;
+    for (row = 0; row < EVENT_SCREEN_ROWS; row++) {
+        int y = (int)(((int64_t)(2 * row + 1) * frame->height) / (2 * EVENT_SCREEN_ROWS));
+        int cy = (int)(((int64_t)(2 * row + 1) * chroma_height) / (2 * EVENT_SCREEN_ROWS));
+        if (y >= frame->height) y = frame->height - 1;
+        if (cy >= chroma_height) cy = chroma_height - 1;
+        for (column = 0; column < EVENT_SCREEN_COLUMNS; column++) {
+            int x = (int)(((int64_t)(2 * column + 1) * frame->width) /
+                          (2 * EVENT_SCREEN_COLUMNS));
+            int cx = (int)(((int64_t)(2 * column + 1) * chroma_width) /
+                           (2 * EVENT_SCREEN_COLUMNS));
+            int index = row * EVENT_SCREEN_COLUMNS + column;
+            int luma, cb, cr;
+            if (x >= frame->width) x = frame->width - 1;
+            if (cx >= chroma_width) cx = chroma_width - 1;
+            luma = read_plane_value(frame, &desc->comp[0], frame->width, frame->height,
+                                     x, y, big_endian);
+            cb = read_plane_value(frame, &desc->comp[1], chroma_width, chroma_height,
+                                   cx, cy, big_endian);
+            cr = read_plane_value(frame, &desc->comp[2], chroma_width, chroma_height,
+                                   cx, cy, big_endian);
+            if (luma < 0 || cb < 0 || cr < 0) return 0;
+            signature->luma[index] = (uint8_t)luma;
+            signature->cb[index] = (uint8_t)cb;
+            signature->cr[index] = (uint8_t)cr;
+        }
+    }
+    return 1;
+}
+
+/* Fallback for packed or otherwise unsupported pixel formats: a single tiny
+   bounded scale into a stack buffer, still far smaller than detailed RGBA. */
+static int screen_signature_sws(const AVFrame *frame, ScreenSignature *signature)
+{
+    struct SwsContext *scale;
+    uint8_t *rgba = NULL;
+    uint8_t *planes[4] = { NULL, NULL, NULL, NULL };
+    /* SIMD swscale may write a full vector at the end of each row: use
+       aligned padded rows plus trailing padding, and index the real stride. */
+    int stride = (EVENT_SCREEN_COLUMNS * 4 + 63) & ~63;
+    int strides[4] = { stride, 0, 0, 0 };
+    int row, column;
+    scale = sws_getContext(frame->width, frame->height, (enum AVPixelFormat)frame->format,
+                            EVENT_SCREEN_COLUMNS, EVENT_SCREEN_ROWS, AV_PIX_FMT_RGBA,
+                            SWS_BILINEAR, NULL, NULL, NULL);
+    if (!scale) return 0;
+    rgba = av_mallocz((size_t)stride * EVENT_SCREEN_ROWS + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!rgba) {
+        sws_freeContext(scale);
+        return 0;
+    }
+    planes[0] = rgba;
+    if (sws_scale(scale, (const uint8_t *const *)frame->data, frame->linesize,
+                  0, frame->height, planes, strides) != EVENT_SCREEN_ROWS) {
+        sws_freeContext(scale);
+        av_free(rgba);
+        return 0;
+    }
+    sws_freeContext(scale);
+    for (row = 0; row < EVENT_SCREEN_ROWS; row++) {
+        for (column = 0; column < EVENT_SCREEN_COLUMNS; column++) {
+            const uint8_t *pixel = rgba + (size_t)row * stride + (size_t)column * 4;
+            int index = row * EVENT_SCREEN_COLUMNS + column;
+            double red = pixel[0], green = pixel[1], blue = pixel[2];
+            double luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+            double cb = 128.0 - 0.168736 * red - 0.331264 * green + 0.5 * blue;
+            double cr = 128.0 + 0.5 * red - 0.418688 * green - 0.081312 * blue;
+            signature->luma[index] = (uint8_t)lrint(fmax(0, fmin(255, luma)));
+            signature->cb[index] = (uint8_t)lrint(fmax(0, fmin(255, cb)));
+            signature->cr[index] = (uint8_t)lrint(fmax(0, fmin(255, cr)));
+        }
+    }
+    av_free(rgba);
+    return 1;
+}
+
+static int build_screen_signature(const AVFrame *frame, ScreenSignature *signature)
+{
+    const AVPixFmtDescriptor *desc;
+    if (!frame || frame->format < 0 || frame->width <= 0 || frame->height <= 0) return 0;
+    desc = av_pix_fmt_desc_get((enum AVPixelFormat)frame->format);
+    if (planar_yuv_descriptor(desc, frame) &&
+        screen_signature_direct(frame, desc, signature)) return 1;
+    return screen_signature_sws(frame, signature);
+}
+
+static uint64_t hash_bytes(uint64_t hash, const uint8_t *data, size_t size)
+{
+    size_t i;
+    for (i = 0; i < size; i++) {
+        hash ^= data[i];
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+/* Exact visible-plane fingerprint for proving that an immediate re-seek
+   decoded the identical opening frame.  Unsupported layouts return 0, which
+   makes the caller keep a real region gap rather than assume adjacency. */
+static int frame_fingerprint(const AVFrame *frame, uint64_t *out)
+{
+    const AVPixFmtDescriptor *desc;
+    uint64_t hash = UINT64_C(1469598103934665603);
+    uint32_t metadata[4];
+    int i, chroma_width, chroma_height;
+    if (!frame || !out || frame->format < 0) return 0;
+    desc = av_pix_fmt_desc_get((enum AVPixelFormat)frame->format);
+    if (!planar_yuv_descriptor(desc, frame)) return 0;
+    chroma_width = AV_CEIL_RSHIFT(frame->width, desc->log2_chroma_w);
+    chroma_height = AV_CEIL_RSHIFT(frame->height, desc->log2_chroma_h);
+    metadata[0] = (uint32_t)frame->width;
+    metadata[1] = (uint32_t)frame->height;
+    metadata[2] = (uint32_t)frame->format;
+    metadata[3] = 0;
+    hash = hash_bytes(hash, (const uint8_t *)metadata, sizeof(metadata));
+    for (i = 0; i < 3; i++) {
+        const AVComponentDescriptor *component = &desc->comp[i];
+        int plane_width = i == 0 ? frame->width : chroma_width;
+        int plane_height = i == 0 ? frame->height : chroma_height;
+        int64_t row_bytes = (int64_t)plane_width * component->step + component->offset;
+        int y;
+        if (row_bytes <= 0 || row_bytes > frame->linesize[i]) return 0;
+        for (y = 0; y < plane_height; y++) {
+            const uint8_t *row = frame->data[i] + (ptrdiff_t)y * frame->linesize[i];
+            hash = hash_bytes(hash, row, (size_t)row_bytes);
+        }
+    }
+    *out = hash;
+    return 1;
+}
+
+/* Time-progress pacing for a bounded walk: at least one slot is available at
+   the start, then allowance grows linearly with timestamp progress up to the
+   quota.  A missing span keeps the full quota (short/unknown bounded paths). */
+static int paced_allowance(int quota, int64_t timestamp_ms,
+                            int64_t start_ms, int64_t end_ms)
+{
+    int allowed;
+    if (quota <= 0) return 0;
+    if (start_ms < 0 || end_ms <= start_ms) return quota;
+    if (timestamp_ms <= start_ms) return 1;
+    if (timestamp_ms >= end_ms) return quota;
+    allowed = (int)(((int64_t)quota * (timestamp_ms - start_ms)) / (end_ms - start_ms));
+    return allowed > 1 ? allowed : 1;
+}
+
+/* Decisive brief changes are screened against the last emitted observation.
+   Thresholds mirror the event detector's initial calibration in PLAN.md 2B so
+   a cut, local entry/exit or brief strong change is forwarded promptly. */
+static int screen_is_decisive(const ScreenSignature *previous,
+                               const ScreenSignature *current)
+{
+    int i, sum_luma = 0, sum_chroma = 0;
+    int changed_tiles = 0, max_luma = 0, max_chroma = 0;
+    for (i = 0; i < EVENT_SCREEN_SAMPLES; i++) {
+        int luma_delta = abs((int)current->luma[i] - (int)previous->luma[i]);
+        int cb_delta = abs((int)current->cb[i] - (int)previous->cb[i]);
+        int cr_delta = abs((int)current->cr[i] - (int)previous->cr[i]);
+        int chroma_delta = cb_delta > cr_delta ? cb_delta : cr_delta;
+        sum_luma += luma_delta;
+        sum_chroma += cb_delta + cr_delta;
+        if (luma_delta >= 18) changed_tiles++;
+        if (luma_delta > max_luma) max_luma = luma_delta;
+        if (chroma_delta > max_chroma) max_chroma = chroma_delta;
+    }
+    return sum_luma / EVENT_SCREEN_SAMPLES >= 12 || changed_tiles >= 2 ||
+           max_luma >= 32 || sum_chroma / (2 * EVENT_SCREEN_SAMPLES) >= 16 ||
+           max_chroma >= 32;
+}
+
+static int video_is_short(const Sampler *s)
+{
+    int64_t threshold;
+    if (!s || !s->stream || s->duration <= 0 ||
+        s->stream->time_base.num <= 0 || s->stream->time_base.den <= 0) return 0;
+    threshold = av_rescale_q(EVENT_SHORT_DURATION_MS, (AVRational){ 1, 1000 },
+                              s->stream->time_base);
+    return threshold > 0 && s->duration <= threshold ? 1 : 0;
+}
+
+/* short is frozen on first use so every O in a stream carries one value. */
+static int short_video_flag(Sampler *s)
+{
+    if (!s->short_video_known) {
+        s->short_video = video_is_short(s);
+        s->short_video_known = 1;
+    }
+    return s->short_video;
+}
+
+/* Render one low-resolution RGBA observation, aspect-fitted within 96x54
+   with the same SAR/orientation/color pipeline as detailed F frames. */
+static int render_observation_rgba(const Sampler *s, const AVFrame *frame,
+                                    uint8_t **out_rgba, int *out_width, int *out_height)
+{
+    struct SwsContext *scale = NULL;
+    const AVPixFmtDescriptor *desc;
+    AVRational sar = frame->sample_aspect_ratio;
+    uint8_t *scaled = NULL, *out = NULL;
+    uint8_t *planes[4] = { NULL, NULL, NULL, NULL };
+    int strides[4] = { 0, 0, 0, 0 };
+    double a, b, c, d, display_w, display_h, bbox_w, bbox_h, factor;
+    int w, h, ow, oh, x, y, src_range, cs, result = 0;
+    const int *coeff;
+    if (!out_rgba || !out_width || !out_height ||
+        !valid_dimensions(frame->width, frame->height) || frame->format < 0) return 0;
+    *out_rgba = NULL;
+    if (sar.num <= 0 || sar.den <= 0) sar = s->stream->sample_aspect_ratio;
+    if (sar.num <= 0 || sar.den <= 0) sar = (AVRational){ 1, 1 };
+    display_w = (double)frame->width * sar.num / sar.den;
+    display_h = frame->height;
+    if (!isfinite(display_w) || display_w <= 0) return 0;
+    orientation(s->stream, frame, &a, &b, &c, &d);
+    bbox_w = fabs(a) * display_w + fabs(c) * display_h;
+    bbox_h = fabs(b) * display_w + fabs(d) * display_h;
+    if (!(bbox_w > 0) || !(bbox_h > 0)) return 0;
+    factor = EVENT_OBSERVATION_MAX_WIDTH / bbox_w;
+    if (EVENT_OBSERVATION_MAX_HEIGHT / bbox_h < factor)
+        factor = EVENT_OBSERVATION_MAX_HEIGHT / bbox_h;
+    if (factor > 1) factor = 1;
+    w = (int)fmax(1, floor(display_w * factor));
+    h = (int)fmax(1, floor(display_h * factor));
+    for (;;) {
+        ow = (int)ceil(fabs(a) * w + fabs(c) * h - 1e-9);
+        oh = (int)ceil(fabs(b) * w + fabs(d) * h - 1e-9);
+        if (ow <= EVENT_OBSERVATION_MAX_WIDTH && oh <= EVENT_OBSERVATION_MAX_HEIGHT)
+            break;
+        if (w >= h && w > 1) w--;
+        else if (h > 1) h--;
+        else return 0;
+    }
+    if (w <= 0 || h <= 0 || ow <= 0 || oh <= 0) return 0;
+    strides[0] = (w * 4 + 63) & ~63;
+    scaled = av_malloc((size_t)strides[0] * h + AV_INPUT_BUFFER_PADDING_SIZE);
+    out = av_mallocz((size_t)ow * (size_t)oh * 4);
+    if (!scaled || !out) goto done;
+    scale = sws_getContext(frame->width, frame->height, (enum AVPixelFormat)frame->format,
+                            w, h, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!scale) goto done;
+    desc = av_pix_fmt_desc_get((enum AVPixelFormat)frame->format);
+    src_range = frame->color_range == AVCOL_RANGE_JPEG ||
+                (desc && (desc->flags & AV_PIX_FMT_FLAG_RGB));
+    cs = colorspace_coefficients(frame->colorspace);
+    if (cs < 0) goto done;
+    coeff = sws_getCoefficients(cs);
+    if (coeff) (void)sws_setColorspaceDetails(scale, coeff, src_range, coeff, 1,
+                                             0, 1 << 16, 1 << 16);
+    planes[0] = scaled;
+    if (sws_scale(scale, (const uint8_t *const *)frame->data, frame->linesize,
+                   0, frame->height, planes, strides) != h) goto done;
+    if (strides[0] != w * 4) {
+        for (y = 1; y < h; y++)
+            memmove(scaled + (size_t)y * w * 4,
+                    scaled + (size_t)y * strides[0], (size_t)w * 4);
+    }
+    if (!convert_to_srgb(s->stream, frame, scaled, w, h)) goto done;
+    for (y = 0; y < oh; y++) {
+        for (x = 0; x < ow; x++) {
+            double dx = x + 0.5 - ow / 2.0, dy = y + 0.5 - oh / 2.0;
+            int sx = (int)floor(a * dx + b * dy + w / 2.0);
+            int sy = (int)floor(c * dx + d * dy + h / 2.0);
+            if (sx >= 0 && sx < w && sy >= 0 && sy < h)
+                memcpy(out + ((size_t)y * ow + x) * 4,
+                       scaled + ((size_t)sy * w + sx) * 4, 4);
+        }
+    }
+    *out_rgba = out;
+    *out_width = ow;
+    *out_height = oh;
+    out = NULL;
+    result = 1;
+done:
+    sws_freeContext(scale);
+    av_free(scaled);
+    av_free(out);
+    return result;
+}
+
+/* Mirror the legacy emit_frame acceptance for planner/coverage/stopping
+   equivalence without producing a bare F packet. */
+static int record_legacy_emission(Sampler *s, const AVFrame *frame, int64_t pts)
+{
+    int i;
+    if (!valid_dimensions(frame->width, frame->height) || frame->format < 0 ||
+        s->legacy_output_count >= s->output_limit) return 0;
+    if (frame_timestamp_ms(s, pts) < 0) return 0;
+    if (pts != AV_NOPTS_VALUE) {
+        for (i = 0; i < s->legacy_output_count; i++)
+            if (s->legacy_emitted_pts[i] == pts) return 0;
+    }
+    s->legacy_emitted_pts[s->legacy_output_count++] = pts;
+    return 1;
+}
+
+/* Send one versioned observation and synchronously wait for its one-byte
+   decision.  A 0x01 reply emits exactly one paired detailed F. */
+static int observe_event_frame(Sampler *s, const AVFrame *frame, int64_t pts, int force)
+{
+    ScreenSignature signature;
+    int has_signature = 0, use_decisive = 0;
+    int64_t timestamp_ms;
+    int ow = 0, oh = 0;
+    uint8_t *rgba = NULL;
+    char header[160];
+    int header_size, ordinal, i;
+    long double time;
+    uint8_t decision;
+    if (!s->event_mode) return 0;
+    if (s->observation_count >= MAX_EVENT_OBSERVATIONS) return 0;
+    if (!valid_dimensions(frame->width, frame->height) || frame->format < 0) return 0;
+    timestamp_ms = frame_timestamp_ms(s, pts);
+    /* Untimeable frames are skipped in the events path; never invent PTS. */
+    if (timestamp_ms < 0) return 0;
+    /* Duplicate suppression is per decode region: a real seek gap must still
+       report its new region's first frame even if its PTS matches an old one. */
+    for (i = 0; i < s->observation_count; i++) {
+        if (s->observed_regions[i] == s->region_id && s->observed_pts[i] == pts)
+            return 0;
+    }
+    if (force) {
+        has_signature = build_screen_signature(frame, &signature);
+    } else {
+        int cadence, decisive, cadence_quota, cadence_used, allowed;
+        if (s->observation_quota <= 0) return 0;
+        has_signature = build_screen_signature(frame, &signature);
+        cadence = !s->region_has_observation ||
+                  timestamp_ms >= s->region_next_observation_ms;
+        decisive = has_signature && s->has_last_signature &&
+                   screen_is_decisive(&s->last_signature, &signature);
+        if (!cadence && !decisive) return 0;
+        /* Decisive changes draw from a reserved, equally time-paced sub-budget;
+           otherwise they can fall back to the cadence budget when allowed. */
+        if (decisive && s->decisive_quota > 0) {
+            allowed = paced_allowance(s->decisive_quota, timestamp_ms,
+                                       s->observation_walk_start_ms,
+                                       s->observation_walk_end_ms);
+            if (s->decisive_used < allowed) use_decisive = 1;
+        }
+        if (use_decisive) {
+            if (s->observation_used >= s->observation_quota) return 0;
+        } else {
+            cadence_quota = s->observation_quota - s->decisive_quota;
+            cadence_used = s->observation_used - s->decisive_used;
+            allowed = paced_allowance(cadence_quota, timestamp_ms,
+                                       s->observation_walk_start_ms,
+                                       s->observation_walk_end_ms);
+            if (s->observation_used >= s->observation_quota ||
+                cadence_used >= allowed) return 0;
+        }
+    }
+    if (!render_observation_rgba(s, frame, &rgba, &ow, &oh)) return 0;
+    ordinal = s->observation_count;
+    if (ordinal == 0) {
+        s->opening_pts = pts;
+        /* Only a known long stream can enter the adaptive opening-overlap probe;
+           short and unknown walks never seek back to the opening GOP. */
+        s->opening_fingerprint_valid =
+            s->duration > 0 && short_video_flag(s) == 0 &&
+            frame_fingerprint(frame, &s->opening_fingerprint);
+    }
+    time = normalized_time(s, pts);
+    header_size = snprintf(header, sizeof(header), "O %d %d %d %d %.9f %" PRId64 " %d\n",
+                            ordinal, s->region_id, ow, oh, (double)time,
+                            timestamp_ms, short_video_flag(s));
+    if (header_size <= 0 || (size_t)header_size >= sizeof(header) ||
+        write_all(header, (size_t)header_size) < 0 ||
+        write_all(rgba, (size_t)ow * (size_t)oh * 4) < 0) {
+        av_free(rgba);
+        return -1;
+    }
+    av_free(rgba);
+    s->observed_pts[s->observation_count] = pts;
+    s->observed_regions[s->observation_count] = s->region_id;
+    s->observation_count++;
+    if (!force) {
+        s->observation_used++;
+        if (use_decisive) s->decisive_used++;
+    }
+    if (!s->region_has_observation) {
+        s->region_has_observation = 1;
+        s->region_next_observation_ms = timestamp_ms + EVENT_OBSERVATION_INTERVAL_MS;
+    } else if (timestamp_ms >= s->region_next_observation_ms) {
+        int64_t steps = (timestamp_ms - s->region_next_observation_ms) /
+                         EVENT_OBSERVATION_INTERVAL_MS + 1;
+        s->region_next_observation_ms += steps * EVENT_OBSERVATION_INTERVAL_MS;
+    }
+    if (has_signature) {
+        s->last_signature = signature;
+        s->has_last_signature = 1;
+    }
+    if (read_all(&decision, 1) < 0 ||
+        (decision != EVENT_DECISION_SKIP && decision != EVENT_DECISION_PROMOTE)) {
+        s->decode_fatal = 1;
+        return -1;
+    }
+    if (decision == EVENT_DECISION_PROMOTE) {
+        int emitted = emit_frame(s, frame, pts);
+        if (emitted != 1) {
+            s->decode_fatal = 1;
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* Get a decoded frame, limiting packets, frames, pixels, and demux work across
@@ -674,7 +1246,8 @@ static int next_frame(Sampler *s)
             return 1;
         }
         if (ret != AVERROR(EAGAIN)) {
-            if (ret != AVERROR_EOF) s->decode_fatal = 1;
+            if (ret != AVERROR_EOF && !(s->input && s->input->cache_miss))
+                s->decode_fatal = 1;
             return 0;
         }
         if (s->draining || s->packets >= s->video_packet_limit ||
@@ -683,7 +1256,7 @@ static int next_frame(Sampler *s)
             av_packet_unref(s->packet);
             ret = av_read_frame(s->format, s->packet);
             if (ret < 0) {
-                if (ret != AVERROR_EOF) {
+                if (ret != AVERROR_EOF && !(s->input && s->input->cache_miss)) {
                     s->decode_fatal = 1;
                     return 0;
                 }
@@ -691,7 +1264,8 @@ static int next_frame(Sampler *s)
                 s->draining = 1;
                 ret = avcodec_send_packet(s->codec, NULL);
                 if (s->allocation_limit) return 0;
-                if (ret < 0 && ret != AVERROR_EOF) s->decode_fatal = 1;
+                if (ret < 0 && ret != AVERROR_EOF &&
+                    !(s->input && s->input->cache_miss)) s->decode_fatal = 1;
                 break;
             }
             s->demux_packets++;
@@ -718,7 +1292,18 @@ static int next_frame(Sampler *s)
             ret = avcodec_send_packet(s->codec, s->packet);
             av_packet_unref(s->packet);
             if (s->allocation_limit) return 0;
-            if (ret < 0) { s->decode_fatal = 1; return 0; }
+            if (ret < 0) {
+                /* A cache-only short walk may end with a truncated packet.
+                   End the walk cleanly instead of flagging source corruption. */
+                if (s->input && s->input->cache_miss) {
+                    s->input_eof = 1;
+                    s->draining = 1;
+                    (void)avcodec_send_packet(s->codec, NULL);
+                    continue;
+                }
+                s->decode_fatal = 1;
+                return 0;
+            }
             break;
         }
     }
@@ -752,6 +1337,10 @@ static int sample(Sampler *s, int64_t target, int target_known, int max_frames)
         /* An untimed frame can never be a seekable sample; skip it rather
          * than retain it as the latest frame of this batch. */
         if (pts == AV_NOPTS_VALUE) continue;
+        if (s->event_mode && observe_event_frame(s, s->frame, pts, 0) < 0) {
+            result = -1;
+            goto done;
+        }
         distance = target_known ? fabsl((long double)pts - target) : 0;
         /* Unknown duration: retain the latest frame in this bounded batch. */
         if (!found || distance < best_distance || !target_known) {
@@ -763,8 +1352,58 @@ static int sample(Sampler *s, int64_t target, int target_known, int max_frames)
         }
         if (target_known && pts >= target) break;
     }
-    if (found) result = emit_frame(s, best, best_pts);
+    if (found) {
+        if (s->event_mode) {
+            if (observe_event_frame(s, best, best_pts, 1) < 0) result = -1;
+            else record_legacy_emission(s, best, best_pts);
+        } else {
+            result = emit_frame(s, best, best_pts);
+        }
+    }
+done:
     av_frame_free(&best);
+    return result;
+}
+
+static int sample_event_short(Sampler *s, RangeInput *input)
+{
+    AVFrame *last = av_frame_alloc();
+    int64_t last_pts = AV_NOPTS_VALUE;
+    int64_t start_pixels = s->pixels;
+    int frames = 0, result = 0;
+    if (!last) {
+        s->decode_fatal = 1;
+        return 0;
+    }
+    input->cache_only = 1;
+    input->cache_miss = 0;
+    /* Reserve a maximum-size next frame before decoding so the short walk's
+       pixel subdivision is never overshot.  Existing global caps still apply. */
+    while (frames < EVENT_SHORT_MAX_FRAMES &&
+           s->pixels - start_pixels <= EVENT_SHORT_MAX_PIXELS - MAX_FRAME_PIXELS &&
+           next_frame(s)) {
+        int64_t pts = s->frame->best_effort_timestamp;
+        if (pts == AV_NOPTS_VALUE) pts = s->frame->pts;
+        s->last_frame_pts = pts;
+        frames++;
+        if (pts == AV_NOPTS_VALUE) continue;
+        if (observe_event_frame(s, s->frame, pts, 0) < 0) {
+            result = -1;
+            goto done;
+        }
+        av_frame_unref(last);
+        if (av_frame_ref(last, s->frame) < 0) {
+            s->decode_fatal = 1;
+            break;
+        }
+        last_pts = pts;
+    }
+    if (result == 0 && last_pts != AV_NOPTS_VALUE && !s->decode_fatal) {
+        if (observe_event_frame(s, last, last_pts, 1) < 0) result = -1;
+    }
+done:
+    input->cache_only = 0;
+    av_frame_free(&last);
     return result;
 }
 
@@ -985,10 +1624,88 @@ static void remember_coverage(const Sampler *s, int64_t pts, double *covered,
     covered[(*covered_count)++] = (double)fraction;
 }
 
+static int sample_adaptive_group_events(Sampler *s, AdaptiveTarget *targets,
+                                        const int *members, int member_count,
+                                        int max_frames, double *covered, int *covered_count)
+{
+    AVFrame *earlier = av_frame_alloc();
+    int64_t earlier_pts = AV_NOPTS_VALUE;
+    int next_target = 0, n, result = 0;
+    if (!earlier) {
+        s->decode_fatal = 1;
+        return 0;
+    }
+    for (n = 0; n < max_frames && next_target < member_count && next_frame(s); n++) {
+        int64_t pts = s->frame->best_effort_timestamp;
+        int ref_result;
+        if (pts == AV_NOPTS_VALUE) pts = s->frame->pts;
+        s->last_frame_pts = pts;
+        if (pts == AV_NOPTS_VALUE) continue;
+        if (s->observation_walk_start_ms < 0) {
+            int64_t walk_ms = frame_timestamp_ms(s, pts);
+            if (walk_ms >= 0) s->observation_walk_start_ms = walk_ms;
+        }
+        if (s->opening_overlap_pending) {
+            uint64_t fingerprint = 0;
+            int identical = pts == s->opening_pts &&
+                            s->opening_fingerprint_valid &&
+                            frame_fingerprint(s->frame, &fingerprint) &&
+                            fingerprint == s->opening_fingerprint;
+            s->opening_overlap_pending = 0;
+            if (!identical) {
+                if (s->region_id < INT_MAX) s->region_id++;
+                s->region_has_observation = 0;
+            }
+        }
+        av_frame_unref(earlier);
+        ref_result = av_frame_ref(earlier, s->frame);
+        if (ref_result < 0) {
+            s->decode_fatal = 1;
+            break;
+        }
+        earlier_pts = pts;
+        if (observe_event_frame(s, s->frame, pts,
+                                next_target < member_count &&
+                                pts >= targets[members[next_target]].pts ? 1 : 0) < 0) {
+            result = -1;
+            goto done;
+        }
+        while (next_target < member_count && pts >= targets[members[next_target]].pts) {
+            record_legacy_emission(s, s->frame, pts);
+            targets[members[next_target]].visited = 1;
+            remember_coverage(s, pts, covered, covered_count);
+            next_target++;
+            if (s->legacy_output_count >= s->output_limit) break;
+        }
+        if (s->legacy_output_count >= s->output_limit) break;
+    }
+    /* A bounded walk may end before its next target; retain the last real PTS. */
+    if (earlier_pts != AV_NOPTS_VALUE && !s->decode_fatal) {
+        if (next_target < member_count && s->legacy_output_count < s->output_limit &&
+            observe_event_frame(s, earlier, earlier_pts, 1) < 0) {
+            result = -1;
+            goto done;
+        }
+        while (next_target < member_count && s->legacy_output_count < s->output_limit) {
+            record_legacy_emission(s, earlier, earlier_pts);
+            targets[members[next_target]].visited = 1;
+            remember_coverage(s, earlier_pts, covered, covered_count);
+            next_target++;
+        }
+    }
+    for (; next_target < member_count; next_target++) targets[members[next_target]].visited = 1;
+done:
+    av_frame_free(&earlier);
+    return result;
+}
+
 static int sample_adaptive_group(Sampler *s, AdaptiveTarget *targets,
                                  const int *members, int member_count,
                                  int max_frames, double *covered, int *covered_count)
 {
+    if (s->event_mode)
+        return sample_adaptive_group_events(s, targets, members, member_count,
+                                            max_frames, covered, covered_count);
     AVFrame *earlier = av_frame_alloc();
     int64_t earlier_pts = AV_NOPTS_VALUE;
     int next_target = 0, n, result = 0;
@@ -1069,7 +1786,8 @@ static int sample_adaptive(Sampler *s)
     int covered_count = 0, target_count, groups_visited = 0;
     target_count = adaptive_targets(s, targets);
     if (!target_count) return 0;
-    if (s->output_count > 0) remember_coverage(s, s->last_frame_pts, covered, &covered_count);
+    if ((s->event_mode ? s->legacy_output_count : s->output_count) > 0)
+        remember_coverage(s, s->last_frame_pts, covered, &covered_count);
     /* Matroska indexes load lazily on the first seek; without this seek every
        target shares the last loaded entry and collapses into one group. */
     {
@@ -1087,13 +1805,15 @@ static int sample_adaptive(Sampler *s)
             }
         }
     }
-    while (s->output_count < s->output_limit && !s->decode_fatal && !s->allocation_limit) {
+    while ((s->event_mode ? s->legacy_output_count : s->output_count) < s->output_limit &&
+           !s->decode_fatal && !s->allocation_limit) {
         AdaptiveGroup *selected;
         int group_count = build_adaptive_groups(targets, target_count, groups);
         int selected_index, members[MAX_ADAPTIVE_TARGETS], member_count, i;
         int64_t first_pts, key_pos;
         int reuse_state;
         int limit;
+        int preserve_opening_region = 0;
         if (!group_count) break;
         selected_index = choose_adaptive_group(groups, group_count, targets, groups_visited,
                                                covered, covered_count);
@@ -1106,6 +1826,15 @@ static int sample_adaptive(Sampler *s)
                       s->last_frame_pts != AV_NOPTS_VALUE && s->last_frame_pts < first_pts &&
                       s->frame->data[0] != NULL;
         if (!reuse_state) {
+            /* Only an immediate re-decode of the identical opening frame from
+               the same indexed GOP may stay in the opening region. */
+            if (s->event_mode && s->observation_count == 1 &&
+                s->opening_fingerprint_valid && s->region_id == 0) {
+                int64_t opening_gop = sync_position(s->stream, s->opening_pts);
+                int64_t target_gop = sync_position(s->stream, first_pts);
+                if (opening_gop >= 0 && target_gop >= 0 && opening_gop == target_gop)
+                    preserve_opening_region = 1;
+            }
             if (av_seek_frame(s->format, s->stream_index, first_pts, AVSEEK_FLAG_BACKWARD) < 0) {
                 for (i = 0; i < member_count; i++) targets[members[i]].visited = 1;
                 groups_visited++;
@@ -1115,6 +1844,15 @@ static int sample_adaptive(Sampler *s)
             s->draining = 0;
             s->key_packets = 0;
             s->last_frame_pts = AV_NOPTS_VALUE;
+            if (s->event_mode) {
+                if (preserve_opening_region) {
+                    s->opening_overlap_pending = 1;
+                } else {
+                    if (s->region_id < INT_MAX) s->region_id++;
+                    s->region_has_observation = 0;
+                    s->opening_overlap_pending = 0;
+                }
+            }
         }
         key_pos = sync_position(s->stream, first_pts);
         s->seek_key_pos = key_pos;
@@ -1142,10 +1880,38 @@ static int sample_adaptive(Sampler *s)
             continue;
         }
         group_count = build_adaptive_groups(targets, target_count, groups);
+        if (s->event_mode) {
+            int remaining_slots = MAX_EVENT_OBSERVATIONS - s->observation_count;
+            int unvisited_targets = 0;
+            int remaining_groups = group_count > 0 ? group_count : 1;
+            int remaining_mandatory, regular_total, last_ms;
+            for (i = 0; i < target_count; i++)
+                if (!targets[i].visited) unvisited_targets++;
+            remaining_mandatory = unvisited_targets + remaining_groups;
+            regular_total = remaining_slots > remaining_mandatory
+                ? remaining_slots - remaining_mandatory : 0;
+            s->observation_quota = regular_total / remaining_groups;
+            s->decisive_quota = s->observation_quota / 4;
+            s->observation_used = 0;
+            s->decisive_used = 0;
+            s->observation_walk_start_ms = -1;
+            last_ms = frame_timestamp_ms(s, targets[members[member_count - 1]].pts);
+            if (last_ms < 0 && s->duration > 0 &&
+                s->stream->time_base.num > 0 && s->stream->time_base.den > 0) {
+                last_ms = av_rescale_q(s->duration, s->stream->time_base,
+                                        (AVRational){ 1, 1000 });
+            }
+            s->observation_walk_end_ms = last_ms;
+        }
         limit = adaptive_group_frame_limit(s, group_count);
         if (limit <= 0) break;
         if (sample_adaptive_group(s, targets, members, member_count, limit,
                                   covered, &covered_count) < 0) return -1;
+        if (s->event_mode && s->opening_overlap_pending) {
+            s->opening_overlap_pending = 0;
+            if (s->region_id < INT_MAX) s->region_id++;
+            s->region_has_observation = 0;
+        }
         groups_visited++;
         if (s->frames >= s->decoded_frame_limit || s->packets >= s->video_packet_limit ||
             s->pixels >= s->decode_pixel_limit || s->allocated_frames >= s->decoded_frame_limit)
@@ -1155,7 +1921,7 @@ static int sample_adaptive(Sampler *s)
        budget-limited; never present partial samples as a complete timeline.
        Budget exhaustion above keeps its partial-coverage behavior. */
     if (s->input_eof && !s->decode_fatal && !s->allocation_limit &&
-        s->output_count < s->output_limit &&
+        (s->event_mode ? s->legacy_output_count : s->output_count) < s->output_limit &&
         s->frames < s->decoded_frame_limit && s->packets < s->video_packet_limit &&
         s->pixels < s->decode_pixel_limit && s->allocated_frames < s->decoded_frame_limit) {
         double covered_max = 0;
@@ -1212,24 +1978,38 @@ int main(int argc, char **argv)
     AVDictionary *options = NULL;
     static const int poster_targets[] = { 50, 10, 90, 30, 70 };
     static const int face_batches[] = { 4, 8, 12, 16, 20, 24, 28 };
-    int i, rc = 0, ret, adaptive_face, target_count, batch_count;
+    int i, rc = 0, ret, adaptive_face, event_mode, face_sampling, target_count, batch_count;
 
     if ((argc != 3 && argc != 4) || !parse_size(argv[1], &input.size)) return 2;
     if (!strcmp(argv[2], "384")) sampler.output_edge = 384;
     else if (!strcmp(argv[2], "1536")) sampler.output_edge = 1536;
     else return 2;
     adaptive_face = argc == 4 && !strcmp(argv[3], "face-v2");
+    event_mode = argc == 4 && !strcmp(argv[3], "face-events-v1");
+    sampler.event_mode = event_mode;
     sampler.report_dimensions = getenv("NINEDRIVE_VIDEO_DIMENSIONS") != NULL;
-    if (argc == 4 && !adaptive_face) return 2;
+    if (argc == 4 && !adaptive_face && !event_mode) return 2;
+    face_sampling = adaptive_face || event_mode;
     target_count = FF_ARRAY_ELEMS(poster_targets);
-    batch_count = adaptive_face ? FF_ARRAY_ELEMS(face_batches) : 4;
-    sampler.output_limit = adaptive_face ? MAX_CANDIDATES : 8;
-    sampler.decoded_frame_limit = adaptive_face ? ADAPTIVE_MAX_DECODED_FRAMES : MAX_DECODED_FRAMES;
-    sampler.video_packet_limit = adaptive_face ? ADAPTIVE_MAX_VIDEO_PACKETS : MAX_VIDEO_PACKETS;
-    sampler.demux_packet_limit = adaptive_face ? ADAPTIVE_MAX_DEMUX_PACKETS : MAX_DEMUX_PACKETS;
-    sampler.decode_pixel_limit = adaptive_face ? ADAPTIVE_MAX_DECODE_PIXELS : MAX_DECODE_PIXELS;
+    batch_count = face_sampling ? FF_ARRAY_ELEMS(face_batches) : 4;
+    sampler.output_limit = face_sampling ? MAX_CANDIDATES : 8;
+    sampler.decoded_frame_limit = face_sampling ? ADAPTIVE_MAX_DECODED_FRAMES : MAX_DECODED_FRAMES;
+    sampler.video_packet_limit = face_sampling ? ADAPTIVE_MAX_VIDEO_PACKETS : MAX_VIDEO_PACKETS;
+    sampler.demux_packet_limit = face_sampling ? ADAPTIVE_MAX_DEMUX_PACKETS : MAX_DEMUX_PACKETS;
+    sampler.decode_pixel_limit = face_sampling ? ADAPTIVE_MAX_DECODE_PIXELS : MAX_DECODE_PIXELS;
     sampler.external_pixel_limit = sampler.decode_pixel_limit - MAX_FRAME_PIXELS;
+    sampler.input = &input;
     signal(SIGPIPE, SIG_IGN);
+    if (event_mode) {
+        if (write_all(EVENT_PROTOCOL_VERSION, sizeof(EVENT_PROTOCOL_VERSION) - 1) < 0)
+            return 1;
+        sampler.observation_quota = MAX_EVENT_OBSERVATIONS;
+        sampler.decisive_quota = MAX_EVENT_OBSERVATIONS / 4;
+        sampler.observation_used = 0;
+        sampler.decisive_used = 0;
+        sampler.region_id = 0;
+        sampler.region_has_observation = 0;
+    }
     av_log_set_level(AV_LOG_QUIET);
     av_max_alloc(64U * 1024 * 1024);
     if (limit_address_space() < 0) return 1;
@@ -1301,7 +2081,12 @@ int main(int argc, char **argv)
 
     /* Always retain an accessible opening before attempting random seeks. */
     if (sample(&sampler, 0, 0, 1) < 0) { rc = 1; goto done; }
-    if (adaptive_face && sampler.duration > 0 && sampler.start <= INT64_MAX - sampler.duration) {
+    if (event_mode) (void)short_video_flag(&sampler);
+    if (event_mode && sampler.duration > 0 &&
+        sampler.start <= INT64_MAX - sampler.duration && sampler.short_video) {
+        if (sample_event_short(&sampler, &input) < 0) { rc = 1; goto done; }
+    } else if (face_sampling && sampler.duration > 0 &&
+               sampler.start <= INT64_MAX - sampler.duration) {
         sampler.seek_key_pos = sampler.last_frame_pts == AV_NOPTS_VALUE
             ? -1 : sync_position(sampler.stream, sampler.last_frame_pts);
         if (sample_adaptive(&sampler) < 0) { rc = 1; goto done; }
@@ -1337,7 +2122,7 @@ int main(int argc, char **argv)
         /* Unknown duration: short early batches, then wider forward-only
            coverage. Frame, packet and pixel budgets still apply to all batches. */
         for (i = 0; i < batch_count; i++) {
-            if (sample(&sampler, 0, 0, adaptive_face ? face_batches[i] : 12) < 0) {
+            if (sample(&sampler, 0, 0, face_sampling ? face_batches[i] : 12) < 0) {
                 rc = 1;
                 goto done;
             }

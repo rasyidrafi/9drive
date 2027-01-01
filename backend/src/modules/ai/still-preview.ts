@@ -1,11 +1,13 @@
 import { assertOriginalPreviewAllowed } from '../verification/restrictions.js'
 import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
+import type { FaceSamplingMode } from '../media-frames/types.js'
 import { isVideo, mediaAllowsTask } from './media-task-policy.js'
 import {
   type PreviewDispatch,
   remotePreviewFrames,
   type PreviewFrame,
+  resolvePreviewFaceSampling,
 } from './still-preview-remote.js'
 import {
   heicMimeTypes,
@@ -32,6 +34,7 @@ type VisualFrameOptions = {
   signal: AbortSignal
   singleFrame?: boolean
   adaptiveFace?: boolean
+  faceSampling?: FaceSamplingMode
   authorize: () => Promise<boolean>
   onSubmission?: (id: string) => Promise<void>
   dispatch?: PreviewDispatch
@@ -77,13 +80,20 @@ function validateSource({ task, bytes, sourceMime }: {
 }
 
 export async function createVisualFrames(options: VisualFrameOptions): Promise<PreviewFrame[]> {
-  const { file, task, singleFrame = false, adaptiveFace = task === 'face.analysis' && !singleFrame } = options
+  const { file, task, singleFrame = false, adaptiveFace = task === 'face.analysis' && !singleFrame, faceSampling } = options
   await assertOriginalPreviewAllowed(file)
   const mimeType = validateSource({ file, task, bytes: file.sizeBytes, sourceMime: file.mimeType })
   if (adaptiveFace !== (task === 'face.analysis' && !singleFrame)) throw unsupported()
+  const resolvedFaceSampling = resolvePreviewFaceSampling({
+    task, mimeType, edge: options.edge, singleFrame, adaptiveFace,
+    ...(faceSampling === undefined ? {} : { faceSampling }),
+  })
   return await withRenderSlot(options.signal, async signal => {
     try {
-      return await remotePreviewFrames({ ...options, signal, mimeType, singleFrame, adaptiveFace })
+      return await remotePreviewFrames({
+        ...options, signal, mimeType, singleFrame, adaptiveFace,
+        ...(resolvedFaceSampling === undefined ? {} : { faceSampling: resolvedFaceSampling }),
+      })
     } catch (error) {
       if (error instanceof HttpError) throw error
       throw unavailable()

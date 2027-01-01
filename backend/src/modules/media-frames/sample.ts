@@ -12,6 +12,7 @@ export async function sampleVideo({
   signal,
   edge,
   adaptiveFace,
+  faceSampling,
   onDimensions,
 }: VideoFrameOptions): Promise<Frame[]> {
   const frames = await videoFrames({
@@ -20,6 +21,7 @@ export async function sampleVideo({
     signal,
     edge,
     adaptiveFace,
+    faceSampling,
     onDimensions,
   })
   signal.throwIfAborted()

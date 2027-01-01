@@ -10,6 +10,7 @@ import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
+import { createOpenApiValidator } from './openapi-schema-fixture.js'
 
 const TOKEN = 'processing-worker-token-'.repeat(2)
 const WORKER_ID = randomUUID()
@@ -336,6 +337,128 @@ test('strict builtin-only routing never dispatches to an external worker', async
   job.executionMode = 'builtin-only'
   assert.equal((await heartbeat()).status, 200)
   assert.deepEqual((await claim()).json(), { job: null })
+})
+
+test('published processing claim schema accepts serialized legacy and events-v1 ai.preview claims and stays closed', async () => {
+  const { env } = await import('../src/config/env.js')
+  const { remotePreviewFrames } = await import('../src/modules/ai/still-preview-remote.js')
+  const document = JSON.parse(await readFile('../contracts/worker/v2/openapi.json', 'utf8')) as Record<string, any>
+  const validate = createOpenApiValidator(document)
+  const claimSchema = document.components.schemas.ProcessingClaimResponse
+  const paramsSchema = document.components.schemas.ProcessingJob.oneOf
+    .find((entry: any) => entry.properties?.task?.const === 'ai.preview').properties.params
+  const previousAI = env.AI_ENABLED
+  const previousVideoFace = process.env.VIDEO_FACE_ANALYSIS_ENABLED
+  const previousFindFirst = prisma.file.findFirst
+  env.AI_ENABLED = true
+  process.env.VIDEO_FACE_ANALYSIS_ENABLED = 'true'
+  Reflect.set(prisma.file, 'findFirst', async ({ where }: Row) =>
+    sourceFile?.id === where.id && sourceFile?.userId === where.userId ? sourceFile : null)
+  onTestFinished(() => {
+    env.AI_ENABLED = previousAI
+    if (previousVideoFace === undefined) delete process.env.VIDEO_FACE_ANALYSIS_ENABLED
+    else process.env.VIDEO_FACE_ANALYSIS_ENABLED = previousVideoFace
+    Reflect.set(prisma.file, 'findFirst', previousFindFirst)
+  })
+  currentWorker.processingGrants = ['ai.preview']
+  currentWorker.processingTasks = ['ai.preview']
+
+  async function producedParams(input: {
+    mimeType: string
+    task?: string
+    adaptiveFace?: boolean
+    faceSampling?: 'events-v1'
+  }): Promise<Record<string, unknown>> {
+    sourceFile = { ...fileForInput(100n), mimeType: input.mimeType }
+    let captured: Record<string, unknown> | undefined
+    await assert.rejects(remotePreviewFrames({
+      file: sourceFile as never,
+      task: input.task ?? 'face.analysis',
+      mimeType: input.mimeType,
+      edge: 1536,
+      singleFrame: false,
+      ...(input.adaptiveFace === undefined ? {} : { adaptiveFace: input.adaptiveFace }),
+      ...(input.faceSampling === undefined ? {} : { faceSampling: input.faceSampling }),
+      signal: new AbortController().signal,
+      authorize: async () => true,
+      dispatch: async request => {
+        captured = request.params
+        throw new Error('capture only')
+      },
+    }), /capture only/)
+    assert.ok(captured)
+    return captured
+  }
+
+  async function claimPayload(params: Record<string, unknown>): Promise<Record<string, any>> {
+    jobs.clear()
+    const row = addJob()
+    Object.assign(row, { task: 'ai.preview', params, inputBytes: 100n })
+    assert.equal((await heartbeat({
+      tasks: ['ai.preview'],
+      capabilities: { tasks: [{ task: 'ai.preview', rangeInput: true, maxInputBytes: '10737418240' }] },
+    })).status, 200)
+    const response = await claim()
+    assert.equal(response.status, 200)
+    const payload = response.json()
+    assert.equal(payload.job.task, 'ai.preview')
+    assert.ok(validate(claimSchema, payload), `claim payload should match published schema: ${JSON.stringify(payload)}`)
+    assert.ok(validate(paramsSchema, payload.job.params))
+    return payload
+  }
+
+  const legacyImage = await producedParams({ mimeType: 'image/webp', adaptiveFace: true })
+  const legacyOcr = await producedParams({ mimeType: 'image/png', task: 'image.ocr', adaptiveFace: false })
+  const eventImage = await producedParams({ mimeType: 'image/webp', adaptiveFace: true, faceSampling: 'events-v1' })
+  const eventVideo = await producedParams({ mimeType: 'video/mp4', adaptiveFace: true, faceSampling: 'events-v1' })
+  assert.equal(legacyImage.adaptiveFace, true)
+  assert.equal(legacyOcr.adaptiveFace, false)
+  assert.equal(eventImage.adaptiveFace, 'events-v1')
+  assert.equal(eventVideo.adaptiveFace, 'events-v1')
+  await claimPayload(legacyImage)
+  await claimPayload(legacyOcr)
+  const eventPayload = await claimPayload(eventImage)
+  await claimPayload(eventVideo)
+
+  const eventJob = eventPayload.job
+  for (const adaptiveFace of ['events-v2', 'EVENTS-V1', 'v1', '', null, 1]) {
+    assert.equal(validate(claimSchema, {
+      job: { ...eventJob, params: { ...eventJob.params, adaptiveFace } },
+    }), false, `adaptiveFace ${String(adaptiveFace)} should be rejected`)
+  }
+  for (const changes of [
+    { mediaTask: 'image.ocr' },
+    { singleFrame: true },
+    { edge: 384 },
+    { mimeType: 'image/png' },
+    { mimeType: 'video/x-matroska' },
+    { extra: true },
+  ]) {
+    assert.equal(validate(claimSchema, {
+      job: { ...eventJob, params: { ...eventJob.params, ...changes } },
+    }), false, `events-v1 with ${JSON.stringify(changes)} should be rejected`)
+  }
+
+  const completeSchema = document.components.schemas.ProcessingCompleteRequest
+  assert.ok(validate(completeSchema, { result: { frames: [{ file: 'frame-0.webp', timestampMs: 0 }] } }))
+  assert.equal(validate(completeSchema, { result: [] }), false)
+  assert.equal(validate(completeSchema, { result: {}, extra: true }), false)
+
+  const manifestSchema = document.paths['/api/worker/v2/ai/jobs/{id}/input'].get.responses['200'].content['application/json'].schema
+  const manifestFrame = (index: number) => ({
+    url: `https://example.test/${index}.webp`, bytes: 123, sha256: 'a'.repeat(64), mimeType: 'image/webp',
+  })
+  assert.ok(validate(manifestSchema, { frames: Array.from({ length: 12 }, (_, index) => manifestFrame(index)) }))
+  assert.equal(validate(manifestSchema, { frames: Array.from({ length: 13 }, (_, index) => manifestFrame(index)) }), false)
+  assert.equal(validate(manifestSchema, { frames: [{ ...manifestFrame(0), bytes: 2_097_153 }] }), false)
+  assert.equal(validate(manifestSchema, { frames: [{ ...manifestFrame(0), extra: true }] }), false)
+
+  const completeJobSchema = document.components.schemas.CompleteJobRequest
+  const quality = { size: 0.5, sharpness: 0.5, exposure: 0.5, pose: 0.5, visibility: 0.5 }
+  const face = { frameIndex: 11, box: [0, 0, 1, 1], score: 0.9, vector: [1], quality }
+  assert.ok(validate(completeJobSchema, { schemaVersion: 4, result: { faces: [face] } }))
+  assert.equal(validate(completeJobSchema, { schemaVersion: 4, result: { faces: [{ ...face, frameIndex: 12 }] } }), false)
+  assert.equal(validate(completeJobSchema, { schemaVersion: 4, result: { faces: [{ ...face, extra: true }] } }), false)
 })
 
 test('claim leases one job, hashes the token and enforces capacity', async () => {

@@ -15,6 +15,7 @@ import { jobRouter } from './job.routes.js'
 import { notifyQueue, startQueue } from './queue.js'
 import { aiConfig } from './config.js'
 import { preparedInputCutoff } from './prepared-input-policy.js'
+import { faceEventsCutoff } from './still-preview-remote.js'
 import { startPreparedInputWorker } from './prepared-input-worker.js'
 import { vectorConfig } from './vector/config.js'
 import { vectorRouter } from './vector.routes.js'
@@ -47,6 +48,7 @@ let configured: ReturnType<typeof configure> | undefined
 
 export async function initialize() {
   preparedInputCutoff(aiConfig.preparedPreviewsAfter)
+  faceEventsCutoff(aiConfig.faceEventsNotBefore)
   await syncProfiles()
   configured = configure()
 }

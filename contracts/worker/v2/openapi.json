@@ -6310,7 +6310,15 @@
                     "const": "range"
                   },
                   "adaptiveFace": {
-                    "type": "boolean"
+                    "description": "Legacy boolean adaptive face mode, or the exact events-v1 version token for multi-frame detailed face.analysis on GIF/WebP animations or allowlisted video. Unknown tokens are rejected; older preview engines may reject the token until a compatible external preview processing worker is deployed.",
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "const": "events-v1"
+                      }
+                    ]
                   }
                 },
                 "required": [
@@ -6320,7 +6328,43 @@
                   "singleFrame",
                   "adaptiveFace"
                 ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "allOf": [
+                  {
+                    "if": {
+                      "required": [
+                        "adaptiveFace"
+                      ],
+                      "properties": {
+                        "adaptiveFace": {
+                          "const": "events-v1"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "mediaTask": {
+                          "const": "face.analysis"
+                        },
+                        "edge": {
+                          "const": 1536
+                        },
+                        "singleFrame": {
+                          "const": false
+                        },
+                        "mimeType": {
+                          "enum": [
+                            "image/gif",
+                            "image/webp",
+                            "video/mp4",
+                            "video/quicktime",
+                            "video/webm"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             }
           },

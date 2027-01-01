@@ -15,6 +15,57 @@ export const maxDecodedPixels = 160_000_000
 export const adaptiveFaceMaxDecodedPixels = 960_000_000
 
 export const adaptiveFaceMaxCandidates = 12
+const adaptiveFaceIccReserveMaxCandidates = 6
+const adaptiveFaceIccReserveBudgetDivisor = 10
+const adaptiveFaceIccReserveMinUnits = 2
+
+export function adaptiveFaceIccReserveUnits(pixelUnits: number): number {
+  if (!Number.isSafeInteger(pixelUnits) || pixelUnits < 0) {
+    throw new RangeError('Face sampling pixel units must be a non-negative integer')
+  }
+  return Math.min(
+    adaptiveFaceIccReserveMaxCandidates,
+    Math.max(adaptiveFaceIccReserveMinUnits, Math.floor(pixelUnits / adaptiveFaceIccReserveBudgetDivisor)),
+  )
+}
+
+export type FaceSamplingBudget = Readonly<{
+  pixelUnits: number
+  reachable: number
+  iccRenderBudget: number
+}>
+
+/* DESIGN: Keep the historical profile-bound ICC reserve while reserving
+ * decoded-pixel budget for the reachable prefix. ICC conversions are charged
+ * per attempt from the units left after that prefix; exhaustion blocks only
+ * further detailed renders, never observation of the planned prefix.
+ */
+export function planFaceSamplingBudget({
+  frameCount,
+  pixelCount,
+  hasProfile,
+  pixelBudget = adaptiveFaceMaxDecodedPixels,
+}: {
+  frameCount: number
+  pixelCount: number
+  hasProfile: boolean
+  pixelBudget?: number
+}): FaceSamplingBudget {
+  if (!Number.isSafeInteger(frameCount) || frameCount < 0) {
+    throw new RangeError('Face sampling frame count must be a non-negative integer')
+  }
+  if (!Number.isSafeInteger(pixelCount) || pixelCount < 1) {
+    throw new RangeError('Face sampling pixel count must be a positive integer')
+  }
+  if (!Number.isSafeInteger(pixelBudget) || pixelBudget < 1) {
+    throw new RangeError('Face sampling pixel budget must be a positive integer')
+  }
+  const pixelUnits = Math.floor(pixelBudget / pixelCount)
+  const reserve = hasProfile ? adaptiveFaceIccReserveUnits(pixelUnits) : 0
+  const reachable = Math.min(frameCount, Math.max(0, pixelUnits - reserve))
+  const iccRenderBudget = hasProfile ? Math.max(0, pixelUnits - reachable) : 0
+  return Object.freeze({ pixelUnits, reachable, iccRenderBudget })
+}
 
 const PRESENTATION_WINDOWS = 5
 const REACHABLE_POSITIONS = {

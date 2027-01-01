@@ -3,7 +3,14 @@ import { HttpError } from '../../utils/http-error.js'
 import { HTTP } from '../../utils/http-status.js'
 import { rankFrames } from '../media-frames/frame-score.js'
 import type { Frame } from '../media-frames/sample.js'
-import { selectAdaptiveFaceCandidates, selectFaceVideoCandidates } from './frame-face-selection.js'
+import {
+  FACE_EVENT_SAMPLING_MODE,
+  resolveFaceSamplingMode,
+  selectAdaptiveFaceCandidates,
+  selectEventFaceCandidates,
+  selectFaceVideoCandidates,
+  type EventFaceSelection,
+} from './frame-face-selection.js'
 import {
   type EncodedFaceCandidate,
   fitAdaptiveFaceCandidates,
@@ -11,6 +18,7 @@ import {
   MAX_FACE_FRAME_BYTES,
 } from './frame-wire.js'
 import { MAX_INPUT_FRAMES } from './input-rendition.js'
+import type { FaceSamplingMode } from '../media-frames/types.js'
 
 const RANKING_EDGE = 384
 const MAX_MEAN_CHANNEL_DIFFERENCE = 2
@@ -184,6 +192,160 @@ async function encodeAdaptiveCandidates(
   return fitted.map(({ encoded: bytes, timestampMs }) => ({ encoded: bytes, timestampMs }))
 }
 
+function sortEventSelections(selected: readonly EventFaceSelection[]): EventFaceSelection[] {
+  return [...selected].sort(
+    (left, right) =>
+      left.metadata.timestampMs - right.metadata.timestampMs ||
+      left.metadata.ordinal - right.metadata.ordinal ||
+      left.candidate.index - right.candidate.index,
+  )
+}
+
+async function encodeEventFrame(original: Frame, signal: AbortSignal): Promise<Buffer | undefined> {
+  signal.throwIfAborted()
+  let bytes = await pixels(original).webp({ quality: 75 }).timeout({ seconds: 5 }).toBuffer()
+  if (bytes.length > MAX_FACE_FRAME_BYTES) {
+    signal.throwIfAborted()
+    bytes = await pixels(original).webp({ quality: 60 }).timeout({ seconds: 5 }).toBuffer()
+  }
+  return bytes.length > MAX_FACE_FRAME_BYTES ? undefined : bytes
+}
+
+function isAllowedEventByteDuplicate(
+  entry: EventFaceSelection,
+  duplicates: readonly EncodedFaceCandidate[],
+): boolean {
+  if (duplicates.length === 0) return true
+  const matchedIndex = entry.matched?.index ?? null
+  if (!entry.genuineAba || matchedIndex === null) return false
+  return duplicates.every((frame) => frame.index === matchedIndex)
+}
+
+function encodedEventCandidate(
+  entry: EventFaceSelection,
+  bytes: Buffer,
+): EncodedFaceCandidate {
+  const metadata = entry.metadata
+  return {
+    encoded: bytes,
+    timestampMs: metadata.timestampMs,
+    index: entry.candidate.index,
+    priority: entry.fallbackRank,
+    ordinal: metadata.ordinal,
+    segmentId: metadata.segmentId,
+    eventId: metadata.eventId,
+    stateId: metadata.stateId,
+    importance: metadata.importance,
+    quality: metadata.quality,
+    allocationScore: entry.allocationScore,
+    fallbackPriority: entry.fallbackPriority,
+    aba: entry.genuineAba,
+    matchedEventId: metadata.matchedEventId,
+    matchedStateId: metadata.matchedStateId,
+    matchedTimestampMs: metadata.matchedTimestampMs,
+    matchedOrdinal: metadata.matchedOrdinal,
+    interveningEventId: metadata.interveningEventId,
+    interveningStateId: metadata.interveningStateId,
+    matchedCandidateIndex: entry.matched?.index ?? null,
+    witnessCandidateIndex: entry.witness?.index ?? null,
+    descriptor: metadata.descriptor,
+  }
+}
+
+async function encodeEventCandidates(
+  selected: EventFaceSelection[],
+  {
+    signal,
+    maxFrames,
+    timelineStartMs,
+    timelineEndMs,
+  }: {
+    signal: AbortSignal
+    maxFrames: number
+    timelineStartMs: number
+    timelineEndMs: number
+  },
+): Promise<SelectedFrame[]> {
+  const ordered = sortEventSelections(selected)
+  if (ordered.length > MAX_ADAPTIVE_FACE_CANDIDATES)
+    throw new Error('Too many adaptive face candidates.')
+  const encoded: EncodedFaceCandidate[] = []
+  for (const entry of ordered) {
+    const bytes = await encodeEventFrame(entry.candidate.original, signal)
+    if (bytes === undefined) continue
+    // WHY: Exact WebP bytes collapse to one priority slot, except a genuine ABA return.
+    const duplicates = encoded.filter((frame) => frame.encoded.equals(bytes))
+    if (!isAllowedEventByteDuplicate(entry, duplicates)) continue
+    encoded.push(encodedEventCandidate(entry, bytes))
+  }
+  signal.throwIfAborted()
+  if (encoded.length > MAX_ADAPTIVE_FACE_CANDIDATES)
+    throw new Error('Too many adaptive face candidates.')
+  const fitted = fitAdaptiveFaceCandidates(encoded, {
+    maxFrames,
+    timelineStartMs,
+    timelineEndMs,
+    faceSampling: FACE_EVENT_SAMPLING_MODE,
+    signal,
+  })
+  return fitted.map(({ encoded: fittedBytes, timestampMs }) => ({
+    encoded: fittedBytes,
+    timestampMs,
+  }))
+}
+
+async function selectEventFrames(
+  candidates: Candidate[],
+  { signal, reachableDisplays }: { signal: AbortSignal; reachableDisplays?: number },
+): Promise<SelectedFrame[]> {
+  if (
+    reachableDisplays !== undefined &&
+    (!Number.isSafeInteger(reachableDisplays) || reachableDisplays < 0)
+  )
+    throw new Error('Invalid reachable display count.')
+  const selected = selectEventFaceCandidates(candidates, { signal })
+  if (!selected.length)
+    throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+  const times = candidates.map(({ original }) => original.timestampMs)
+  return await encodeEventCandidates(selected, {
+    signal,
+    maxFrames: MAX_ADAPTIVE_FACE_CANDIDATES,
+    timelineStartMs: Math.min(...times),
+    timelineEndMs: Math.max(...times),
+  })
+}
+
+async function selectEventSamplingFrames(
+  frames: Frame[],
+  {
+    task,
+    singleFrame,
+    adaptiveFace,
+    reachableDisplays,
+    signal,
+  }: {
+    task: string
+    singleFrame: boolean
+    adaptiveFace?: boolean
+    reachableDisplays?: number
+    signal: AbortSignal
+  },
+): Promise<SelectedFrame[]> {
+  signal.throwIfAborted()
+  if (frames.length > MAX_ADAPTIVE_FACE_CANDIDATES)
+    throw new Error('Too many adaptive face candidates.')
+  if (task !== 'face.analysis' || singleFrame || adaptiveFace !== true)
+    throw new Error('Event face sampling requires multi-frame adaptive face analysis.')
+  if (!frames.length)
+    throw new HttpError(HTTP.BAD_GATEWAY, 'AI_INPUT_UNAVAILABLE', 'Could not retrieve image.')
+  const eventCandidates = frames.map((original, index) => ({
+    original,
+    preview: original,
+    index,
+  }))
+  return await selectEventFrames(eventCandidates, { signal, reachableDisplays })
+}
+
 async function selectAdaptiveFrames(
   candidates: Candidate[],
   {
@@ -220,6 +382,7 @@ export async function selectFrames(
     singleFrame = false,
     adaptiveFace,
     reachableDisplays,
+    faceSampling,
   }: {
     task: string
     video: boolean
@@ -227,8 +390,18 @@ export async function selectFrames(
     singleFrame?: boolean
     adaptiveFace?: boolean
     reachableDisplays?: number
+    faceSampling?: FaceSamplingMode
   },
 ): Promise<SelectedFrame[]> {
+  if (resolveFaceSamplingMode(faceSampling) !== undefined) {
+    return await selectEventSamplingFrames(frames, {
+      task,
+      singleFrame,
+      adaptiveFace,
+      reachableDisplays,
+      signal,
+    })
+  }
   const candidates = await prepareCandidates(frames, signal)
   if (task === 'face.analysis' && !singleFrame) {
     if (!adaptiveFace) throw new Error('Adaptive face mode required.')

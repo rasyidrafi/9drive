@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import { execute } from '../../src/modules/ai/preview-remote-engine.js'
+import { MAX_FACE_BINARY_BYTES, MAX_FACE_FRAME_BYTES } from '../../src/modules/ai/frame-wire.js'
+import { localFixtureScenarios, prepareScenarioFixture } from './adaptive-face-local-fixtures.js'
 
 const signal = new AbortController().signal
 
@@ -196,4 +198,110 @@ test('rejects invalid tasks, parameters, paths, oversized stills and cancellatio
   await handle.close()
   await truncate(large, 16_777_217)
   await assert.rejects(execute({ ...base, input: large }), /Preview input too large/)
+})
+
+test('event face sampling maps the private token for GIF/WebP animations and bounded video ranges', async () => {
+  const root = await tempDir()
+  for (const id of ['gif-reappearance', 'webp-reappearance']) {
+    const scenario = localFixtureScenarios.find(entry => entry.id === id)
+    assert.ok(scenario)
+    const fixture = await prepareScenarioFixture(scenario, root)
+    const outputDir = join(root, `out-${id}`)
+    const result = await execute({
+      task: 'ai.preview',
+      input: fixture.assetPath,
+      outputDir,
+      params: {
+        mediaTask: 'face.analysis',
+        mimeType: scenario.mimeType,
+        edge: 1536,
+        singleFrame: false,
+        adaptiveFace: 'events-v1',
+      },
+      signal,
+    })
+    assert.equal(result.adaptiveFace, true)
+    const frames = result.frames as Array<{ file: string; timestampMs: number }>
+    assert.deepEqual(frames.map(frame => frame.timestampMs), [0, 100, 200])
+    let total = 0
+    for (const [index, frame] of frames.entries()) {
+      assert.equal(frame.file, `frame-${index}.webp`)
+      const bytes = await readFile(join(outputDir, frame.file))
+      assert.ok(bytes.length > 0 && bytes.length <= MAX_FACE_FRAME_BYTES)
+      total += bytes.length
+      const metadata = await sharp(bytes).metadata()
+      assert.equal(metadata.format, 'webp')
+      assert.equal(metadata.pages ?? 1, 1)
+    }
+    assert.ok(total <= MAX_FACE_BINARY_BYTES)
+  }
+
+  const videoSource = execFileSync('ffmpeg', [
+    '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=8:d=1',
+    '-c:v', 'mpeg4', '-q:v', '10', '-g', '4', '-movflags', 'frag_keyframe+empty_moov',
+    '-f', 'mp4', 'pipe:1',
+  ])
+  const ranges: Array<{ start: number; end: number }> = []
+  const result = await execute({
+    task: 'ai.preview',
+    input: '',
+    outputDir: join(root, 'video-events'),
+    params: {
+      mediaTask: 'face.analysis',
+      mimeType: 'video/mp4',
+      edge: 1536,
+      singleFrame: false,
+      adaptiveFace: 'events-v1',
+      inputMode: 'range',
+      sizeBytes: videoSource.length,
+    },
+    rangeInput: {
+      size: videoSource.length,
+      read: async ({ start, end, total, signal: rangeSignal }) => {
+        rangeSignal.throwIfAborted()
+        assert.equal(total, videoSource.length)
+        ranges.push({ start, end })
+        return videoSource.subarray(start, end + 1)
+      },
+    },
+    signal,
+  })
+  assert.equal(result.adaptiveFace, true)
+  const frames = result.frames as Array<{ file: string; timestampMs: number }>
+  assert.ok(frames.length > 0 && frames.length <= 12)
+  assert.ok(ranges.length > 0)
+  for (const frame of frames) {
+    const metadata = await sharp(join(root, 'video-events', frame.file)).metadata()
+    assert.equal(metadata.format, 'webp')
+    assert.ok((metadata.width ?? 0) <= 1536 && (metadata.height ?? 0) <= 1536)
+  }
+})
+
+test('event face sampling rejects malformed tokens and unsupported combinations', async () => {
+  const dir = await tempDir()
+  const input = join(dir, 'input')
+  await writeFile(input, await pngFixture())
+  const base = {
+    task: 'ai.preview',
+    input,
+    outputDir: join(dir, 'out'),
+    params: {
+      mediaTask: 'face.analysis',
+      mimeType: 'image/png',
+      edge: 1536,
+      singleFrame: false,
+      adaptiveFace: 'events-v1',
+    },
+    signal,
+  }
+  await assert.rejects(execute({ ...base, params: { ...base.params, adaptiveFace: 'events-v2' } }),
+    /Invalid adaptive face preview mode/)
+  await assert.rejects(execute({ ...base, params: { ...base.params, mediaTask: 'image.ocr' } }),
+    /Unsupported adaptive face preview task/)
+  await assert.rejects(execute({ ...base, params: { ...base.params, singleFrame: true } }),
+    /Event face sampling requires multi-frame adaptive face analysis/)
+  await assert.rejects(execute({ ...base, params: { ...base.params, edge: 384 } }),
+    /Event face sampling requires the detailed preview edge/)
+  await assert.rejects(execute({ ...base, params: { ...base.params, adaptiveFace: 'events-v1', mimeType: 'image/png' } }),
+    /Event face sampling requires animation or video/)
 })

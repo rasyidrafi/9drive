@@ -8,6 +8,9 @@ export const aiConfig = {
   get preparedPreviewsAfter() {
     return process.env.AI_PREPARED_PREVIEWS_AFTER
   },
+  get faceEventsNotBefore() {
+    return process.env.AI_FACE_EVENTS_NOT_BEFORE
+  },
   get additionalProfiles() {
     return process.env.AI_PROFILES ?? '[]'
   },

@@ -3,11 +3,20 @@ import { gifFrameInput, parseGif, RESTORE_PREVIOUS } from './animation-gif.js'
 import { type Bounds, checkAbort, invalid, OPAQUE_ALPHA, PROBE_INTERVAL, RGB_CHANNELS, RGBA, rowOffset, SHARP_TIMEOUT_SECONDS, validatePixels, yieldAfterAbortCheck } from './animation-guards.js'
 import { webpFrameInput } from './webp-frame-input.js'
 import { convertIcc, iccPngChunk, parseWebp } from './animation-webp.js'
+import {
+  createFaceEventDetector,
+  describeFaceFrame,
+  type FaceDescriptor,
+  type FaceEventDetector,
+  type FaceObservationDecision,
+} from './face-events.js'
+import { createFaceReservoir, type FaceReservoir, type FaceRetainedCandidate } from './face-reservoir.js'
 import { sequenceFrames } from './sequence.js'
 import { MAX_INPUT_PIXELS } from './still.js'
-import { adaptiveFaceMaxCandidates, adaptiveFaceMaxDecodedPixels, limitAdaptiveTargets, maxAnimationFrames,
-  maxDecodedPixels, maxImageBytes, planAdaptiveTargets, planTimeline, previewEdge } from './timeline.js'
-import type { Frame } from './types.js'
+import { adaptiveFaceIccReserveUnits, adaptiveFaceMaxCandidates, adaptiveFaceMaxDecodedPixels, limitAdaptiveTargets,
+  maxAnimationFrames, maxDecodedPixels, maxImageBytes, planAdaptiveTargets, planFaceSamplingBudget, planTimeline,
+  previewEdge } from './timeline.js'
+import type { FaceSamplingMode, Frame, FrameFaceSamplingMetadata } from './types.js'
 
 const BACKGROUND = 2
 const DISPOSAL_MODES = new Set([BACKGROUND, RESTORE_PREVIOUS])
@@ -23,6 +32,8 @@ const GREEN_CHANNEL_OFFSET = 1
 const BLUE_CHANNEL_OFFSET = RGB_CHANNELS - 1
 // WHY: Leave time for scoring, encoding and cleanup before the caller's deadline.
 const SAMPLING_TIME_MS = 35_000
+const ANIMATION_REGION_ID = 'animation'
+const FACE_SAMPLING_EVENTS_V1: FaceSamplingMode = 'events-v1'
 
 export type DeltaFrame = Bounds & { left: number; top: number; start: number; duration: number;
   disposal: number; blend: boolean; transparent: boolean; transparentIndex: number; image: Buffer }
@@ -145,8 +156,7 @@ function targetBudget(animation: Animation, { hasProfile, enlarged = hasProfile 
   // WHY: short image-style frame cap); ICC reserve stays profile-bound.
   const pixelBudget = enlarged ? adaptiveFaceMaxDecodedPixels : maxDecodedPixels
   const pixelUnits = Math.floor(pixelBudget / (animation.width * animation.height))
-  const iccReserve = { maxCandidates: 6, budgetDivisor: 10 }
-  const reserve = hasProfile ? Math.min(iccReserve.maxCandidates, Math.max(2, Math.floor(pixelUnits / iccReserve.budgetDivisor))) : 0
+  const reserve = hasProfile ? adaptiveFaceIccReserveUnits(pixelUnits) : 0
   const reachable = enlarged
     ? Math.min(animation.frames.length, pixelUnits - reserve)
     : Math.min(animation.frames.length, maxAnimationFrames, pixelUnits - reserve)
@@ -304,6 +314,521 @@ async function retainAdaptiveSnapshot({ render, plan, state, index, frame, score
   }
 }
 
+export type FaceSamplingReport = Readonly<{
+  mode: FaceSamplingMode
+  parsed: number
+  retained: number
+  reachable: number
+  observed: number
+  promotions: number
+  failedPromotions: number
+  blockedPromotions: number
+  iccConversions: number
+  iccRenderBudget: number
+  fallback: boolean
+}>
+
+type EventSamplingPlan = {
+  parsed: number
+  retained: number
+  reachable: number
+  duration: number
+  iccRenderBudget: number
+}
+
+type EventSamplingCounters = {
+  observed: number
+  promotions: number
+  failedPromotions: number
+  blockedPromotions: number
+  iccConversions: number
+  fallback: boolean
+}
+
+function resolveFaceSamplingMode(options?: AnimationOptions): FaceSamplingMode | undefined {
+  const mode: unknown = options?.faceSampling
+  if (mode === undefined) return undefined
+  if (mode !== FACE_SAMPLING_EVENTS_V1) throw new Error('Unknown face sampling mode')
+  if (options?.adaptiveFace !== true) {
+    throw new Error('Face sampling mode requires adaptive face sampling')
+  }
+  return FACE_SAMPLING_EVENTS_V1
+}
+
+function planEventSampling(animation: Animation, hasProfile: boolean): EventSamplingPlan {
+  const parsed = animation.count
+  const retained = animation.frames.length
+  if (retained === 0) invalid()
+  const last = animation.frames.at(-1) ?? invalid()
+  if (!Number.isFinite(last.start) || !Number.isFinite(last.duration) || last.duration <= 0) invalid()
+  const duration = last.start + last.duration
+  if (!Number.isFinite(duration) || duration <= 0) invalid()
+  const budget = planFaceSamplingBudget({
+    frameCount: retained,
+    pixelCount: animation.width * animation.height,
+    hasProfile,
+  })
+  if (budget.reachable <= 0) invalid()
+  return {
+    parsed,
+    retained,
+    reachable: budget.reachable,
+    duration,
+    iccRenderBudget: budget.iccRenderBudget,
+  }
+}
+
+function committedMetadata({
+  candidate,
+  decision,
+  frame,
+  ordinal,
+  detector,
+}: {
+  candidate: FaceRetainedCandidate<Frame>
+  decision: FaceObservationDecision
+  frame: DeltaFrame
+  ordinal: number
+  detector: FaceEventDetector
+}): FrameFaceSamplingMetadata {
+  const segmentId = candidate.eventId === null
+    ? candidate.segmentId
+    : detector.segmentForEvent(candidate.eventId)
+  return Object.freeze({
+    mode: FACE_SAMPLING_EVENTS_V1,
+    candidateId: candidate.id,
+    ordinal,
+    timestampMs: frame.start,
+    durationMs: frame.duration,
+    regionId: ANIMATION_REGION_ID,
+    action: decision.action,
+    reason: decision.reason,
+    importance: candidate.importance,
+    quality: candidate.quality,
+    descriptor: candidate.descriptor,
+    eventId: candidate.eventId,
+    eventKind: candidate.eventKind,
+    stateId: candidate.stateId,
+    previousStateId: candidate.previousStateId,
+    segmentId,
+    aba: candidate.aba,
+    matchedEventId: candidate.matchedEventId,
+    matchedStateId: candidate.matchedStateId,
+    matchedTimestampMs: candidate.matchedTimestampMs,
+    matchedOrdinal: candidate.matchedOrdinal,
+    interveningEventId: candidate.interveningEventId,
+    interveningStateId: candidate.interveningStateId,
+    replacesEventId: candidate.replacesEventId,
+    promoted: true,
+    fallback: false,
+  })
+}
+
+function fallbackMetadata({
+  frame,
+  ordinal,
+  decision,
+  segmentId,
+  descriptor,
+}: {
+  frame: DeltaFrame
+  ordinal: number
+  decision: FaceObservationDecision | null
+  segmentId: number
+  descriptor: FaceDescriptor
+}): FrameFaceSamplingMetadata {
+  return Object.freeze({
+    mode: FACE_SAMPLING_EVENTS_V1,
+    candidateId: null,
+    ordinal,
+    timestampMs: frame.start,
+    durationMs: frame.duration,
+    regionId: ANIMATION_REGION_ID,
+    action: 'skip',
+    reason: decision?.reason ?? 'fallback',
+    importance: 0,
+    quality: 0,
+    descriptor,
+    eventId: null,
+    eventKind: null,
+    stateId: null,
+    previousStateId: null,
+    segmentId,
+    aba: false,
+    matchedEventId: null,
+    matchedStateId: null,
+    matchedTimestampMs: null,
+    matchedOrdinal: null,
+    interveningEventId: null,
+    interveningStateId: null,
+    replacesEventId: null,
+    promoted: false,
+    fallback: true,
+  })
+}
+
+async function describeFaceDisplay(render: Render): Promise<FaceDescriptor> {
+  checkAbort(render.signal)
+  await yieldAfterAbortCheck(render.signal)
+  const descriptor = describeFaceFrame({
+    rgba: render.canvas,
+    width: render.animation.width,
+    height: render.animation.height,
+  })
+  checkAbort(render.signal)
+  return descriptor
+}
+
+function consumeIccRender({
+  hasProfile,
+  plan,
+  counters,
+}: {
+  hasProfile: boolean
+  plan: EventSamplingPlan
+  counters: EventSamplingCounters
+}): boolean {
+  if (!hasProfile) return true
+  if (counters.iccConversions >= plan.iccRenderBudget) return false
+  counters.iccConversions += 1
+  return true
+}
+
+function handlePromotionFailure({
+  render,
+  reservoir,
+  token,
+  counters,
+  error,
+}: {
+  render: Render
+  reservoir: FaceReservoir<Frame>
+  token: string
+  counters: EventSamplingCounters
+  error: unknown
+}): boolean {
+  reservoir.abort(token)
+  counters.failedPromotions += 1
+  if (render.options?.requireComplete) throw error
+  if (isBudgetExhaustion(error) && reservoir.retainedCount > 0) return true
+  throw error
+}
+
+async function commitEventPromotion({
+  render,
+  detector,
+  reservoir,
+  decision,
+  frame,
+  ordinal,
+  token,
+  counters,
+}: {
+  render: Render
+  detector: FaceEventDetector
+  reservoir: FaceReservoir<Frame>
+  decision: FaceObservationDecision
+  frame: DeltaFrame
+  ordinal: number
+  token: string
+  counters: EventSamplingCounters
+}): Promise<boolean> {
+  try {
+    const snapshot = await renderFullFrame(render, frame)
+    checkAbort(render.signal)
+    const candidate = reservoir.commit(token, snapshot)
+    snapshot.faceSampling = committedMetadata({ candidate, decision, frame, ordinal, detector })
+    counters.promotions += 1
+    return false
+  } catch (error) {
+    return handlePromotionFailure({ render, reservoir, token, counters, error })
+  }
+}
+
+async function promoteEventObservation({
+  render,
+  plan,
+  hasProfile,
+  detector,
+  reservoir,
+  decision,
+  frame,
+  ordinal,
+  counters,
+}: {
+  render: Render
+  plan: EventSamplingPlan
+  hasProfile: boolean
+  detector: FaceEventDetector
+  reservoir: FaceReservoir<Frame>
+  decision: FaceObservationDecision
+  frame: DeltaFrame
+  ordinal: number
+  counters: EventSamplingCounters
+}): Promise<boolean> {
+  if (!decision.promote || decision.proposal === null) return false
+  const proposal = decision.proposal
+  const admission = reservoir.admit(proposal)
+  if (!admission.promote || admission.token === null) return false
+  if (!consumeIccRender({ hasProfile, plan, counters })) {
+    reservoir.abort(admission.token)
+    counters.blockedPromotions += 1
+    return false
+  }
+  return await commitEventPromotion({
+    render,
+    detector,
+    reservoir,
+    decision,
+    frame,
+    ordinal,
+    token: admission.token,
+    counters,
+  })
+}
+
+function collectEventFrames({
+  reservoir,
+  detector,
+}: {
+  reservoir: FaceReservoir<Frame>
+  detector: FaceEventDetector
+}): Frame[] {
+  return [...reservoir.retained]
+    .sort((left, right) => left.timestampMs - right.timestampMs || left.ordinal - right.ordinal)
+    .map((candidate) => {
+      const frame = candidate.payload
+      const metadata = frame.faceSampling
+      if (!metadata) return frame
+      const segmentId = candidate.eventId === null
+        ? candidate.segmentId
+        : detector.segmentForEvent(candidate.eventId)
+      if (segmentId === metadata.segmentId) return frame
+      return { ...frame, faceSampling: Object.freeze({ ...metadata, segmentId }) }
+    })
+}
+
+async function renderFallbackEventFrame({
+  render,
+  plan,
+  hasProfile,
+  lastPainted,
+  lastDecision,
+  lastDescriptor,
+  detector,
+  counters,
+}: {
+  render: Render
+  plan: EventSamplingPlan
+  hasProfile: boolean
+  lastPainted: { frame: DeltaFrame; ordinal: number } | null
+  lastDecision: FaceObservationDecision | null
+  lastDescriptor: FaceDescriptor | null
+  detector: FaceEventDetector
+  counters: EventSamplingCounters
+}): Promise<Frame> {
+  if (lastPainted === null) invalid()
+  if (hasProfile && counters.iccConversions >= plan.iccRenderBudget) invalid()
+  // WHY: Never render a fallback after the sampling deadline; report the partial observation only.
+  if (!withinDeadline(render)) invalid()
+  if (hasProfile) counters.iccConversions += 1
+  const snapshot = await renderFullFrame(render, lastPainted.frame)
+  checkAbort(render.signal)
+  counters.fallback = true
+  return {
+    ...snapshot,
+    faceSampling: fallbackMetadata({
+      frame: lastPainted.frame,
+      ordinal: lastPainted.ordinal,
+      decision: lastDecision,
+      descriptor: lastDescriptor ?? invalid(),
+      segmentId: detector.segments.at(-1)?.id ?? 0,
+    }),
+  }
+}
+
+type EventSamplingState = {
+  lastPainted: { frame: DeltaFrame; ordinal: number } | null
+  lastDecision: FaceObservationDecision | null
+  lastDescriptor: FaceDescriptor | null
+  pendingDispose: (() => Promise<void>) | null
+}
+
+function emptyEventSamplingCounters(): EventSamplingCounters {
+  return {
+    observed: 0,
+    promotions: 0,
+    failedPromotions: 0,
+    blockedPromotions: 0,
+    iccConversions: 0,
+    fallback: false,
+  }
+}
+
+function buildFaceSamplingReport(
+  plan: EventSamplingPlan,
+  counters: EventSamplingCounters,
+): FaceSamplingReport {
+  return Object.freeze({
+    mode: FACE_SAMPLING_EVENTS_V1,
+    parsed: plan.parsed,
+    retained: plan.retained,
+    reachable: plan.reachable,
+    observed: counters.observed,
+    promotions: counters.promotions,
+    failedPromotions: counters.failedPromotions,
+    blockedPromotions: counters.blockedPromotions,
+    iccConversions: counters.iccConversions,
+    iccRenderBudget: plan.iccRenderBudget,
+    fallback: counters.fallback,
+  })
+}
+
+async function observeEventDisplay({
+  render,
+  plan,
+  detector,
+  reservoir,
+  counters,
+  index,
+}: {
+  render: Render
+  plan: EventSamplingPlan
+  detector: FaceEventDetector
+  reservoir: FaceReservoir<Frame>
+  counters: EventSamplingCounters
+  index: number
+}): Promise<{ frame: DeltaFrame; decision: FaceObservationDecision; descriptor: FaceDescriptor; saved?: Buffer }> {
+  const frame = render.animation.frames.at(index) ?? invalid()
+  const { data, info } = await decodeDelta(render.animation, frame)
+  checkAbort(render.signal)
+  validatePixels({ data, info }, frame)
+  const hasNext = index < plan.reachable - 1
+  const saved = frame.disposal === RESTORE_PREVIOUS && hasNext ? await rectangle(render, frame) : undefined
+  await paint(render, { frame, pixels: data })
+  checkAbort(render.signal)
+  const descriptor = await describeFaceDisplay(render)
+  const decision = detector.observe({
+    descriptor,
+    timestampMs: frame.start,
+    ordinal: index,
+    regionId: ANIMATION_REGION_ID,
+    durationMs: frame.duration,
+    resolveRetainedReference: (occurrenceId) => reservoir.retainedReferenceFor(occurrenceId),
+  })
+  counters.observed += 1
+  return { frame, decision, descriptor, saved }
+}
+
+async function disposePendingEventDisplay(state: EventSamplingState): Promise<void> {
+  const pending = state.pendingDispose
+  if (pending === null) return
+  state.pendingDispose = null
+  await pending()
+}
+
+function scheduleEventDispose({
+  render,
+  state,
+  frame,
+  saved,
+  hasNext,
+}: {
+  render: Render
+  state: EventSamplingState
+  frame: DeltaFrame
+  saved?: Buffer
+  hasNext: boolean
+}): void {
+  if (!hasNext) return
+  state.pendingDispose = async () => {
+    await dispose(render, { frame, saved })
+  }
+}
+
+async function decodeEventDisplays({
+  render,
+  plan,
+  hasProfile,
+  detector,
+  reservoir,
+  counters,
+  state,
+}: {
+  render: Render
+  plan: EventSamplingPlan
+  hasProfile: boolean
+  detector: FaceEventDetector
+  reservoir: FaceReservoir<Frame>
+  counters: EventSamplingCounters
+  state: EventSamplingState
+}): Promise<void> {
+  for (let index = 0; index < plan.reachable; index++) {
+    if (!withinDeadline(render)) break
+    await disposePendingEventDisplay(state)
+    const display = await observeEventDisplay({ render, plan, detector, reservoir, counters, index })
+    state.lastPainted = { frame: display.frame, ordinal: index }
+    state.lastDecision = display.decision
+    state.lastDescriptor = display.descriptor
+    const stop = await promoteEventObservation({
+      render,
+      plan,
+      hasProfile,
+      detector,
+      reservoir,
+      decision: display.decision,
+      frame: display.frame,
+      ordinal: index,
+      counters,
+    })
+    if (stop) break
+    scheduleEventDispose({
+      render,
+      state,
+      frame: display.frame,
+      saved: display.saved,
+      hasNext: index < plan.reachable - 1,
+    })
+  }
+}
+
+async function decodeEventFrames(render: Render, plan: EventSamplingPlan): Promise<Frame[]> {
+  const hasProfile = render.profile !== undefined
+  const detector = createFaceEventDetector({ maxAdjacencyGapMs: Number.POSITIVE_INFINITY })
+  const reservoir = createFaceReservoir<Frame>({
+    limit: adaptiveFaceMaxCandidates,
+    resolveSegment: (eventId) => detector.segmentForEvent(eventId),
+  })
+  const counters = emptyEventSamplingCounters()
+  const state: EventSamplingState = {
+    lastPainted: null,
+    lastDecision: null,
+    lastDescriptor: null,
+    pendingDispose: null,
+  }
+
+  try {
+    await decodeEventDisplays({ render, plan, hasProfile, detector, reservoir, counters, state })
+    checkAbort(render.signal)
+    const frames = collectEventFrames({ reservoir, detector })
+    if (frames.length === 0) {
+      frames.push(await renderFallbackEventFrame({
+        render,
+        plan,
+        hasProfile,
+        lastPainted: state.lastPainted,
+        lastDecision: state.lastDecision,
+        lastDescriptor: state.lastDescriptor,
+        detector,
+        counters,
+      }))
+    }
+    return completeFrames(frames, render.signal)
+  } finally {
+    render.options?.onFaceSamplingReport?.(buildFaceSamplingReport(plan, counters))
+  }
+}
+
 async function decodeFrames(render: Render, wanted: Set<number>): Promise<Frame[]> {
   const { animation, signal } = render
   const lastWanted = Math.max(...wanted)
@@ -372,7 +897,9 @@ function isSequenceMime(mime: string): boolean {
 }
 
 export type AnimationOptions = { edge: typeof previewEdge | typeof LARGE_EDGE; requireComplete: boolean;
-  adaptiveFace?: boolean; onReachableDisplays?: (count: number) => void }
+  adaptiveFace?: boolean; faceSampling?: FaceSamplingMode;
+  onReachableDisplays?: (count: number) => void;
+  onFaceSamplingReport?: (report: FaceSamplingReport) => void }
 export type ManualAnimationOptions = {
   timestampMs: number
   signal: AbortSignal
@@ -456,7 +983,15 @@ async function sampleParsedAnimation({ parsed, signal, stopAt, options }: {
   parsed: ParsedAnimation; signal: AbortSignal; stopAt: number; options?: AnimationOptions
 }): Promise<Frame[]> {
   const { animation, profile } = parsed
+  const faceSampling = resolveFaceSamplingMode(options)
   if (options?.adaptiveFace) {
+    if (faceSampling === FACE_SAMPLING_EVENTS_V1) {
+      const plan = planEventSampling(animation, profile !== undefined)
+      options.onReachableDisplays?.(plan.reachable)
+      checkAbort(signal)
+      return await decodeEventFrames({ animation, canvas: makeCanvas(animation), signal, stopAt, profile,
+        options, timelineDuration: plan.duration }, plan)
+    }
     const plan = adaptivePlan(animation, profile !== undefined)
     options.onReachableDisplays?.(plan.reachable)
     checkAbort(signal)

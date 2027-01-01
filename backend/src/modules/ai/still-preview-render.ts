@@ -3,8 +3,9 @@ import { fileURLToPath } from 'node:url'
 import { mediaConfig } from '../../config/media.js'
 import { sampleAnimation, sampleVideo } from '../media-frames/sample.js'
 import { decodeFirstFramePng } from '../media-frames/still.js'
+import type { FaceSamplingMode, ReadRange } from '../media-frames/types.js'
+import { resolveFaceSamplingMode } from './frame-face-selection.js'
 import { selectFrames, type SelectedFrame } from './frame-selection.js'
-import type { ReadRange } from '../media-frames/types.js'
 
 import { type PreviewEdge, unsupported, heicMimeTypes, DETAILED_EDGE } from './preview-policy.js'
 
@@ -137,6 +138,7 @@ type StillPreviewOptions = {
   edge: PreviewEdge
   singleFrame: boolean
   adaptiveFace?: boolean
+  faceSampling?: FaceSamplingMode
   onReachableDisplays?: (count: number) => void
   signal: AbortSignal
 }
@@ -148,6 +150,7 @@ export async function renderStillPreview({
   edge,
   singleFrame,
   adaptiveFace = false,
+  faceSampling,
   onReachableDisplays,
   signal,
 }: StillPreviewOptions): Promise<SelectedFrame[]> {
@@ -164,6 +167,7 @@ export async function renderStillPreview({
             edge,
             requireComplete: true,
             adaptiveFace,
+            faceSampling,
             ...(adaptiveFace ? {
               onReachableDisplays: (count: number) => {
                 if (!Number.isSafeInteger(count) || count < 1) throw unsupported()
@@ -183,9 +187,11 @@ export async function renderStillPreview({
       signal,
       singleFrame,
       adaptiveFace,
-      ...(reachableDisplays === undefined ? {} : { reachableDisplays }),
+      reachableDisplays,
+      faceSampling,
     })
   }
+  // WHY: Single-display GIF/WebP and still images keep the existing still preview path.
   return [{ encoded: preview.encoded, timestampMs: 0 }]
 }
 
@@ -196,6 +202,7 @@ type VideoPreviewOptions = {
   edge: PreviewEdge
   singleFrame: boolean
   adaptiveFace?: boolean
+  faceSampling?: FaceSamplingMode
   signal: AbortSignal
 }
 
@@ -206,15 +213,31 @@ export async function renderVideoPreview({
   edge,
   singleFrame,
   adaptiveFace = false,
+  faceSampling,
   signal,
 }: VideoPreviewOptions): Promise<SelectedFrame[]> {
+  const resolvedFaceSampling = resolveFaceSamplingMode(faceSampling)
+  if (resolvedFaceSampling !== undefined && adaptiveFace !== true) {
+    throw new Error('Face sampling mode requires adaptive face sampling')
+  }
+  if (resolvedFaceSampling !== undefined && (task !== 'face.analysis' || singleFrame)) {
+    throw new Error('Event face sampling requires multi-frame adaptive face analysis.')
+  }
   const frames = await sampleVideo({
     total,
     read,
     signal,
     edge,
     adaptiveFace,
+    ...(resolvedFaceSampling === undefined ? {} : { faceSampling: resolvedFaceSampling }),
   })
   if (!frames.length) throw unsupported()
-  return await selectFrames(frames, { task, video: true, signal, singleFrame, adaptiveFace })
+  return await selectFrames(frames, {
+    task,
+    video: true,
+    signal,
+    singleFrame,
+    adaptiveFace,
+    ...(resolvedFaceSampling === undefined ? {} : { faceSampling: resolvedFaceSampling }),
+  })
 }

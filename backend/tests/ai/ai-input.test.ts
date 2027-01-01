@@ -23,7 +23,10 @@ let failHead = false, failRender = false
 let signedExpiry: Date | null | undefined
 let cachedFrame: Frame | null = null
 let published: any
+let renderOptions: any
+let onBind: (() => void | Promise<void>) | undefined
 mock.module('../../src/modules/ai/still-preview.js', () => ({ createVisualFrames: async (options: { authorize: () => Promise<boolean>; signal: AbortSignal }) => {
+  renderOptions = options
   renderSignal = options.signal
   renderCalls++
   if (!await options.authorize()) throw new Error('access revoked')
@@ -50,7 +53,11 @@ mock.module('../../src/modules/s3/direct-artifact.js', () => ({
 mock.module('../../src/modules/ai/preview-proof.js', () => ({ captureProviderProof: async () => proofs.length > 1 ? proofs.shift() : proofs[0] }))
 mock.module('../../src/modules/ai/canonical-preview.js', () => ({
   getPublishedCanonicalPreview: async () => cachedFrame,
-  putCanonicalPreviews: async (_db: unknown, options: any) => { published = options; return await options.bind(prisma) },
+  putCanonicalPreviews: async (_db: unknown, options: any) => {
+    const bound = await options.bind(prisma)
+    if (bound) published = options
+    return bound
+  },
 }))
 let cachedProof = 'ready-source'
 mock.module('../../src/modules/ai/prepared-input-source.js', () => ({ preparedSourceProof: async () => cachedProof }))
@@ -73,7 +80,8 @@ function context(overrides: { job?: Record<string, unknown>; file?: ReturnType<t
     leaseHash: 'lease', leaseExpiresAt: new Date(Date.now() + 60_000), attempt: 1, frameDigests: null,
     ...overrides.job, file, worker: overrides.worker === undefined ? worker() : overrides.worker }
 }
-let row: ReturnType<typeof context> | null
+type TestRow = Omit<ReturnType<typeof context>, 'frameDigests'> & { frameDigests?: unknown }
+let row: TestRow | null
 let updates: any[]
 let loads: number
 let bindingCount = 1
@@ -81,12 +89,23 @@ function request() { return { worker: worker() as never, id: 'job', leaseHash: '
 beforeEach(() => {
   cachedFrame = null
   cachedProof = 'ready-source'
+  renderOptions = undefined
   frames = [frame()]; renderCalls = heads = signs = loads = 0; updates = []; bindingCount = 1
-  activeHeads = maxConcurrentHeads = 0; headHook = undefined
+  activeHeads = maxConcurrentHeads = 0; headHook = undefined; onBind = undefined
   signedExpiry = undefined; published = undefined; renderSignal = undefined; useRealArtifact = false; proofs = ['proof']; onRender = onSign = undefined; failHead = failRender = false
   row = context()
   Reflect.set(prisma.aiJob, 'findFirst', async () => { loads++; return row })
-  Reflect.set(prisma.aiJob, 'updateMany', async (args: unknown) => { updates.push(args); return { count: bindingCount } })
+  Reflect.set(prisma.aiJob, 'updateMany', async (args: any) => {
+    updates.push(args)
+    if (args?.data?.frameDigests === undefined) return { count: bindingCount }
+    await onBind?.()
+    if (bindingCount === 0) return { count: 0 }
+    const next = args.data.frameDigests
+    const current = row?.frameDigests
+    if (current != null && JSON.stringify(current) !== JSON.stringify(next)) return { count: 0 }
+    if (row) row = { ...row, frameDigests: next }
+    return { count: 1 }
+  })
   Reflect.set(prisma.mediaJob, 'findFirst', async () => null)
   Reflect.set(prisma.aiOwnerProfile, 'findFirst', async () => ({ profileId: 'profile' }))
 })
@@ -497,4 +516,214 @@ test('caller cancellation stops queued probes without waiting for active metadat
   headHook = undefined
   const next = await leasedArtifact({ ...request(), id: 'job-after-cancel', worker: face.worker })
   expect(next?.frames).toHaveLength(12)
+})
+
+function faceJobContext({
+  mimeType = 'video/mp4',
+  job = {},
+}: {
+  mimeType?: string
+  job?: Record<string, unknown>
+} = {}) {
+  const profile = findProfile(faceGrant)!
+  const faceWorker = { ...worker(), grants: [faceGrant] }
+  const source = makeFile({ mimeType })
+  const rowJob = { ...faceGrant, executionModelId: faceGrant.modelId, executionModelRevision: faceGrant.modelRevision,
+    profileId: profile.id, scopeEpoch: 3, videoFaceConsent: true,
+    createdAt: new Date('2027-01-01T12:00:00.000Z'), ...job }
+  row = context({ file: source, worker: faceWorker, job: rowJob })
+  return { worker: faceWorker as never, profile }
+}
+
+test('pinned adaptive face jobs opt into events only at the immutable createdAt cutoff', async () => {
+  const original = process.env.AI_FACE_EVENTS_NOT_BEFORE
+  try {
+    delete process.env.AI_FACE_EVENTS_NOT_BEFORE
+    let ctx = faceJobContext({ mimeType: 'image/webp' })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+    expect(renderOptions?.faceSampling).toBeUndefined()
+
+    process.env.AI_FACE_EVENTS_NOT_BEFORE = '2027-01-01T12:00:00Z'
+    ctx = faceJobContext({ mimeType: 'image/webp', job: { attempt: 4, queuedAt: new Date(0) } })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+    expect(renderOptions?.faceSampling).toBe('events-v1')
+
+    ctx = faceJobContext({ mimeType: 'video/mp4', job: { attempt: 2, queuedAt: new Date(0) } })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+    expect(renderOptions?.faceSampling).toBe('events-v1')
+
+    ctx = faceJobContext({ mimeType: 'image/gif', job: { createdAt: new Date('2027-01-01T11:59:59.999Z') } })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+    expect(renderOptions?.faceSampling).toBeUndefined()
+
+    ctx = faceJobContext({ mimeType: 'image/png' })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+    expect(renderOptions?.faceSampling).toBeUndefined()
+  } finally {
+    if (original === undefined) delete process.env.AI_FACE_EVENTS_NOT_BEFORE
+    else process.env.AI_FACE_EVENTS_NOT_BEFORE = original
+  }
+})
+
+test('retries reuse only the exact stored ordered digest and timestamp manifest', async () => {
+  const secondDigest = 'b'.repeat(64)
+  const second = { ...frame(1500), digest: secondDigest,
+    key: `.9drive-private/processing/11111111-1111-4111-8111-111111111111/frame-1.webp/${secondDigest}` }
+  const manifest = [{ digest: DIGEST, timestampMs: 0 }, { digest: secondDigest, timestampMs: 1500 }]
+
+  let ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: [{ digest: DIGEST, timestampMs: 0 }] } })
+  cachedFrame = frame(0)
+  expect(await leasedArtifact({ ...request(), worker: ctx.worker })).not.toBeNull()
+  expect(renderCalls).toBe(0); expect(heads).toBe(1); expect(signs).toBe(1)
+  expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+
+  cachedFrame = null; renderCalls = 0; heads = 0; signs = 0; updates = []; published = undefined
+  frames = [frame(0), second]
+  ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: manifest, attempt: 2 } })
+  const refreshed = await leasedArtifact({ ...request(), worker: ctx.worker })
+  expect(refreshed?.frames.map(item => item.sha256)).toEqual([DIGEST, secondDigest])
+  expect(renderCalls).toBe(1); expect(heads).toBe(2); expect(signs).toBe(2)
+  expect(updates[0].data.frameDigests).toEqual(manifest)
+  expect(published.frames).toEqual(frames)
+
+  const mismatches = [
+    { stored: [{ digest: 'c'.repeat(64), timestampMs: 0 }], rendered: [frame(0)] },
+    { stored: [{ digest: DIGEST, timestampMs: 100 }], rendered: [frame(0)] },
+    { stored: [{ digest: DIGEST, timestampMs: 0 }], rendered: [frame(0), second] },
+    { stored: manifest, rendered: [second, frame(0)] },
+  ]
+  for (const mismatch of mismatches) {
+    renderCalls = 0; heads = 0; signs = 0; updates = []; published = undefined
+    frames = mismatch.rendered
+    ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: mismatch.stored, attempt: 2 } })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+    expect(renderCalls).toBe(1); expect(heads).toBe(0); expect(signs).toBe(0)
+    expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+  }
+
+  for (const malformed of [
+    [{ digest: 'bad', timestampMs: 0 }],
+    [{ digest: DIGEST, timestampMs: 100 }, { digest: DIGEST, timestampMs: 0 }],
+    [{ digest: DIGEST, timestampMs: 0, extra: true }],
+    'not-an-array',
+    Array.from({ length: 13 }, (_, timestampMs) => ({ digest: DIGEST, timestampMs })),
+  ]) {
+    renderCalls = 0; heads = 0; signs = 0; updates = []; published = undefined
+    ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: malformed } })
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+    expect(renderCalls).toBe(0); expect(heads).toBe(0); expect(signs).toBe(0)
+    expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+  }
+})
+
+test('fresh current lease manifest and scope are rechecked around cached selection and signing', async () => {
+  const manifest = [{ digest: DIGEST, timestampMs: 0 }]
+  const mutations = [
+    { label: 'missing', mutate: () => { row = { ...row!, frameDigests: null } } },
+    { label: 'malformed', mutate: () => {
+      row = { ...row!, frameDigests: [{ digest: 'bad', timestampMs: 0 }] }
+    } },
+    { label: 'different', mutate: () => {
+      row = { ...row!, frameDigests: [{ digest: 'c'.repeat(64), timestampMs: 0 }] }
+    } },
+    { label: 'lost scope', mutate: () => {
+      row = { ...row!, automaticRevoked: true }
+    } },
+  ]
+  for (const { mutate } of mutations) {
+    renderCalls = heads = signs = 0; updates = []; published = undefined
+    onSign = undefined; headHook = undefined; onBind = undefined
+    const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: manifest } })
+    cachedFrame = frame(0)
+    headHook = mutate
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+    expect(renderCalls).toBe(0); expect(heads).toBe(1); expect(signs).toBe(0)
+    expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+  }
+
+  for (const mutate of [
+    () => { row = { ...row!, frameDigests: [{ digest: 'd'.repeat(64), timestampMs: 0 }] } },
+    () => { row = { ...row!, automaticRevoked: true } },
+  ]) {
+    renderCalls = heads = signs = 0; updates = []; published = undefined
+    headHook = undefined; onBind = undefined
+    const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: manifest } })
+    cachedFrame = frame(0)
+    onSign = mutate
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+    expect(renderCalls).toBe(0); expect(heads).toBe(1); expect(signs).toBe(1)
+    expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+  }
+})
+
+test('fresh render rechecks current manifest and source, and CAS blocks stale canonical publication', async () => {
+  const mutations = [
+    () => { row = { ...row!, frameDigests: [{ digest: 'c'.repeat(64), timestampMs: 0 }] } },
+    () => { row = { ...row!, file: makeFile({ providerFileId: 'replaced' }) } },
+    () => { row = { ...row!, automaticRevoked: true } },
+  ]
+  for (const mutate of mutations) {
+    renderCalls = heads = signs = 0; updates = []; published = undefined
+    cachedFrame = null; onSign = undefined; headHook = undefined; onBind = undefined
+    const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: null } })
+    frames = [frame(0)]
+    headHook = mutate
+    expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+    expect(renderCalls).toBe(1); expect(heads).toBe(1); expect(signs).toBe(0)
+    expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
+  }
+
+  renderCalls = heads = signs = 0; updates = []; published = undefined
+  cachedFrame = null; onSign = undefined; headHook = undefined; onBind = undefined
+  const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: null } })
+  frames = [frame(0)]
+  onBind = () => {
+    row = { ...row!, frameDigests: [{ digest: 'd'.repeat(64), timestampMs: 0 }] }
+  }
+  expect(await leasedArtifact({ ...request(), worker: ctx.worker })).toBeNull()
+  expect(renderCalls).toBe(1); expect(heads).toBe(1); expect(signs).toBe(0)
+  expect(published).toBeUndefined(); expect(updates).toHaveLength(1)
+})
+
+test('coalesced consumers revalidate fresh manifests and support initial null to bound', async () => {
+  let start!: () => void, release!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: null } })
+  frames = [frame(0)]
+  onRender = async () => { start(); await gate }
+  const first = leasedArtifact({ ...request(), worker: ctx.worker })
+  await started
+  const second = leasedArtifact({ ...request(), worker: ctx.worker })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  release()
+  const [left, right] = await Promise.all([first, second])
+  expect(left?.frames).toHaveLength(1); expect(right?.frames).toHaveLength(1)
+  expect(renderCalls).toBe(1); expect(heads).toBe(1); expect(signs).toBe(2)
+  expect(updates.filter(update => update.data.frameDigests).length).toBe(1)
+  expect(published.frames).toEqual(frames)
+})
+
+test('joined consumer with an already-bound mismatched snapshot is rejected', async () => {
+  const manifestM1 = [{ digest: DIGEST, timestampMs: 0 }]
+  const manifestM0 = [{ digest: 'c'.repeat(64), timestampMs: 0 }]
+  renderCalls = heads = signs = 0; updates = []; published = undefined
+  onRender = undefined; onSign = undefined; onBind = undefined
+  const ctx = faceJobContext({ mimeType: 'image/webp', job: { frameDigests: manifestM1 } })
+  cachedFrame = frame(0)
+  let headStarted!: () => void, headRelease!: () => void
+  const headEntered = new Promise<void>(resolve => { headStarted = resolve })
+  const headGate = new Promise<void>(resolve => { headRelease = resolve })
+  headHook = async () => { headStarted(); await headGate }
+  const first = leasedArtifact({ ...request(), worker: ctx.worker })
+  await headEntered
+  row = { ...row!, frameDigests: manifestM0 }
+  const second = leasedArtifact({ ...request(), worker: ctx.worker })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  row = { ...row!, frameDigests: manifestM1 }
+  headRelease()
+  const [left, right] = await Promise.all([first, second])
+  expect(left?.frames).toHaveLength(1); expect(right).toBeNull()
+  expect(renderCalls).toBe(0); expect(heads).toBe(1); expect(signs).toBe(1)
+  expect(published).toBeUndefined(); expect(updates).toHaveLength(0)
 })

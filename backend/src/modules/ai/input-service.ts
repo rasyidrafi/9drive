@@ -1,8 +1,8 @@
 import { coalesceFlight, type Flight } from './canvas-flight.js'
 import { captureProviderProof } from './preview-proof.js'
 import { getPublishedCanonicalPreview, putCanonicalPreviews } from './canonical-preview.js'
-import { parseFrameSamplesForProfile } from './frame-samples.js'
-import type { PreviewFrame } from './still-preview-remote.js'
+import { parseFrameSamplesForProfile, type FrameSample } from './frame-samples.js'
+import { faceSamplingForJob, type PreviewFrame } from './still-preview-remote.js'
 import { createVisualFrames } from './still-preview.js'
 import { MAX_FACE_BINARY_BYTES } from './frame-wire.js'
 import { timingSafeEqual } from 'node:crypto'
@@ -167,7 +167,12 @@ type RenderRequest = {
   signal: AbortSignal
 }
 
-function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
+function sameInstant(left: Date | null | undefined, right: Date | null | undefined): boolean {
+  if (left === null || left === undefined || right === null || right === undefined) return left === right
+  return left.getTime() === right.getTime()
+}
+
+function sameJobExecution(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
   return (
     before.id === after.id &&
     before.attempt === after.attempt &&
@@ -175,11 +180,21 @@ function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boo
     before.modelId === after.modelId &&
     before.modelRevision === after.modelRevision &&
     before.profileId === after.profileId &&
-    before.scopeEpoch === after.scopeEpoch &&
+    before.scopeEpoch === after.scopeEpoch
+  )
+}
+
+function sameJobSource(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
+  return (
     before.sourceVersion === after.sourceVersion &&
     before.executionModelId === after.executionModelId &&
-    before.executionModelRevision === after.executionModelRevision
+    before.executionModelRevision === after.executionModelRevision &&
+    sameInstant(before.createdAt, after.createdAt)
   )
+}
+
+function sameJob(before: LeaseSnapshot['job'], after: LeaseSnapshot['job']): boolean {
+  return sameJobExecution(before, after) && sameJobSource(before, after)
 }
 
 function isAborted(signal: AbortSignal): boolean {
@@ -404,8 +419,19 @@ async function renderFrames(snapshot: LeaseSnapshot, request: RenderRequest) {
   const { file, job, profile } = snapshot
   const { edge, adaptiveFace } = inputRendition(job.task, profile)
   const singleFrame = profile?.sampling === 'single-v1'
+  const faceSampling = faceSamplingForJob({
+    job: { createdAt: job.createdAt },
+    profile,
+    task: job.task,
+    mimeType: file.mimeType,
+    edge,
+    singleFrame,
+    adaptiveFace,
+  })
   const frames = await createVisualFrames({
-    file, task: job.task, edge, adaptiveFace, singleFrame, signal: request.signal,
+    file, task: job.task, edge, adaptiveFace, singleFrame,
+    ...(faceSampling === undefined ? {} : { faceSampling }),
+    signal: request.signal,
     authorize: () => currentLease(snapshot, request),
   })
   const limit = profile?.maxFrames ?? MAX_INPUT_FRAMES
@@ -421,20 +447,104 @@ async function initialFrameProof(snapshot: LeaseSnapshot, request: RenderRequest
   return snapshot.job.task === 'face.analysis' ? await captureProviderProof(snapshot.file, request.signal) : null
 }
 
-async function bindFrames(snapshot: LeaseSnapshot, { request, beginCommit }: { request: RenderRequest; beginCommit: () => void }) {
+function matchesStoredManifest(frames: readonly PreviewFrame[], manifest: readonly FrameSample[]): boolean {
+  return frames.length === manifest.length && frames.every((frame, index) => {
+    const stored = manifest.at(index)
+    return stored !== undefined && frame.digest === stored.digest && frame.timestampMs === stored.timestampMs
+  })
+}
+
+function storedFrameManifest(snapshot: LeaseSnapshot): FrameSample[] | null | undefined {
+  if (snapshot.job.frameDigests == null) return undefined
+  const frames = parseFrameSamplesForProfile(snapshot.job.frameDigests, snapshot.profile)
+  return frames.length === 0 ? null : frames
+}
+
+async function freshLeaseManifestMatches({
+  before,
+  request,
+  frames,
+  requireBound,
+}: {
+  before: LeaseSnapshot
+  request: RenderRequest
+  frames: readonly PreviewFrame[]
+  requireBound: boolean
+}): Promise<boolean> {
+  const current = await loadLease(request.id)
+  if (!current) return false
+  if (!await previewLeaseIsLive(current, {
+    request: { worker: request.worker, leaseHash: request.leaseHash, now: new Date() },
+    signal: request.signal,
+  })) return false
+  if (!samePreviewLease(before, current)) return false
+  const stored = storedFrameManifest(current)
+  if (stored === null) return false
+  if (stored === undefined) return !requireBound
+  return matchesStoredManifest(frames, stored)
+}
+
+async function reuseCachedFrames({
+  snapshot,
+  request,
+  cached,
+  stored,
+}: {
+  snapshot: LeaseSnapshot
+  request: RenderRequest
+  cached: VerifiedFrame[]
+  stored: FrameSample[] | undefined
+}) {
+  const frames = cached.map(item => item.frame)
+  if (stored !== undefined && !matchesStoredManifest(frames, stored)) return null
+  if (!withinFrameBudget(frames)) return null
+  return await freshLeaseManifestMatches({ before: snapshot, request, frames, requireBound: true }) ? cached : null
+}
+
+async function frameProofUnchanged({
+  file,
+  proof,
+  request,
+}: {
+  file: LeaseSnapshot['file']
+  proof: string | null
+  request: RenderRequest
+}) {
+  return proof === null || await captureProviderProof(file, request.signal) === proof
+}
+
+async function renderAndBindFrames(snapshot: LeaseSnapshot, {
+  request,
+  beginCommit,
+  stored,
+}: {
+  request: RenderRequest
+  beginCommit: () => void
+  stored: FrameSample[] | undefined
+}) {
   const { file } = snapshot
-  const cached = await cachedFrames(snapshot, request.signal)
-  if (cached) return withinFrameBudget(cached.map(item => item.frame)) && await currentLease(snapshot, request) ? cached : null
   const proof = await initialFrameProof(snapshot, request)
   const frames = await renderFrames(snapshot, request)
   if (!withinFrameBudget(frames)) return null
+  // WHY: A retry or repair may only reuse the exact ordered digest and timestamp manifest already bound to the job.
+  if (stored !== undefined && !matchesStoredManifest(frames, stored)) return null
   const inspected = await mapFrameIo(frames, { signal: request.signal, run: async (frame, signal) => ({
     frame, verified: await verifyArtifactHead(file, { ...frame, signal }),
   }) })
-  if (proof !== null && await captureProviderProof(file, request.signal) !== proof) return null
-  if (!await currentLease(snapshot, request)) return null
+  if (!await frameProofUnchanged({ file, proof, request })) return null
+  if (!await freshLeaseManifestMatches({
+    before: snapshot, request, frames, requireBound: stored !== undefined,
+  })) return null
   beginCommit()
   return await persistFrames(snapshot, { request, frames, proof }) ? inspected : null
+}
+
+async function bindFrames(snapshot: LeaseSnapshot, { request, beginCommit }: { request: RenderRequest; beginCommit: () => void }) {
+  const stored = storedFrameManifest(snapshot)
+  if (stored === null) return null
+  const cached = await cachedFrames(snapshot, request.signal)
+  if (cached) return await reuseCachedFrames({ snapshot, request, cached, stored })
+  return await renderAndBindFrames(snapshot, { request, beginCommit, stored })
 }
 
 const inputFlights = new Map<string, Flight<VerifiedFrame[] | null>>()
@@ -449,24 +559,35 @@ async function sharedInput(before: LeaseSnapshot, request: RenderRequest) {
 
 async function signedFrames(before: LeaseSnapshot, request: RenderRequest) {
   const selected = await sharedInput(before, request)
-  if (!selected || !await currentLease(before, request)) return null
-  const frames = await mapFrameIo(selected, { signal: request.signal, run: async ({ frame, verified }, signal) => ({
+  if (!selected) return null
+  const frames = selected.map(item => item.frame)
+  const original = storedFrameManifest(before)
+  if (original === null || (original !== undefined && !matchesStoredManifest(frames, original))) return null
+  if (!await freshLeaseManifestMatches({ before, request, frames, requireBound: true })) return null
+  const signed = await mapFrameIo(selected, { signal: request.signal, run: async ({ frame, verified }, signal) => ({
     url: await signArtifactGet(before.file, { ...frame, verified, signal, expiresAt: before.job.leaseExpiresAt }),
     bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
   }) })
-  return await currentLease(before, request) ? { frames } : null
+  if (!await freshLeaseManifestMatches({ before, request, frames, requireBound: true })) return null
+  return { frames: signed }
 }
 
 async function signAndBindPreparation(before: LeaseSnapshot, { request, rendered }: {
   request: RenderRequest; rendered: PreviewFrame[]
 }) {
   const { file, job } = before
+  const original = storedFrameManifest(before)
+  if (original === null || (original !== undefined && !matchesStoredManifest(rendered, original))) return null
+  const requireBound = original !== undefined
+  if (!await freshLeaseManifestMatches({ before, request, frames: rendered, requireBound })) return null
   const frames = await mapFrameIo(rendered, { signal: request.signal, run: async (frame, signal) => ({
     url: await signArtifactGet(file, { ...frame, signal, expiresAt: job.leaseExpiresAt }),
     bytes: frame.bytes, sha256: frame.digest, mimeType: frame.mime,
   }) })
-  if (!await currentLease(before, request) || !await persistFrames(before, { request, frames: rendered, proof: null })) return null
-  return await currentLease(before, request) ? { frames } : null
+  if (!await freshLeaseManifestMatches({ before, request, frames: rendered, requireBound })
+    || !await persistFrames(before, { request, frames: rendered, proof: null })) return null
+  if (!await freshLeaseManifestMatches({ before, request, frames: rendered, requireBound: true })) return null
+  return { frames }
 }
 
 function invalidPreparedStorage(error: unknown) {

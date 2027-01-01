@@ -111,6 +111,7 @@ export async function reconstructSourceFrame(file: OwnedFile, { digest, signal, 
     const stored = await getPublishedCanonicalPreview(prisma, { userId: file.userId, fileId: file.id, digest })
     if (stored) return stored
   const { edge, adaptiveFace } = inputRendition(FACE_ANALYSIS_TASK, profile)
+  // WHY: Reconstruction stays on face-v2; event-mode crops resolve from their stored canonical receipt.
   const frames = await createVisualFrames({
     file, task: FACE_ANALYSIS_TASK, edge, adaptiveFace, singleFrame: profile?.sampling === 'single-v1',
     signal, authorize,

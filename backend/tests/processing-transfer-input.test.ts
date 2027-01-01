@@ -195,6 +195,68 @@ test('dispatch rejects a range source whose size differs from the source referen
   })
 })
 
+
+test('event preview dispatch gets one enqueue on failure or expired lease while other previews retain retries', async () => {
+  await fixture(async state => {
+    const created: Array<{ id: string; task: string; attempt: number; params: Record<string, unknown> }> = []
+    const policy = spyOn(prisma.workerPolicy, 'findUnique').mockResolvedValue(null)
+    const insert = spyOn(prisma.processingJob, 'create').mockImplementation((async ({ data }) => {
+      created.push({ id: data.id!, task: data.task, attempt: data.attempt ?? 0,
+        params: data.params as Record<string, unknown> })
+      return job({ id: data.id })
+    }) as typeof prisma.processingJob.create)
+    let mode: 'failed' | 'expired' = 'failed'
+    const read = spyOn(prisma.processingJob, 'findUniqueOrThrow').mockImplementation((async () => job({
+      status: mode === 'failed' ? 'failed' : 'leased',
+      leaseExpiresAt: mode === 'expired' ? new Date(Date.now() - 1) : new Date(Date.now() + 60_000),
+      expiresAt: new Date(Date.now() + 60_000),
+    })) as unknown as typeof prisma.processingJob.findUniqueOrThrow)
+    const update = spyOn(prisma.processingJob, 'updateMany').mockResolvedValue({ count: 0 })
+    const packet = spyOn(prisma, '$queryRaw').mockResolvedValue([{ packet: 1_048_576n }])
+    const signal = new AbortController().signal
+    const sourceRef = ref(state.current)
+    const check = async () => true
+    const readReceipts = async () => ({})
+    const base = { userId: state.current.userId, task: 'ai.preview', signal, sourceRef, check, readReceipts }
+    try {
+      const { dispatch } = await import('../src/modules/workers/dispatch.js')
+      await assert.rejects(dispatch({
+        ...base, singleAttempt: true,
+        params: { mediaTask: 'face.analysis', edge: 1536, mimeType: 'image/webp', singleFrame: false,
+          adaptiveFace: 'events-v1' },
+      }), /Processing attempts exhausted/)
+      assert.deepEqual(created.map(({ task, attempt, params }) => [task, attempt, params.adaptiveFace]), [
+        ['ai.preview', 0, 'events-v1'],
+      ])
+
+      created.length = 0
+      mode = 'expired'
+      await assert.rejects(dispatch({
+        ...base, singleAttempt: true, rangeSource: { size: 3 },
+        params: { mediaTask: 'face.analysis', edge: 1536, mimeType: 'video/mp4', singleFrame: false,
+          adaptiveFace: 'events-v1', inputMode: 'range', sizeBytes: 3 },
+      }), /Processing attempts exhausted/)
+      assert.deepEqual(created.map(({ task, attempt, params }) => [task, attempt, params.adaptiveFace]), [
+        ['ai.preview', 0, 'events-v1'],
+      ])
+
+      created.length = 0
+      mode = 'failed'
+      await assert.rejects(dispatch({
+        ...base,
+        params: { mediaTask: 'face.analysis', edge: 1536, mimeType: 'image/webp', singleFrame: false,
+          adaptiveFace: true },
+      }), /Processing attempts exhausted/)
+      assert.deepEqual(created.map(({ task, attempt, params }) => [task, attempt, params.adaptiveFace]), [
+        ['ai.preview', 0, true], ['ai.preview', 1, true], ['ai.preview', 2, true],
+      ])
+      assert.equal(new Set(created.map(({ id }) => id)).size, created.length)
+    } finally {
+      packet.mockRestore(); update.mockRestore(); read.mockRestore(); insert.mockRestore(); policy.mockRestore()
+    }
+  })
+})
+
 test('a queued rendition gets one dispatch attempt while an inline producer can retry', async () => {
   await fixture(async state => {
     const created: { id: string; task: string; attempt: number }[] = []

@@ -2,10 +2,11 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import { MAX_VIDEO_RANGE_BYTES } from '../media-frames/budget.js'
-import type { ReadRange } from '../media-frames/types.js'
+import type { FaceSamplingMode, ReadRange } from '../media-frames/types.js'
 import { videoFormats } from '../media/profile.js'
 import { inputRendition, MAX_INPUT_FRAMES, MAX_PREVIEW_BYTES } from './input-rendition.js'
-import { MAX_ADAPTIVE_FACE_CANDIDATES } from './frame-wire.js'
+import { FACE_EVENT_SAMPLING_MODE } from './frame-face-selection.js'
+import { MAX_ADAPTIVE_FACE_CANDIDATES, MAX_FACE_BINARY_BYTES } from './frame-wire.js'
 import type { SelectedFrame } from './frame-selection.js'
 import { taskSchema } from './tasks.js'
 import {
@@ -30,6 +31,7 @@ const RIFF_FORM_START = 8
 const RIFF_FORM_END = 12
 const RIFF_HEADER_BYTES = 12
 const VIDEO_MIME_TYPES = new Set<string>(videoFormats)
+const FACE_ANALYSIS_TASK = 'face.analysis'
 
 export type ExecuteOptions = {
   task: string
@@ -46,6 +48,7 @@ type PreviewRequest = {
   edge: PreviewEdge
   singleFrame: boolean
   adaptiveFace: boolean
+  faceSampling?: FaceSamplingMode
   video: boolean
 }
 
@@ -96,11 +99,31 @@ function parseSingleFrame(value: unknown): boolean {
   return value
 }
 
-function parseAdaptiveFace(value: unknown, mediaTask: string): boolean {
-  if (value === undefined) return false
-  if (typeof value !== 'boolean') throw new Error('Invalid adaptive face preview mode.')
-  if (value && mediaTask !== 'face.analysis') throw new Error('Unsupported adaptive face preview task.')
-  return value
+function parseAdaptiveFace(value: unknown, mediaTask: string): { adaptiveFace: boolean; faceSampling?: FaceSamplingMode } {
+  if (value === undefined) return { adaptiveFace: false }
+  if (typeof value === 'boolean') {
+    if (value && mediaTask !== FACE_ANALYSIS_TASK) throw new Error('Unsupported adaptive face preview task.')
+    return { adaptiveFace: value }
+  }
+  if (value === FACE_EVENT_SAMPLING_MODE) {
+    if (mediaTask !== FACE_ANALYSIS_TASK) throw new Error('Unsupported adaptive face preview task.')
+    return { adaptiveFace: true, faceSampling: FACE_EVENT_SAMPLING_MODE }
+  }
+  throw new Error('Invalid adaptive face preview mode.')
+}
+
+function isFaceEventMime(mimeType: string): boolean {
+  return mimeType === 'image/gif' || mimeType === 'image/webp' || videoFormats.some(format => format === mimeType)
+}
+
+function validateEventSampling(
+  faceSampling: FaceSamplingMode | undefined,
+  { singleFrame, edge, mimeType }: { singleFrame: boolean; edge: PreviewEdge; mimeType: string },
+): void {
+  if (faceSampling === undefined) return
+  if (singleFrame) throw new Error('Event face sampling requires multi-frame adaptive face analysis.')
+  if (edge !== DETAILED_EDGE) throw new Error('Event face sampling requires the detailed preview edge.')
+  if (!isFaceEventMime(mimeType)) throw new Error('Event face sampling requires animation or video.')
 }
 
 function parseRequest(params: unknown): PreviewRequest {
@@ -108,14 +131,17 @@ function parseRequest(params: unknown): PreviewRequest {
   const mediaTask = parseMediaTask(params)
   const { mimeType, video } = parseMime(params.mimeType)
   const singleFrame = parseSingleFrame(params.singleFrame)
-  const adaptiveFace = parseAdaptiveFace(params.adaptiveFace, mediaTask)
-  if (mediaTask === 'face.analysis' && !singleFrame && !adaptiveFace) throw new Error('Adaptive face mode required.')
-  if (video && mediaTask !== 'face.analysis') throw new Error('Unsupported video preview task.')
+  const edge = parseEdge(params.edge, mediaTask)
+  const { adaptiveFace, faceSampling } = parseAdaptiveFace(params.adaptiveFace, mediaTask)
+  if (mediaTask === FACE_ANALYSIS_TASK && !singleFrame && !adaptiveFace) throw new Error('Adaptive face mode required.')
+  if (video && mediaTask !== FACE_ANALYSIS_TASK) throw new Error('Unsupported video preview task.')
+  validateEventSampling(faceSampling, { singleFrame, edge, mimeType })
   return {
     mediaTask,
     mimeType,
-    edge: parseEdge(params.edge, mediaTask),
+    edge,
     singleFrame, adaptiveFace,
+    ...(faceSampling === undefined ? {} : { faceSampling }),
     video,
   }
 }
@@ -124,7 +150,7 @@ function maxFramesFor(request: PreviewRequest): number {
   if (request.singleFrame || request.mediaTask === 'image.caption') return 1
   const animated = request.mimeType === 'image/gif' || request.mimeType === 'image/webp'
   if (request.video || animated) {
-    if (!request.adaptiveFace || request.mediaTask !== 'face.analysis') return MAX_INPUT_FRAMES
+    if (!request.adaptiveFace || request.mediaTask !== FACE_ANALYSIS_TASK) return MAX_INPUT_FRAMES
     return request.video ? ADAPTIVE_FACE_VIDEO_LIMIT : MAX_ADAPTIVE_FACE_CANDIDATES
   }
   return 1
@@ -245,8 +271,13 @@ function validateFrames(frames: SelectedFrame[], maxFrames: number): void {
   if (frames.length < 1 || frames.length > maxFrames) {
     throw new Error('Invalid preview frame count.')
   }
+  let previous = -1
+  let totalBytes = 0
   for (const frame of frames) {
-    if (!validFrame(frame)) throw new Error('Invalid preview frame output.')
+    if (!validFrame(frame) || frame.timestampMs < previous) throw new Error('Invalid preview frame output.')
+    previous = frame.timestampMs
+    totalBytes += frame.encoded.length
+    if (totalBytes > MAX_FACE_BINARY_BYTES) throw new Error('Invalid preview frame output.')
   }
 }
 
@@ -289,6 +320,7 @@ async function executeImage(options: ExecuteOptions & { request: PreviewRequest;
     edge: options.request.edge,
     singleFrame: options.request.singleFrame,
     adaptiveFace: options.request.adaptiveFace,
+    ...(options.request.faceSampling === undefined ? {} : { faceSampling: options.request.faceSampling }),
     onReachableDisplays: (count) => { reachableDisplays = count },
     signal: options.signal,
   })
@@ -322,6 +354,7 @@ async function executeVideo(options: ExecuteOptions & { request: PreviewRequest;
       edge: options.request.edge,
       singleFrame: options.request.singleFrame,
       adaptiveFace: options.request.adaptiveFace,
+      ...(options.request.faceSampling === undefined ? {} : { faceSampling: options.request.faceSampling }),
       signal: options.signal,
     })
     const result = await writeFrames({ outputDir: options.outputDir, frames,
@@ -338,6 +371,7 @@ async function executeVideo(options: ExecuteOptions & { request: PreviewRequest;
       edge: options.request.edge,
       singleFrame: options.request.singleFrame,
       adaptiveFace: options.request.adaptiveFace,
+      ...(options.request.faceSampling === undefined ? {} : { faceSampling: options.request.faceSampling }),
       signal: options.signal,
     })
     const result = await writeFrames({ outputDir: options.outputDir, frames,

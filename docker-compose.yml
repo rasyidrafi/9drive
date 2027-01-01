@@ -46,6 +46,7 @@ services:
       VIDEO_FACE_ANALYSIS_ENABLED: ${VIDEO_FACE_ANALYSIS_ENABLED:-false}
       AI_REDIS_HOST: ${AI_REDIS_HOST:-}
       AI_PREPARED_PREVIEWS_AFTER: ${AI_PREPARED_PREVIEWS_AFTER:-}
+      AI_FACE_EVENTS_NOT_BEFORE: ${AI_FACE_EVENTS_NOT_BEFORE:-}
       DATABASE_URL: mysql://${MYSQL_USER:-9drive}:${MYSQL_PASSWORD:-change-this-database-password}@mysql:3306/${MYSQL_DATABASE:-9drive}?connection_limit=${MYSQL_API_CONNECTIONS:-12}
       APP_PORT: 4000
       <<: &direct-control

@@ -72,6 +72,8 @@ The processing namespace supports six tasks:
 
 Task-specific parameters live in the claimed job's `params` object. Do not put credentials, owner identifiers, raw URLs or unbounded diagnostics in `params`, `resources`, `capabilities` or `result`.
 
+For `ai.preview`, `params.adaptiveFace` accepts either a legacy boolean or the exact version token `"events-v1"`. The token is valid only for multi-frame `face.analysis` (`singleFrame: false`) at the detailed `1536` edge on `image/gif`, `image/webp`, `video/mp4`, `video/quicktime` or `video/webm`; arbitrary or unknown tokens are rejected. Legacy boolean requests keep their previous meaning. The token selects the event-aware sampler within the existing bounded preview contract and is emitted only for jobs enrolled by the API's `AI_FACE_EVENTS_NOT_BEFORE` cutoff, using a single attempt with no fallback or second full provider sampling budget. An older preview processing engine may reject the token (possibly after staging or reading the source), so the operator must deploy a compatible external preview processing worker before enabling the cutoff; the job then fails closed instead of silently using the legacy sampler. Inference job schemas, worker result schemas, preview frame manifests and receipt keys are unchanged by this negotiation.
+
 ### `POST /heartbeat`
 
 Advertises the worker's available tasks and concurrency and refreshes its freshness window.
