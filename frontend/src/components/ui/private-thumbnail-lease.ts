@@ -49,9 +49,8 @@ export class ThumbnailTileLease {
     }
   }
 
-  fail(site = '?') {
+  fail(_site = '?') {
     if (!this.active || this.failed) return
-    console.warn(`THUMB-FAIL fail() site=${site}`)
     this.failed = true
     this.release(false)
     this.display.fail()
@@ -77,11 +76,16 @@ export class ThumbnailTileLease {
     if (warm) this.display.show(url, true)
     void next.invalidated.then(() => {
       if (!this.active || this.failed || this.lease !== next) return
+      /* WHY: A refusal happens before a live lease exists and can never succeed
+       * by retrying; fail the mounted tile instead of spinning without a session. */
+      if (next.terminal === true) {
+        this.fail('terminal')
+        return
+      }
       /* WHY: Cache clears, listing updates and superseded entries dispose
        * live leases without invalidating the file itself. Genuine failures
        * arrive through ready rejection first and set failed, so re-acquire
        * here instead of leaving a mounted tile on permanent artwork. */
-      console.warn('THUMB-FAIL invalidated-retry')
       const retryPriority = this.priority ?? 'visible'
       this.release(false)
       this.display.pending()
@@ -95,9 +99,9 @@ export class ThumbnailTileLease {
       },
       (error: unknown) => {
         if (!this.active || this.failed || this.lease !== next) return
-        // WHY: Aborted acquisitions are retried by the invalidated handler.
-        console.warn('THUMB-FAIL ready-reject', String(error instanceof Error ? error.name : undefined), String(error instanceof Error ? error.message : undefined), String(typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined))
-        if (error instanceof DOMException && error.name === 'AbortError') return
+        /* WHY: Retry aborted live acquisitions via the invalidated handler;
+         * terminal refusals and other failures must fall back instead. */
+        if (next.terminal !== true && error instanceof DOMException && error.name === 'AbortError') return
         this.fail('ready')
       },
     )

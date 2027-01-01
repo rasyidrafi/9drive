@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'bun:test'
+import { afterAll, beforeAll, onTestFinished, test } from 'bun:test'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
@@ -45,6 +45,71 @@ test('thumbnail observation distinguishes visible, near prefetch and far tiles',
   assert.equal(thumbnailObservation(rect(0, 0, 0, 0), viewport), 'none')
 })
 
+test('terminal thumbnail refusal falls back without retrying', async () => {
+  const previousObserver = globalThis.IntersectionObserver
+  globalThis.IntersectionObserver = undefined
+  onTestFinished(() => { globalThis.IntersectionObserver = previousObserver })
+  const [{ ThumbnailTileLease }, { pendingThumbnail }, { aborted }] = await Promise.all([
+    vite.ssrLoadModule('/src/components/ui/private-thumbnail-lease.ts'),
+    vite.ssrLoadModule('/src/lib/thumbnail-pending.ts'),
+    vite.ssrLoadModule('/src/lib/thumbnail-cache-leases.ts'),
+  ])
+  const events = []
+  let acquisitions = 0
+  const refusal = pendingThumbnail('visible')
+  const tile = new ThumbnailTileLease('/files/refused/thumbnail', {
+    pending() { events.push('pending') },
+    show(url) { events.push(`show:${url}`) },
+    fail() { events.push('fail') },
+    invalidate() { events.push('invalidate') },
+  }, () => {
+    acquisitions++
+    queueMicrotask(() => refusal.fail(aborted()))
+    return refusal.lease
+  })
+  tile.watch({})
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(acquisitions, 1)
+  assert.deepEqual(events, ['fail'])
+  assert.equal(refusal.lease.terminal, true)
+})
+
+test('live thumbnail lease invalidation retries and paints the fresh URL', async () => {
+  const previousObserver = globalThis.IntersectionObserver
+  globalThis.IntersectionObserver = undefined
+  onTestFinished(() => { globalThis.IntersectionObserver = previousObserver })
+  const [{ ThumbnailTileLease }, { pendingThumbnail }] = await Promise.all([
+    vite.ssrLoadModule('/src/components/ui/private-thumbnail-lease.ts'),
+    vite.ssrLoadModule('/src/lib/thumbnail-pending.ts'),
+  ])
+  const live = url => ({ ready: Promise.resolve(url), invalidated: new Promise(() => {}), release() {}, promote() {}, url })
+  const events = []
+  let acquisitions = 0
+  let invalidation
+  const tile = new ThumbnailTileLease('/files/live/thumbnail', {
+    pending() { events.push('pending') },
+    show(url) { events.push(`show:${url}`) },
+    fail() { events.push('fail') },
+    invalidate() { events.push('invalidate') },
+  }, () => {
+    acquisitions++
+    if (acquisitions > 1) return live('/fresh')
+    invalidation = pendingThumbnail('visible')
+    invalidation.attach(live('/original'))
+    return invalidation.lease
+  })
+  tile.watch({})
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.ok(events.includes('show:/original'))
+  invalidation.invalidate()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(acquisitions, 2)
+  assert.ok(events.includes('pending'))
+  assert.ok(events.includes('show:/fresh'))
+  assert.ok(!events.includes('fail'))
+  assert.equal(invalidation.lease.terminal, false)
+})
+
 test('initial render reserves the thumbnail box without showing fallback artwork early', async () => {
   const { PrivateThumbnail } = await vite.ssrLoadModule('/src/components/ui/private-thumbnail.tsx')
   const html = renderToStaticMarkup(createElement(PrivateThumbnail, {
@@ -69,6 +134,9 @@ test('consumer uses cache leases, promotes visible tiles, releases safely and ke
   assert.match(lease, /lease\.promote\(\)/)
   assert.match(lease, /next\.invalidated\.then\(/)
   assert.match(lease, /this\.acquire\(retryPriority\)/)
+  assert.match(lease, /next\.terminal === true/)
+  assert.match(lease, /this\.fail\('terminal'\)/)
+  assert.doesNotMatch(lease + source, /THUMB-FAIL/)
   assert.match(lease, /next\.url !== resolved/)
   assert.match(source, /removeAttribute\('src'\)/)
   assert.match(lease, /current\?\.release\(\)/)

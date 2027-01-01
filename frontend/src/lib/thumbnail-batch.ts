@@ -85,6 +85,19 @@ function validateGrant(item: Group, value: unknown): value is ThumbnailGrant {
   return grant.state === 'resolve' || (grant.state === 'ready' && validReadyGrant(grant))
 }
 
+function isAborted(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
+/* WHY: Stale generations and session changes abort live work and are retryable;
+ * authorization failures are terminal for that pending tile. */
+function failTiles(tiles: Tile[], error: unknown) {
+  for (const tile of tiles) {
+    if (isAborted(error)) tile.pending.invalidate(error)
+    else tile.pending.fail(error)
+  }
+}
+
 function groupAbort(tiles: Tile[]) {
   const controller = new AbortController()
   const onAbort = () => {
@@ -262,12 +275,12 @@ export function authorizedThumbnails(memory: Memory) {
         grant: ThumbnailGrant; snapshot?: ThumbnailIndex; storageAttempted?: boolean; listingSequence: number
       }) => {
         await deliver(group, { grant, snapshot, storageAttempted, binding, listingSequence }).catch((error: unknown) => {
-          for (const tile of group.tiles) tile.pending.fail(error)
+          failTiles(group.tiles, error)
         })
       }
       const network = authorizeRemaining(remaining, { binding, signal: batch.signal, memoryRevision, deliver: deliverOne })
         .catch((error: unknown) => {
-          for (const group of remaining) for (const tile of group.tiles) tile.pending.fail(error)
+          for (const group of remaining) failTiles(group.tiles, error)
         })
       const coldListed = listing.filter(({ grant }) => grant?.state === 'ready' && !memory.hasReady(coverKey(grant)))
       const listedStorage = thumbnailReuse && coldListed.length
@@ -296,9 +309,7 @@ export function authorizedThumbnails(memory: Memory) {
     for (const group of groups) authorizing.add(group)
     running++
     void authorize(groups, tiles).catch((error: unknown) => {
-      for (const tile of tiles) {
-        tile.pending.fail(error)
-      }
+      failTiles(tiles, error)
     }).finally(() => {
       for (const group of groups) authorizing.delete(group)
       for (const tile of tiles) active.delete(tile)
@@ -310,7 +321,7 @@ export function authorizedThumbnails(memory: Memory) {
   function pump() {
     while (queue.size && running < maxBatches) {
       const binding = thumbnailBinding()
-      for (const tile of queue) if (tile.binding !== binding) tile.pending.fail(aborted())
+      for (const tile of queue) if (tile.binding !== binding) tile.pending.invalidate(aborted())
       const groups = visibleFirst(queue)
       if (!groups.length) break
       // WHY: Resident covers should not wait for slow IndexedDB reads for cold tiles.
@@ -349,13 +360,13 @@ export function authorizedThumbnails(memory: Memory) {
     },
     invalidate(id: string) {
       invalidateThumbnailListingGrants(id)
-      for (const tile of active) if (tile.id === id) tile.pending.fail(aborted())
+      for (const tile of active) if (tile.id === id) tile.pending.invalidate(aborted())
       hints.delete(id)
       memory.invalidate(id)
     },
     clear() {
       invalidateThumbnailListingGrants()
-      for (const tile of active) tile.pending.fail(aborted())
+      for (const tile of active) tile.pending.invalidate(aborted())
       hints.clear()
       memory.clear()
     },

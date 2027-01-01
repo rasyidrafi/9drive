@@ -118,7 +118,7 @@ export function authorizedPeopleThumbnails(memory: Memory) {
   function pump() {
     while (queue.size && running < maxConcurrent) {
       const binding = thumbnailBinding()
-      for (const tile of queue) if (tile.binding !== binding) tile.pending.fail(aborted())
+      for (const tile of queue) if (tile.binding !== binding) tile.pending.invalidate(aborted())
       const groups = selectGroups()
       if (!groups.length) break
       dispatch(groups)
@@ -153,7 +153,7 @@ export function authorizedPeopleThumbnails(memory: Memory) {
 
   function invalidate(id?: string) {
     invalidatePeopleListingGrants(id)
-    for (const tile of active) if (id === undefined || tile.face.id === id) tile.pending.fail(aborted())
+    for (const tile of active) if (id === undefined || tile.face.id === id) tile.pending.invalidate(aborted())
     if (id === undefined) { revisions.clear(); latest.clear(); inflight.clear(); memory.clear(); return }
     for (const key of revisions.keys()) if ((JSON.parse(key) as unknown[]).at(0) === id) revisions.delete(key)
     memory.invalidate(id)

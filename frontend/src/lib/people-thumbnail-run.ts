@@ -43,7 +43,22 @@ function batchSignal(groups: Group[], binding: string) {
   } }
 }
 
-function fail(tiles: Tile[], error: unknown) { for (const tile of tiles) tile.pending.fail(error) }
+function isAborted(error: unknown) {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
+/* WHY: A superseded group or a changed session is retryable; an explicit
+ * authorization refusal/failure must fall back instead of looping. */
+function fail(tiles: Tile[], error: unknown) {
+  for (const tile of tiles) {
+    if (isAborted(error)) tile.pending.invalidate(error)
+    else tile.pending.fail(error)
+  }
+}
+
+function refuse(tiles: Tile[]) {
+  for (const tile of tiles) tile.pending.fail(aborted())
+}
 
 function safeDeliver(item: Listed, { grant, binding, deliver }: { grant: FaceGrant; binding: string; deliver: Deliver }) {
   item.group.accepting = false
@@ -71,7 +86,7 @@ async function deliverRemaining(items: Listed[], { binding, signal, deliver, kno
 
 export async function runPeopleBatch(groups: Group[], { tiles, deliver, known }: { tiles: Tile[]; deliver: Deliver; known: (face: FaceIdentity, binding: string) => KnownFace | undefined }) {
   const binding = tiles.at(0)?.binding
-  if (binding === undefined) { fail(tiles, aborted()); return }
+  if (binding === undefined) { refuse(tiles); return }
   const batch = batchSignal(groups, binding)
   try {
     if (thumbnailBinding() !== binding) throw aborted()

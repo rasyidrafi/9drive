@@ -4,6 +4,9 @@ export type ThumbnailLease = {
   /* WHY: Resolves if reset, invalidation, replacement or failure disposes a live
    * lease. Consumers should clear already-painted pixels as well as the URL. */
   readonly invalidated: Promise<void>
+  /* WHY: A pending authorization can refuse before a live lease exists. Such a
+   * terminal settlement must not be retried as if the file had been invalidated. */
+  readonly terminal?: boolean
   release(): void
   promote(): void
 }

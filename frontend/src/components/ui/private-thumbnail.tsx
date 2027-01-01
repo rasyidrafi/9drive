@@ -80,8 +80,7 @@ function useThumbnailDecode({
       () => {
         if (!cancelled && !lease.isInvalidated) onReady('ready')
       },
-      (decodeError: unknown) => {
-        console.warn('THUMB-FAIL decode-reject', String(decodeError instanceof Error ? decodeError.name : undefined), String(decodeError instanceof Error ? decodeError.message : undefined))
+      () => {
         if (!cancelled && !lease.isInvalidated) lease.fail('decode')
       },
     )
