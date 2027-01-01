@@ -35,6 +35,7 @@ export async function assertThumbnailCurrent(file: ThumbnailSource): Promise<voi
 type JobSnapshot = Pick<MediaJob, 'id' | 'status' | 'outputKey' | 'outputBytes' | 'priority' | 'updatedAt'> & { sourceEtag?: string | null }
 const INTERACTIVE_THUMBNAIL_PRIORITY = 100
 type Lookup = QueueSource & ThumbnailSource & {
+  pendingSha256: string | null
   jobStatus: string | null; jobTask: string | null; jobSource: string | null
   jobId: string | null; sourceEtag: string | null; outputKey: string | null; outputBytes: number | null; priority: number | null; updatedAt: Date | null
 }
@@ -45,12 +46,12 @@ export async function lookupThumbnail(userId: string, fileId: string) {
     SELECT f.id, f.user_id AS userId, f.provider, f.connected_account_id AS connectedAccountId,
            f.provider_file_id AS providerFileId, f.checksum, f.size_bytes AS sizeBytes,
            f.mime_type AS mimeType, f.status, f.deleted_at AS deletedAt,
-           f.thumbnailOverrideVersion, f.thumbnailOverrideSource,
+           f.thumbnailOverrideVersion, f.thumbnailOverrideSource, f.pending_sha256 AS pendingSha256,
            j.task AS jobTask, j.sourceVersion AS jobSource, j.status AS jobStatus,
            j.id AS jobId, j.sourceEtag, j.outputKey, j.outputBytes, j.priority, j.updatedAt
     FROM files f LEFT JOIN media_jobs j ON j.fileId = f.id AND j.userId = f.user_id
       AND j.profileVersion = ${profileVersion}
-    WHERE f.id = ${fileId} AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL AND f.pending_sha256 IS NULL
+    WHERE f.id = ${fileId} AND f.user_id = ${userId} AND f.status = 'active' AND f.deleted_at IS NULL
     ORDER BY j.updatedAt DESC LIMIT 1`
   const file = files.at(0)
   if (file === undefined) throw new HttpError(HTTP.NOT_FOUND, 'NOT_FOUND', 'Resource not found.')

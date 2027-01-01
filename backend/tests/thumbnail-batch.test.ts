@@ -26,6 +26,7 @@ async function setup() {
     accessKeyIdEncrypted: encrypted, secretAccessKeyEncrypted: encrypted, userId: 'owner', connectedAccountId: 'account' }
   const file = { id: 'photo', userId: 'owner', provider: 's3', providerFileId: 'source', connectedAccountId: 'account',
     sizeBytes: 500n, mimeType: 'image/png', checksum: 'source', contentSha256: 'a'.repeat(64),
+    pendingSha256: null as string | null,
     thumbnailOverrideVersion: null as string | null, thumbnailOverrideSource: null as string | null,
     thumbnailOverride: null as null | { version: string; thumbnailReceipt: object } }
   const job = { id: 'job', sourceEtag: null as string | null, outputBytes: 123, outputKey: key, profileVersion: 1,
@@ -33,7 +34,7 @@ async function setup() {
   const proof = { userId: 'owner', fileId: file.id, accountId: 'account', objectKey: key, bytes: 123n, digest,
     verifiedEtag: '"current"', verifiedVersion: null as string | null, verifiedModifiedAt: new Date('2024-01-01T00:00:00Z') as Date | null,
     verifyAfter: null as Date | null, deleteAfter: null as Date | null }
-  const state = { file, job, proof, authorized: true, revoked: false, fileQueries: 0 }
+  const state = { file, job, proof, authorized: true, revoked: false, fileQueries: 0, storageReads: 0 }
   const storageRead = spyOn(S3Client.prototype, 'send').mockImplementation((() => { throw Error('unexpected storage request') }) as typeof S3Client.prototype.send)
   const session = spyOn(prisma.userSession, 'findUnique').mockImplementation((async () => ({
     revokedAt: state.revoked ? new Date() : null, expiresAt: new Date(Date.now() + 60_000),
@@ -51,7 +52,7 @@ async function setup() {
       assert.equal(where.connectedAccount.status, 'connected')
       assert.equal(where.connectedAccount.s3StorageConfig.status, 'active')
       assert.equal(where.deletedAt, null)
-      assert.equal(where.pendingSha256, null)
+      assert.equal('pendingSha256' in where, false)
       return state.authorized && where.id.in.includes(file.id) ? [file] : []
     } },
     mediaJob: { findMany: async () => [job] },
@@ -64,7 +65,8 @@ async function setup() {
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
-  const url = 'http://127.0.0.1:' + address.port + '/files/batch/thumbnails'
+  const origin = 'http://127.0.0.1:' + address.port
+  const url = origin + '/files/batch/thumbnails'
   onTestFinished(() => {
     server.closeAllConnections()
     server.close()
@@ -72,7 +74,7 @@ async function setup() {
     session.mockRestore()
     const requests = storageRead.mock.calls.length
     storageRead.mockRestore()
-    assert.equal(requests, 0)
+    assert.equal(requests, state.storageReads)
   })
   const request = async (items: unknown, status = 200) => {
     const response = await fetch(url, { method: 'POST', body: JSON.stringify({ items }),
@@ -82,7 +84,14 @@ async function setup() {
     return (await response.json() as { items: any[] }).items
   }
   const lookup = async (known?: string) => (await request([{ id: file.id, version: thumbnailVersion(file), known }]))[0]
-  return { state, lookup, request }
+  const bytes = async (items: unknown) => {
+    const response = await fetch(origin + '/files/batch/thumbnail-bytes', { method: 'POST', body: JSON.stringify({ items }),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + signAccessToken({ sub: 'owner', sid: 'session' }) } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'private, no-store')
+    return Buffer.from(await response.arrayBuffer())
+  }
+  return { state, lookup, request, bytes }
 }
 
 test('one authorized batch signs pinned reads and validates warm revisions without any HEAD or signed URL', async () => {
@@ -114,6 +123,7 @@ test('one authorized batch signs pinned reads and validates warm revisions witho
 
 test('worker grants bind optional modification time to the same verified receipt', async () => {
   const { state } = await setup()
+  state.storageReads = 5
   const item = { file: state.file, receipt: { key, bytes: 123, digest, mime: 'image/webp' }, cached: false } as Parameters<typeof workerGrants>[1][number]
   const get = () => prisma.$transaction(async db => (await workerGrants(db, [item])).get(item))
   const signed = await get()
@@ -121,7 +131,7 @@ test('worker grants bind optional modification time to the same verified receipt
   assert.equal(signed.ifMatch, '"current"')
   assert.equal(signed.verifiedModifiedMs, Date.parse('2024-01-01T00:00:00Z'))
   const url = new URL(signed.url)
-  assert.equal(url.searchParams.has('response-content-type'), false)
+  assert.equal(url.searchParams.get('response-content-type'), 'image/webp')
   assert.equal(url.searchParams.has('response-cache-control'), false)
   const browser = await prisma.$transaction(async db => (await browserGrants(db, [item])).get(item))
   assert.ok(browser && 'url' in browser)
@@ -203,4 +213,18 @@ test('authorized unchanged thumbnail bytes survive a verified source transition 
   assert.equal(next.revision, first.revision)
   assert.equal(next.cached, true)
   assert.equal((await request([{ id: state.file.id, version: first.version }]))[0].state, 'denied')
+})
+
+test('pending uploads resolve to polling instead of a permanent denial or ready artifact', async () => {
+  const { state, request, bytes } = await setup()
+  state.file.pendingSha256 = 'pending-hash'
+  const version = thumbnailVersion(state.file)
+  const [pending] = await request([{ id: state.file.id, version }])
+  assert.deepEqual(pending, { id: state.file.id, state: 'resolve', version })
+  const empty = await bytes([{ id: state.file.id, version, revision: 'f'.repeat(64) }])
+  assert.equal(empty.length, 4)
+  assert.equal(empty.readUInt32BE(0), 0)
+  state.file.pendingSha256 = null
+  const [ready] = await request([{ id: state.file.id, version }])
+  assert.equal(ready.state, 'ready')
 })

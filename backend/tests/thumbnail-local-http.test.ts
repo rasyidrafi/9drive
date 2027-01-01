@@ -129,16 +129,23 @@ test('local WebP listing, grant and bytes use one proof snapshot without storage
   assert.equal(revokedGet.headers.get('location'), null)
   revokeGet.mockRestore()
   authorized = true
+  const replacementDigest = 'b'.repeat(64)
+  const replacementKey = thumbnailKey({ id: 'job', lease: 'worker-2', digest: replacementDigest })
   const changeGet = spyOn(disk, 'read').mockImplementation(async current => {
     const bytes = await readForGet(current)
-    file.contentSha256 = 'c'.repeat(64)
+    // WHY: Publication revision follows the approved WebP receipt; contentSha256 alone is not a publication change.
+    job.outputKey = replacementKey
+    proof.objectKey = replacementKey
+    proof.digest = replacementDigest
     return bytes
   })
   const changedGet = await fetch(base + '/files/photo/thumbnail?v=' + grant.version, { headers, redirect: 'manual' })
   assert.equal(changedGet.status, 409)
   assert.equal(changedGet.headers.get('location'), null)
   changeGet.mockRestore()
-  file.contentSha256 = 'a'.repeat(64)
+  job.outputKey = key
+  proof.objectKey = key
+  proof.digest = digest
   beforeResolve = () => { file.checksum = 'replacement'; job.sourceVersion = sourceVersion(file) }
   const changedBeforeRead = await fetch(base + '/files/photo/thumbnail?v=' + grant.version, { headers, redirect: 'manual' })
   assert.equal(changedBeforeRead.status, 409)

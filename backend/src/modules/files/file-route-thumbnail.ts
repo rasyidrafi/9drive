@@ -76,6 +76,7 @@ export async function getFileThumbnail(req: AuthRequest, res: Response) {
     })
   }
   if (version !== undefined) assertThumbnailVersion(file, version)
+  if (file.pendingSha256 != null) return sendPendingThumbnail(res)
   const thumbnail = await getThumbnail(file, { snapshot: job })
   if (isDestroyed(res)) return
   res.set('Cache-Control', 'private, no-store').set('Referrer-Policy', 'no-referrer')

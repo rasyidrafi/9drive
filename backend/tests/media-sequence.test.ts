@@ -172,19 +172,19 @@ test.skipIf(!ffmpeg)('APNG colour profiles are converted to sRGB on the composit
   for (const frame of frames) assert.deepEqual(frame.rgba, expected)
 }, 120_000)
 
-test.skipIf(!ffmpeg)('APNG scales down only, and bounds a long cycle to at most 240 decoded frames', async () => {
+test.skipIf(!ffmpeg)('APNG scales down only, and bounds a long cycle to at most 4096 decoded frames', async () => {
   const large = apng(640, 200, [
     { width: 640, height: 200, colour: [255, 0, 0, 255] },
     { width: 640, height: 200, colour: [0, 255, 0, 255] },
   ])
   const scaled = await sequenceFrames(large, { mime: 'image/png', signal: signal() })
   assert.deepEqual(scaled.map(f => [f.width, f.height]), [[384, 120], [384, 120]])
-  const long = apng(1, 1, Array.from({ length: 300 }, (_, i) => ({ width: 1, height: 1, colour: [i % 256, 0, 0, 255] as [number, number, number, number] })))
+  const long = apng(1, 1, Array.from({ length: 4800 }, (_, i) => ({ width: 1, height: 1, colour: [i % 256, 0, 0, 255] as [number, number, number, number] })))
   const bounded = await sequenceFrames(long, { mime: 'image/png', signal: signal() })
   assert.ok(bounded.length >= 3 && bounded.length <= 8)
-  assert.ok(bounded.at(-1)!.time > 0.6 && bounded.at(-1)!.time < 236 / 300)
-  for (const frame of bounded) assert.equal(frame.rgba[0], Math.round(frame.time * 300) % 256)
-  for (const frame of bounded) assert.equal(frame.timestampMs, Math.round(frame.time * 300) * 1000)
+  assert.ok(bounded.at(-1)!.time > 0.6 && bounded.at(-1)!.time < 4092 / 4800)
+  for (const frame of bounded) assert.equal(frame.rgba[0], Math.round(frame.time * 4800) % 256)
+  for (const frame of bounded) assert.equal(frame.timestampMs, Math.round(frame.time * 4800) * 1000)
 }, 120_000)
 
 test('static formats stay on the still path and MIME/container mismatches fail closed', async () => {

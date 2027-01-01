@@ -48,10 +48,12 @@ test('an external encoder can submit WebP for an opaque still; the server checks
       await validate({ source, output: await asset(output, mime), normalized: true,
         expectedHash: createHash('sha256').update(bytes).digest('hex'), signal: AbortSignal.timeout(5000) })
     }
-    const webp = await sharp(input).webp({ lossless: true }).toBuffer()
+    const inputBytes = await readFile(input)
+    // WHY: Another test file in this process may load the media renderer, whose sharp allowlist blocks path-based loaders.
+    const webp = await sharp(inputBytes).webp({ lossless: true }).toBuffer()
     await verify(webp)
     await assert.rejects(verify(webp, 'image/avif'))
-    await assert.rejects(verify(await sharp(input).negate().webp({ lossless: true }).toBuffer()))
+    await assert.rejects(verify(await sharp(inputBytes).negate().webp({ lossless: true }).toBuffer()))
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 

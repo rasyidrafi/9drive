@@ -24,13 +24,13 @@ export const thumbnailBytesSchema = z.strictObject({
   })).min(1).max(maxBatch),
 })
 type RequestItem = z.infer<typeof thumbnailBatchSchema>['items'][number]
-const fileFields = { ...thumbnailSourceSelect, contentSha256: true,
+const fileFields = { ...thumbnailSourceSelect, contentSha256: true, pendingSha256: true,
   thumbnailOverride: { select: { version: true, thumbnailReceipt: true } } } as const
 type Source = Prisma.FileGetPayload<{ select: typeof fileFields }>
 async function publications(db: Prisma.TransactionClient, { userId, sessionId, items }: Scope & { items: RequestItem[] }) {
   const files = await db.file.findMany({
     where: { id: { in: items.map(item => item.id) }, userId, provider: 's3', status: 'active', deletedAt: null,
-      pendingSha256: null, user: { status: 'active', ...(sessionId === undefined ? {} : { sessions: { some: { id: sessionId, revokedAt: null,
+      user: { status: 'active', ...(sessionId === undefined ? {} : { sessions: { some: { id: sessionId, revokedAt: null,
         expiresAt: { gt: new Date() } } } }) }, connectedAccount: { userId, provider: 's3', status: 'connected',
         s3StorageConfig: { userId, status: 'active' } } }, select: fileFields,
   })
@@ -69,6 +69,7 @@ function candidate({ files, jobs }: Publications, item: RequestItem) {
   if (!file) return
   const version = thumbnailVersion(file)
   if (item.version !== undefined && item.version !== version) return { stale: true }
+  if (file.pendingSha256 != null) return { version, pending: true }
   const receipt = receiptFor(file, jobs)
   if (!receipt) return { version }
   const revision = publicationRevision({ file, receipt })
@@ -143,6 +144,7 @@ export async function authorizeThumbnails({ id: userId, sessionId }: { id: strin
       if (id === undefined) throw new Error('Invalid thumbnail request index')
       if (!choice) return { id, state: 'denied' }
       if (choice.stale) return { id, state: 'denied', stale: true }
+      if ('pending' in choice && choice.pending) return { id, state: 'resolve', version: choice.version }
       if (!local) hintReplica({ userId, kind: 'gallery', id })
       if (!grant || !cover) return { id, state: 'resolve', version: choice.version }
       const { bytes, digest } = cover.artifact.receipt

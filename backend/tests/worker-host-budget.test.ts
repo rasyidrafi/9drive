@@ -350,7 +350,9 @@ test('compressor runner holds the host slot and renews the lease while waiting',
     } else {
       startedB = true
     }
-    const webp = await sharp(input).webp({ lossless: true }).toBuffer()
+    const source = await readFile(input)
+    // WHY: Another test file in this process may load the media renderer, whose sharp allowlist blocks path-based loaders.
+    const webp = await sharp(source).webp({ lossless: true }).toBuffer()
     await writeFile(output, webp)
     return 'encoded'
   }
